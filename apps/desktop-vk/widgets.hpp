@@ -1,0 +1,286 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "desktop_model.hpp"
+#include "font_atlas.hpp"
+#include "primitives.hpp"
+#include "text_editor.hpp"
+#include "theme.hpp"
+
+namespace orangutan::vkui {
+
+/// Pointer cursor hint requested by the topmost hovered interactive widget.
+enum class CursorKind : std::uint8_t {
+  arrow = 0,
+  pointer,
+  ibeam,
+};
+
+/// Visual hierarchy variants for reusable push buttons.
+enum class ButtonVariant : std::uint8_t {
+  primary = 0,
+  secondary,
+  ghost,
+  danger,
+  subtle,
+};
+
+/// Compute a stable non-zero 64-bit FNV-1a widget identifier from a string key.
+[[nodiscard]] constexpr std::uint64_t widget_id(std::string_view key) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const char ch : key) {
+    hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
+    hash *= 1099511628211ULL;
+  }
+  return hash == 0ULL ? 1ULL : hash;
+}
+
+/// Compute a stable non-zero 64-bit widget identifier salted with an item index.
+[[nodiscard]] constexpr std::uint64_t widget_id(std::string_view key, std::uint64_t index) noexcept {
+  std::uint64_t hash = widget_id(key);
+  hash ^= index + 0x9E3779B97F4A7C15ULL + (hash << 6U) + (hash >> 2U);
+  return hash == 0ULL ? 1ULL : hash;
+}
+
+/// Return the axis-aligned intersection of two rectangles (clamped to non-negative extent).
+[[nodiscard]] constexpr Rect intersect_rect(Rect a, Rect b) noexcept {
+  const float x0 = a.x > b.x ? a.x : b.x;
+  const float y0 = a.y > b.y ? a.y : b.y;
+  const float ax1 = a.x + a.w;
+  const float bx1 = b.x + b.w;
+  const float ay1 = a.y + a.h;
+  const float by1 = b.y + b.h;
+  const float x1 = ax1 < bx1 ? ax1 : bx1;
+  const float y1 = ay1 < by1 ? ay1 : by1;
+  return Rect{x0, y0, x1 > x0 ? x1 - x0 : 0.0F, y1 > y0 ? y1 - y0 : 0.0F};
+}
+
+/// Smoothly interpolated vertical scroll state supporting chat bottom-pinning.
+struct ScrollState {
+  float scroll_y{0.0F};
+  float target_y{0.0F};
+  float max_y{0.0F};
+  bool pinned_to_bottom{false};
+  float hover_alpha{0.0F};
+
+  void set_bounds(float content_height, float viewport_height) noexcept;
+  void scroll_by(float delta_y) noexcept;
+  void scroll_to(float y, bool immediate = false) noexcept;
+  void scroll_to_bottom(bool immediate = false) noexcept;
+  void step(float dt_sec) noexcept;
+
+  [[nodiscard]] bool is_at_bottom(float tolerance = 8.0F) const noexcept;
+  [[nodiscard]] bool can_scroll() const noexcept {
+    return max_y > 0.5F;
+  }
+};
+
+/// Clip-intersected Z-ordered click target registered during a frame.
+struct HitTarget {
+  Rect rect{};
+  std::function<void()> on_click{};
+  CursorKind cursor{CursorKind::pointer};
+};
+
+/// Clip-intersected wheel scroll target registered during a frame.
+struct ScrollRegion {
+  Rect viewport{};
+  float* raw_scroll_y{nullptr};
+  float raw_max_scroll{0.0F};
+  ScrollState* state{nullptr};
+};
+
+/// Deferred hover tooltip anchored to a widget rectangle.
+struct TooltipRequest {
+  Rect anchor{};
+  std::string text{};
+};
+
+/// Immediate-mode per-frame UI context shared across all desktop views and widgets.
+struct UiCtx {
+  DrawList& dl;
+  FontAtlas& atlas;
+  const Theme& theme;
+
+  float logical_w{0.0F};
+  float logical_h{0.0F};
+  float dpr{1.0F};
+  float time_sec{0.0F};
+  float dt_sec{0.016F};
+
+  float mouse_x{-1.0F};
+  float mouse_y{-1.0F};
+  bool mouse_down{false};
+  bool mouse_pressed{false};
+  bool mouse_released{false};
+  bool shift_down{false};
+  float wheel_dy{0.0F};
+
+  std::uint64_t active_focus_id{0};
+  std::uint64_t active_drag_id{0};
+  float drag_anchor_y{0.0F};
+  float drag_initial_scroll{0.0F};
+
+  CursorKind desired_cursor{CursorKind::arrow};
+  std::optional<TooltipRequest> pending_tooltip{};
+
+  std::string toast_text{};
+  float toast_timer{0.0F};
+
+  std::function<void(std::string_view)> on_copy_text{};
+  std::function<void(std::string_view)> on_open_url{};
+  std::function<void(std::string)> on_show_toast{};
+
+  std::vector<Rect> clip_stack{};
+  std::vector<HitTarget> hits{};
+  std::vector<ScrollRegion> scroll_regions{};
+
+  /// Push a logical clip rectangle onto both the GPU DrawList and hit-test clip stack.
+  void push_clip(Rect r);
+
+  /// Pop the topmost clip rectangle from both the GPU DrawList and hit-test clip stack.
+  void pop_clip();
+
+  /// Active intersected clip rectangle in logical coordinates.
+  [[nodiscard]] Rect current_clip() const noexcept;
+
+  /// True when the mouse lies inside the clip-intersected rectangle.
+  [[nodiscard]] bool is_hovered(Rect r) const noexcept;
+
+  /// Register a clip-intersected Z-ordered click target; updates cursor when hovered.
+  void add_hit(Rect r, std::function<void()> on_click, CursorKind cursor = CursorKind::pointer);
+
+  /// Dispatch a click in reverse painter order (topmost clipped target wins).
+  bool dispatch_click(float x, float y);
+
+  /// Register a wheel-scrollable pane bound to a raw float scroll offset.
+  void register_scroll_region(Rect viewport, float* scroll_y, float max_scroll);
+
+  /// Register a wheel-scrollable pane bound to a smooth ScrollState.
+  void register_scroll_region(Rect viewport, ScrollState* state);
+
+  /// Dispatch a mouse wheel event to the topmost scroll region under (x, y).
+  bool dispatch_wheel(float x, float y, float delta_y, float step_px = 48.0F);
+
+  /// Dispatch the frame's stored wheel_dy at (mouse_x, mouse_y).
+  bool dispatch_wheel(float step_px = 48.0F);
+
+  /// Queue a floating tooltip rendered above everything at end of frame.
+  void set_tooltip(Rect anchor, std::string text);
+
+  /// Display a floating toast banner and forward to on_show_toast if connected.
+  void show_toast(std::string text, float duration_sec = 2.6F);
+
+  /// Copy UTF-8 text to the host clipboard callback if connected.
+  void copy_text(std::string_view text);
+
+  /// Open an external URL via the host callback if connected.
+  void open_url(std::string_view url);
+};
+
+/// Draw a sleek auto-thinning draggable vertical scrollbar along the right edge of viewport.
+void draw_scrollbar(UiCtx& ctx, Rect viewport, ScrollState& state, std::uint64_t id);
+
+/// Draw an optically centered push button with optional leading vector icon.
+void draw_button(UiCtx& ctx,
+                 Rect rect,
+                 std::string_view label,
+                 ButtonVariant variant,
+                 std::function<void()> on_click,
+                 std::optional<IconKind> icon = std::nullopt,
+                 bool enabled = true);
+
+/// Draw a crisp square/rounded icon-only button with optional hover tooltip and active pill state.
+void draw_icon_button(UiCtx& ctx,
+                      Rect rect,
+                      IconKind icon,
+                      std::function<void()> on_click,
+                      std::string_view tooltip = {},
+                      bool active = false,
+                      float icon_size = 16.0F,
+                      float radius = 8.0F);
+
+/// Draw a pill-track segmented control with proportionally balanced segment widths.
+void draw_segmented_control(UiCtx& ctx,
+                            Rect rect,
+                            std::span<const std::string_view> labels,
+                            int active_idx,
+                            std::function<void(int)> on_change,
+                            float font_size = 12.5F);
+
+/// Draw a compact animated-style toggle switch centered at (cx, cy).
+void draw_toggle_row_switch(UiCtx& ctx, float cx, float cy, bool on, std::function<void(bool)> on_toggle);
+
+/// Draw a pill badge at (x, y) and return its rendered logical width.
+float draw_badge(UiCtx& ctx,
+                 float x,
+                 float y,
+                 std::string_view text,
+                 Color bg,
+                 Color fg,
+                 float font_size = 11.0F,
+                 std::optional<Color> border = std::nullopt);
+
+/// Draw a right-aligned indigo unread count pill centered vertically at center_y; returns width.
+float draw_unread_pill(UiCtx& ctx, float right_x, float center_y, int count);
+
+/// Draw a rounded search input box with leading search icon and inline clear button.
+void draw_search_input(UiCtx& ctx,
+                       Rect rect,
+                       TextEditor& editor,
+                       std::uint64_t id,
+                       std::string_view placeholder,
+                       bool focused,
+                       std::function<void()> on_focus);
+
+/// Draw a single- or multi-line interactive TextEditor field with selection, caret, and IME pre-edit.
+void draw_text_box(UiCtx& ctx,
+                   Rect rect,
+                   TextEditor& editor,
+                   std::uint64_t id,
+                   std::string_view placeholder,
+                   bool focused,
+                   std::function<void()> on_focus,
+                   float font_size = 13.5F,
+                   bool borderless = false);
+
+/// Draw an expressive 2D vector companion mascot with optional bottom-right online status indicator.
+void draw_avatar_companion(UiCtx& ctx,
+                           float cx,
+                           float cy,
+                           float size,
+                           CompanionId id,
+                           CompanionMood mood,
+                           bool animate,
+                           float bounce = 0.0F,
+                           bool show_status_dot = false,
+                           AgentOnlineStatus status = AgentOnlineStatus::online);
+
+/// Draw a crisp circular `#` channel avatar badge.
+void draw_avatar_channel(UiCtx& ctx, float cx, float cy, float size, bool highlighted = false);
+
+/// Draw a clean Cumora card surface with hairline border and optional whisper-soft elevation shadow.
+void draw_card(UiCtx& ctx, Rect rect, float radius = 12.0F, bool elevated = false);
+
+/// Draw a subtle collapsible or static section header row.
+void draw_section_header(UiCtx& ctx,
+                         Rect rect,
+                         std::string_view title,
+                         bool collapsible,
+                         bool expanded,
+                         std::function<void()> on_toggle = {});
+
+/// Draw the frame's deferred hover tooltip on top of all UI layers.
+void draw_tooltip_overlay(UiCtx& ctx);
+
+/// Draw the frame's floating toast notification banner on top of all UI layers.
+void draw_toast_overlay(UiCtx& ctx);
+
+}  // namespace orangutan::vkui
