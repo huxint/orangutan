@@ -21,6 +21,26 @@ struct Rect {
   [[nodiscard]] constexpr Rect inset(float dx, float dy) const noexcept {
     return Rect{x + dx, y + dy, w - dx * 2.0F, h - dy * 2.0F};
   }
+
+  [[nodiscard]] constexpr Rect expanded(float dx, float dy) const noexcept {
+    return Rect{x - dx, y - dy, w + dx * 2.0F, h + dy * 2.0F};
+  }
+
+  [[nodiscard]] constexpr Rect translated(float dx, float dy) const noexcept {
+    return Rect{x + dx, y + dy, w, h};
+  }
+
+  [[nodiscard]] constexpr float center_x() const noexcept {
+    return x + w * 0.5F;
+  }
+
+  [[nodiscard]] constexpr float center_y() const noexcept {
+    return y + h * 0.5F;
+  }
+
+  [[nodiscard]] constexpr bool intersects(Rect o) const noexcept {
+    return x < o.x + o.w && x + w > o.x && y < o.y + o.h && y + h > o.y;
+  }
 };
 
 // Matches std430 UiInstance in shaders/ui.vert & ui.frag (112 bytes).
@@ -37,7 +57,8 @@ struct alignas(16) UiInstance {
 static_assert(sizeof(UiInstance) == 112);
 
 enum class IconKind : std::uint8_t {
-  chat,
+  // Core legacy & common icons
+  chat = 0,
   memory,
   bell,
   sparkles,
@@ -52,6 +73,52 @@ enum class IconKind : std::uint8_t {
   shield,
   split_tasks,
   folder,
+
+  // Primary navigation rail icons
+  rail_chats,
+  rail_agents,
+  rail_usage,
+  rail_tasks,
+  rail_memory,
+  rail_routines,
+  rail_files,
+  rail_settings,
+
+  // Chrome, actions, chat toolbar & inspector icons
+  search,
+  sidebar_right,
+  close,
+  edit,
+  copy,
+  reply,
+  thread,
+  smile,
+  more_horiz,
+  chevron_down,
+  chevron_right,
+  chevron_up,
+  chevron_left,
+  arrow_down,
+  arrow_up,
+  paperclip,
+  refresh,
+  git_branch,
+  clock,
+  calendar,
+  terminal,
+  book,
+  users,
+  file_code,
+  filter,
+  external_link,
+  sliders,
+  heart,
+  thumbs_up,
+  hash,
+  check_circle,
+  alert_circle,
+  play,
+  pause,
 };
 
 struct CompanionProfile {
@@ -75,20 +142,70 @@ public:
   void push_clip(Rect r);
   void pop_clip();
 
+  void set_opacity(float opacity) noexcept;
+  [[nodiscard]] float opacity() const noexcept {
+    return opacity_;
+  }
+
+  // Analytical 2D SDF primitives
   void rect(Rect r, float radius, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
-  void rect_radii(Rect r, float tl, float tr, float br, float bl, Color fill, Color border = Color{0, 0, 0, 0},
+  void rect_radii(Rect r,
+                  float tl,
+                  float tr,
+                  float br,
+                  float bl,
+                  Color fill,
+                  Color border = Color{0, 0, 0, 0},
                   float border_w = 0.0F);
   void rect_gradient(Rect r, float radius, Color top, Color bottom);
+  void rect_gradient_h(Rect r, float radius, Color left, Color right);
+  void rect_hatched(Rect r,
+                    float radius,
+                    Color fill,
+                    Color stripe,
+                    float stripe_spacing = 6.0F,
+                    float stripe_ratio = 0.38F,
+                    float angle_rad = 0.78539816F);
+  void rect_hatched_radii(Rect r,
+                          float tl,
+                          float tr,
+                          float br,
+                          float bl,
+                          Color fill,
+                          Color stripe,
+                          float stripe_spacing = 6.0F,
+                          float stripe_ratio = 0.38F,
+                          float angle_rad = 0.78539816F);
   void shadow(Rect r, float radius, float blur, float offset_y, Color color);
   void circle(float cx, float cy, float radius, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
-  void ellipse(float cx, float cy, float rx, float ry, Color fill, Color border = Color{0, 0, 0, 0},
-               float border_w = 0.0F);
+  void ring(float cx, float cy, float radius, float thickness, Color color);
+  void
+  ellipse(float cx, float cy, float rx, float ry, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
   void triangle(float x0, float y0, float x1, float y1, float x2, float y2, Color fill, float round_r = 0.0F);
   void line(float x0, float y0, float x1, float y1, float thickness, Color color);
+  void dashed_line(float x0,
+                   float y0,
+                   float x1,
+                   float y1,
+                   float thickness,
+                   Color color,
+                   float dash_len = 4.0F,
+                   float gap_len = 4.0F,
+                   float phase = 0.0F);
   void arc(float cx, float cy, float radius, float start_rad, float sweep_rad, float thickness, Color color);
-  void glyph(Rect r, float u0, float v0, float u1, float v1, Color color, float gamma = 0.88F);
+  void glyph(Rect r, float u0, float v0, float u1, float v1, Color color, float gamma = 0.86F);
 
-  void icon(IconKind kind, float cx, float cy, float size, Color color);
+  // Crisp composite UI helpers
+  void pill(Rect r, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
+  void divider(float x, float y, float w, Color color, float thickness = 1.0F);
+  void vdivider(float x, float y, float h, Color color, float thickness = 1.0F);
+  void toggle_switch(Rect r, bool enabled, Color on_track, Color off_track, Color thumb, float knob_t = -1.0F);
+  void
+  progress_ring(float cx, float cy, float radius, float progress, float thickness, Color track_color, Color fill_color);
+
+  // Unified optically-balanced SDF vector icon renderer (uniform ~1.55px stroke at 16px)
+  void icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w = 0.0F);
+
   void set_dark_surface(bool dark) noexcept {
     dark_surface_ = dark;
   }
@@ -96,8 +213,17 @@ public:
     cursor_x_ = x;
     cursor_y_ = y;
   }
-  void companion(CompanionId id, float cx, float cy, float radius, CompanionMood mood, float time_sec,
-                 bool animate = true, float pet_bounce = 0.0F, float hover_amount = 0.0F);
+
+  /// Renders an expressive animated 2D vector mascot via pure analytical 2D SDFs.
+  void companion(CompanionId id,
+                 float cx,
+                 float cy,
+                 float radius,
+                 CompanionMood mood,
+                 float time_sec,
+                 bool animate = true,
+                 float pet_bounce = 0.0F,
+                 float hover_amount = 0.0F);
 
   [[nodiscard]] const std::vector<UiInstance>& instances() const noexcept {
     return instances_;
@@ -111,6 +237,7 @@ private:
   void emit(UiInstance inst);
 
   float dpr_{1.0F};
+  float opacity_{1.0F};
   bool dark_surface_{false};
   float cursor_x_{-1.0F};
   float cursor_y_{-1.0F};

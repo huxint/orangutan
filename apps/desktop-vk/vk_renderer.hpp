@@ -25,7 +25,10 @@ public:
   bool init_offscreen(std::uint32_t width, std::uint32_t height, bool enable_validation, std::string& error_out);
 
   bool render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color);
-  bool render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Color clear_color, const std::string& png_path,
+  bool render_offscreen_png(const DrawList& dl,
+                            FontAtlas& atlas,
+                            Color clear_color,
+                            const std::string& png_path,
                             std::string& error_out);
 
   void on_resize(std::uint32_t width, std::uint32_t height);
@@ -37,6 +40,9 @@ public:
   [[nodiscard]] std::uint32_t height() const noexcept {
     return extent_.height;
   }
+  [[nodiscard]] std::uint32_t max_image_dimension_2d() const noexcept {
+    return max_image_dim_2d_;
+  }
   [[nodiscard]] const std::string& device_name() const noexcept {
     return device_name_;
   }
@@ -46,16 +52,16 @@ public:
 
 private:
   static constexpr std::uint32_t kFramesInFlight = 2U;
-  static constexpr std::uint32_t kMaxInstances = 32768U;
+  static constexpr std::uint32_t kInitialInstances = 65536U;
 
   struct FrameSync {
     VkCommandBuffer cmd{VK_NULL_HANDLE};
     VkSemaphore image_available{VK_NULL_HANDLE};
-    VkSemaphore render_finished{VK_NULL_HANDLE};
     VkFence in_flight{VK_NULL_HANDLE};
     VkBuffer instance_buf{VK_NULL_HANDLE};
     VkDeviceMemory instance_mem{VK_NULL_HANDLE};
     void* instance_mapped{nullptr};
+    std::uint32_t instance_capacity{0U};
     VkDescriptorSet desc_set{VK_NULL_HANDLE};
   };
 
@@ -65,7 +71,11 @@ private:
   bool create_instance(const std::vector<const char*>& extensions, bool enable_validation, std::string& err);
   bool pick_device_and_create(bool require_present, std::string& err);
   bool create_core_resources(VkFormat target_format, VkImageLayout final_layout, std::string& err);
-  bool create_atlas_resources(std::string& err);
+  bool create_atlas_resources(std::uint32_t w, std::uint32_t h, std::string& err);
+  void destroy_atlas_resources();
+  void update_atlas_descriptors();
+  bool ensure_atlas_resources(const FontAtlas& atlas);
+  bool ensure_instance_capacity(FrameSync& f, std::uint32_t needed);
   bool create_swapchain(std::uint32_t w, std::uint32_t h, std::string& err);
   void destroy_swapchain();
   bool create_offscreen_target(std::uint32_t w, std::uint32_t h, std::string& err);
@@ -80,6 +90,7 @@ private:
   bool validation_active_{false};
   bool target_is_srgb_{false};
   bool swapchain_dirty_{false};
+  std::uint32_t max_image_dim_2d_{4096U};
   std::string device_name_;
 
   VkInstance instance_{VK_NULL_HANDLE};
@@ -97,6 +108,7 @@ private:
   std::vector<VkImage> swapchain_images_;
   std::vector<VkImageView> swapchain_views_;
   std::vector<VkFramebuffer> framebuffers_;
+  std::vector<VkSemaphore> present_semaphores_;
 
   // Offscreen target resources
   VkImage offscreen_image_{VK_NULL_HANDLE};
@@ -114,7 +126,7 @@ private:
   VkDescriptorPool desc_pool_{VK_NULL_HANDLE};
   VkCommandPool cmd_pool_{VK_NULL_HANDLE};
 
-  // Glyph atlas GPU resources
+  // Glyph atlas GPU resources (dynamically sized to match FontAtlas)
   VkImage atlas_image_{VK_NULL_HANDLE};
   VkDeviceMemory atlas_mem_{VK_NULL_HANDLE};
   VkImageView atlas_view_{VK_NULL_HANDLE};
@@ -122,6 +134,9 @@ private:
   VkBuffer atlas_staging_buf_{VK_NULL_HANDLE};
   VkDeviceMemory atlas_staging_mem_{VK_NULL_HANDLE};
   void* atlas_staging_mapped_{nullptr};
+  std::uint32_t atlas_width_{0U};
+  std::uint32_t atlas_height_{0U};
+  VkDeviceSize atlas_staging_bytes_{0U};
   bool atlas_initialized_{false};
 
   FrameSync frames_[kFramesInFlight]{};
