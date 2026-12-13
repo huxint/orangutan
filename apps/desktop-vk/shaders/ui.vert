@@ -3,11 +3,11 @@
 struct UiInstance {
   vec4 rect;    // x, y, w, h (physical px)
   vec4 clip;    // x, y, w, h (physical px)
-  vec4 radii;   // tl, tr, br, bl  OR  p0.xy, p1.xy
-  vec4 color;   // primary RGBA
-  vec4 color2;  // border RGBA / gradient bottom RGBA / p2.xy + extra
-  vec4 uv;      // u0, v0, u1, v1  OR  arc start, sweep, inner, outer
-  vec4 params;  // x=kind, y=border_or_thickness, z=blur_or_radius, w=opacity_mul
+  vec4 radii;   // tl, tr, br, bl  OR  p0.xy, p1.xy  OR  mascot gaze/hop/blink
+  vec4 color;   // primary RGBA  OR  mascot (id, time, mood, dark)
+  vec4 color2;  // border / gradient end / hatch stripe / p2.xy / mascot (breath, tilt, happy, hover)
+  vec4 uv;      // glyph uv  OR  arc (start, sweep)  OR  hatch (period, duty, angle)  OR  dash (dash, gap, phase)
+  vec4 params;  // x=kind, y=border_or_thickness, z=blur_or_radius_or_gamma, w=opacity_mul
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer InstanceBuffer {

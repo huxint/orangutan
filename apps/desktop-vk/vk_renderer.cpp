@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -26,8 +27,8 @@ struct PushConstants {
   float dpr;
 };
 
-[[nodiscard]] bool write_rgba_png(const std::string& path, std::uint32_t w, std::uint32_t h,
-                                  const std::uint8_t* rgba, std::string& err) {
+[[nodiscard]] bool
+write_rgba_png(const std::string& path, std::uint32_t w, std::uint32_t h, const std::uint8_t* rgba, std::string& err) {
   std::FILE* fp = std::fopen(path.c_str(), "wb");
   if (fp == nullptr) {
     err = std::format("failed to open output PNG '{}'", path);
@@ -54,7 +55,14 @@ struct PushConstants {
   }
 
   png_init_io(png, fp);
-  png_set_IHDR(png, info, w, h, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
+  png_set_IHDR(png,
+               info,
+               w,
+               h,
+               8,
+               PNG_COLOR_TYPE_RGBA,
+               PNG_INTERLACE_NONE,
+               PNG_COMPRESSION_TYPE_DEFAULT,
                PNG_FILTER_TYPE_DEFAULT);
   png_write_info(png, info);
 
@@ -74,6 +82,16 @@ struct PushConstants {
     return c / 12.92F;
   }
   return std::pow((c + 0.055F) / 1.055F, 2.4F);
+}
+
+[[nodiscard]] std::uint32_t extract_max_image_dim_2d(const VkPhysicalDeviceProperties& props) noexcept {
+#if __has_include(<vulkan/vulkan.h>)
+  return std::max(props.limits.maxImageDimension2D, 2048U);
+#else
+  std::uint32_t dims[2]{0U, 0U};
+  std::memcpy(dims, props.limitsAndSparse, sizeof(dims));
+  return dims[1] >= 2048U ? dims[1] : 4096U;
+#endif
 }
 
 template <typename Fn>
@@ -101,7 +119,10 @@ bool VkRenderer::load_global_api(PFN_vkGetInstanceProcAddr gipa, std::string& er
   }
   vk_.get_instance_proc_addr = gipa;
   if (!load_inst_fn(vk_, VK_NULL_HANDLE, "vkCreateInstance", vk_.create_instance) ||
-      !load_inst_fn(vk_, VK_NULL_HANDLE, "vkEnumerateInstanceLayerProperties", vk_.enumerate_instance_layer_properties)) {
+      !load_inst_fn(vk_,
+                    VK_NULL_HANDLE,
+                    "vkEnumerateInstanceLayerProperties",
+                    vk_.enumerate_instance_layer_properties)) {
     err = "failed to load global Vulkan entry points";
     return false;
   }
@@ -113,7 +134,10 @@ bool VkRenderer::load_instance_api(std::string& err) {
       load_inst_fn(vk_, instance_, "vkDestroyInstance", vk_.destroy_instance) &&
       load_inst_fn(vk_, instance_, "vkEnumeratePhysicalDevices", vk_.enumerate_physical_devices) &&
       load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceProperties", vk_.get_physical_device_properties) &&
-      load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceQueueFamilyProperties", vk_.get_physical_device_queue_family_properties) &&
+      load_inst_fn(vk_,
+                   instance_,
+                   "vkGetPhysicalDeviceQueueFamilyProperties",
+                   vk_.get_physical_device_queue_family_properties) &&
       load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceMemoryProperties", vk_.get_physical_device_memory_properties) &&
       load_inst_fn(vk_, instance_, "vkCreateDevice", vk_.create_device) &&
       load_inst_fn(vk_, instance_, "vkGetDeviceProcAddr", vk_.get_device_proc_addr);
@@ -122,12 +146,23 @@ bool VkRenderer::load_instance_api(std::string& err) {
     return false;
   }
   if (!offscreen_) {
-    const bool surf_ok =
-        load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceSurfaceSupportKHR", vk_.get_physical_device_surface_support_khr) &&
-        load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", vk_.get_physical_device_surface_capabilities_khr) &&
-        load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceSurfaceFormatsKHR", vk_.get_physical_device_surface_formats_khr) &&
-        load_inst_fn(vk_, instance_, "vkGetPhysicalDeviceSurfacePresentModesKHR", vk_.get_physical_device_surface_present_modes_khr) &&
-        load_inst_fn(vk_, instance_, "vkDestroySurfaceKHR", vk_.destroy_surface_khr);
+    const bool surf_ok = load_inst_fn(vk_,
+                                      instance_,
+                                      "vkGetPhysicalDeviceSurfaceSupportKHR",
+                                      vk_.get_physical_device_surface_support_khr) &&
+                         load_inst_fn(vk_,
+                                      instance_,
+                                      "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+                                      vk_.get_physical_device_surface_capabilities_khr) &&
+                         load_inst_fn(vk_,
+                                      instance_,
+                                      "vkGetPhysicalDeviceSurfaceFormatsKHR",
+                                      vk_.get_physical_device_surface_formats_khr) &&
+                         load_inst_fn(vk_,
+                                      instance_,
+                                      "vkGetPhysicalDeviceSurfacePresentModesKHR",
+                                      vk_.get_physical_device_surface_present_modes_khr) &&
+                         load_inst_fn(vk_, instance_, "vkDestroySurfaceKHR", vk_.destroy_surface_khr);
     if (!surf_ok) {
       err = "failed to load VK_KHR_surface functions";
       return false;
@@ -137,78 +172,76 @@ bool VkRenderer::load_instance_api(std::string& err) {
 }
 
 bool VkRenderer::load_device_api(std::string& err) {
-  const bool ok =
-      load_dev_fn(vk_, device_, "vkDestroyDevice", vk_.destroy_device) &&
-      load_dev_fn(vk_, device_, "vkGetDeviceQueue", vk_.get_device_queue) &&
-      load_dev_fn(vk_, device_, "vkDeviceWaitIdle", vk_.device_wait_idle) &&
-      load_dev_fn(vk_, device_, "vkCreateBuffer", vk_.create_buffer) &&
-      load_dev_fn(vk_, device_, "vkDestroyBuffer", vk_.destroy_buffer) &&
-      load_dev_fn(vk_, device_, "vkGetBufferMemoryRequirements", vk_.get_buffer_memory_requirements) &&
-      load_dev_fn(vk_, device_, "vkBindBufferMemory", vk_.bind_buffer_memory) &&
-      load_dev_fn(vk_, device_, "vkCreateImage", vk_.create_image) &&
-      load_dev_fn(vk_, device_, "vkDestroyImage", vk_.destroy_image) &&
-      load_dev_fn(vk_, device_, "vkGetImageMemoryRequirements", vk_.get_image_memory_requirements) &&
-      load_dev_fn(vk_, device_, "vkBindImageMemory", vk_.bind_image_memory) &&
-      load_dev_fn(vk_, device_, "vkAllocateMemory", vk_.allocate_memory) &&
-      load_dev_fn(vk_, device_, "vkFreeMemory", vk_.free_memory) &&
-      load_dev_fn(vk_, device_, "vkMapMemory", vk_.map_memory) &&
-      load_dev_fn(vk_, device_, "vkUnmapMemory", vk_.unmap_memory) &&
-      load_dev_fn(vk_, device_, "vkCreateImageView", vk_.create_image_view) &&
-      load_dev_fn(vk_, device_, "vkDestroyImageView", vk_.destroy_image_view) &&
-      load_dev_fn(vk_, device_, "vkCreateSampler", vk_.create_sampler) &&
-      load_dev_fn(vk_, device_, "vkDestroySampler", vk_.destroy_sampler) &&
-      load_dev_fn(vk_, device_, "vkCreateShaderModule", vk_.create_shader_module) &&
-      load_dev_fn(vk_, device_, "vkDestroyShaderModule", vk_.destroy_shader_module) &&
-      load_dev_fn(vk_, device_, "vkCreateRenderPass", vk_.create_render_pass) &&
-      load_dev_fn(vk_, device_, "vkDestroyRenderPass", vk_.destroy_render_pass) &&
-      load_dev_fn(vk_, device_, "vkCreateFramebuffer", vk_.create_framebuffer) &&
-      load_dev_fn(vk_, device_, "vkDestroyFramebuffer", vk_.destroy_framebuffer) &&
-      load_dev_fn(vk_, device_, "vkCreateDescriptorSetLayout", vk_.create_descriptor_set_layout) &&
-      load_dev_fn(vk_, device_, "vkDestroyDescriptorSetLayout", vk_.destroy_descriptor_set_layout) &&
-      load_dev_fn(vk_, device_, "vkCreatePipelineLayout", vk_.create_pipeline_layout) &&
-      load_dev_fn(vk_, device_, "vkDestroyPipelineLayout", vk_.destroy_pipeline_layout) &&
-      load_dev_fn(vk_, device_, "vkCreateGraphicsPipelines", vk_.create_graphics_pipelines) &&
-      load_dev_fn(vk_, device_, "vkDestroyPipeline", vk_.destroy_pipeline) &&
-      load_dev_fn(vk_, device_, "vkCreateDescriptorPool", vk_.create_descriptor_pool) &&
-      load_dev_fn(vk_, device_, "vkDestroyDescriptorPool", vk_.destroy_descriptor_pool) &&
-      load_dev_fn(vk_, device_, "vkAllocateDescriptorSets", vk_.allocate_descriptor_sets) &&
-      load_dev_fn(vk_, device_, "vkUpdateDescriptorSets", vk_.update_descriptor_sets) &&
-      load_dev_fn(vk_, device_, "vkCreateCommandPool", vk_.create_command_pool) &&
-      load_dev_fn(vk_, device_, "vkDestroyCommandPool", vk_.destroy_command_pool) &&
-      load_dev_fn(vk_, device_, "vkAllocateCommandBuffers", vk_.allocate_command_buffers) &&
-      load_dev_fn(vk_, device_, "vkResetCommandBuffer", vk_.reset_command_buffer) &&
-      load_dev_fn(vk_, device_, "vkBeginCommandBuffer", vk_.begin_command_buffer) &&
-      load_dev_fn(vk_, device_, "vkEndCommandBuffer", vk_.end_command_buffer) &&
-      load_dev_fn(vk_, device_, "vkCmdBeginRenderPass", vk_.cmd_begin_render_pass) &&
-      load_dev_fn(vk_, device_, "vkCmdEndRenderPass", vk_.cmd_end_render_pass) &&
-      load_dev_fn(vk_, device_, "vkCmdBindPipeline", vk_.cmd_bind_pipeline) &&
-      load_dev_fn(vk_, device_, "vkCmdBindDescriptorSets", vk_.cmd_bind_descriptor_sets) &&
-      load_dev_fn(vk_, device_, "vkCmdPushConstants", vk_.cmd_push_constants) &&
-      load_dev_fn(vk_, device_, "vkCmdSetViewport", vk_.cmd_set_viewport) &&
-      load_dev_fn(vk_, device_, "vkCmdSetScissor", vk_.cmd_set_scissor) &&
-      load_dev_fn(vk_, device_, "vkCmdDraw", vk_.cmd_draw) &&
-      load_dev_fn(vk_, device_, "vkCmdPipelineBarrier", vk_.cmd_pipeline_barrier) &&
-      load_dev_fn(vk_, device_, "vkCmdCopyBufferToImage", vk_.cmd_copy_buffer_to_image) &&
-      load_dev_fn(vk_, device_, "vkCmdCopyImageToBuffer", vk_.cmd_copy_image_to_buffer) &&
-      load_dev_fn(vk_, device_, "vkCreateSemaphore", vk_.create_semaphore) &&
-      load_dev_fn(vk_, device_, "vkDestroySemaphore", vk_.destroy_semaphore) &&
-      load_dev_fn(vk_, device_, "vkCreateFence", vk_.create_fence) &&
-      load_dev_fn(vk_, device_, "vkDestroyFence", vk_.destroy_fence) &&
-      load_dev_fn(vk_, device_, "vkWaitForFences", vk_.wait_for_fences) &&
-      load_dev_fn(vk_, device_, "vkResetFences", vk_.reset_fences) &&
-      load_dev_fn(vk_, device_, "vkQueueSubmit", vk_.queue_submit) &&
-      load_dev_fn(vk_, device_, "vkQueueWaitIdle", vk_.queue_wait_idle);
+  const bool ok = load_dev_fn(vk_, device_, "vkDestroyDevice", vk_.destroy_device) &&
+                  load_dev_fn(vk_, device_, "vkGetDeviceQueue", vk_.get_device_queue) &&
+                  load_dev_fn(vk_, device_, "vkDeviceWaitIdle", vk_.device_wait_idle) &&
+                  load_dev_fn(vk_, device_, "vkCreateBuffer", vk_.create_buffer) &&
+                  load_dev_fn(vk_, device_, "vkDestroyBuffer", vk_.destroy_buffer) &&
+                  load_dev_fn(vk_, device_, "vkGetBufferMemoryRequirements", vk_.get_buffer_memory_requirements) &&
+                  load_dev_fn(vk_, device_, "vkBindBufferMemory", vk_.bind_buffer_memory) &&
+                  load_dev_fn(vk_, device_, "vkCreateImage", vk_.create_image) &&
+                  load_dev_fn(vk_, device_, "vkDestroyImage", vk_.destroy_image) &&
+                  load_dev_fn(vk_, device_, "vkGetImageMemoryRequirements", vk_.get_image_memory_requirements) &&
+                  load_dev_fn(vk_, device_, "vkBindImageMemory", vk_.bind_image_memory) &&
+                  load_dev_fn(vk_, device_, "vkAllocateMemory", vk_.allocate_memory) &&
+                  load_dev_fn(vk_, device_, "vkFreeMemory", vk_.free_memory) &&
+                  load_dev_fn(vk_, device_, "vkMapMemory", vk_.map_memory) &&
+                  load_dev_fn(vk_, device_, "vkUnmapMemory", vk_.unmap_memory) &&
+                  load_dev_fn(vk_, device_, "vkCreateImageView", vk_.create_image_view) &&
+                  load_dev_fn(vk_, device_, "vkDestroyImageView", vk_.destroy_image_view) &&
+                  load_dev_fn(vk_, device_, "vkCreateSampler", vk_.create_sampler) &&
+                  load_dev_fn(vk_, device_, "vkDestroySampler", vk_.destroy_sampler) &&
+                  load_dev_fn(vk_, device_, "vkCreateShaderModule", vk_.create_shader_module) &&
+                  load_dev_fn(vk_, device_, "vkDestroyShaderModule", vk_.destroy_shader_module) &&
+                  load_dev_fn(vk_, device_, "vkCreateRenderPass", vk_.create_render_pass) &&
+                  load_dev_fn(vk_, device_, "vkDestroyRenderPass", vk_.destroy_render_pass) &&
+                  load_dev_fn(vk_, device_, "vkCreateFramebuffer", vk_.create_framebuffer) &&
+                  load_dev_fn(vk_, device_, "vkDestroyFramebuffer", vk_.destroy_framebuffer) &&
+                  load_dev_fn(vk_, device_, "vkCreateDescriptorSetLayout", vk_.create_descriptor_set_layout) &&
+                  load_dev_fn(vk_, device_, "vkDestroyDescriptorSetLayout", vk_.destroy_descriptor_set_layout) &&
+                  load_dev_fn(vk_, device_, "vkCreatePipelineLayout", vk_.create_pipeline_layout) &&
+                  load_dev_fn(vk_, device_, "vkDestroyPipelineLayout", vk_.destroy_pipeline_layout) &&
+                  load_dev_fn(vk_, device_, "vkCreateGraphicsPipelines", vk_.create_graphics_pipelines) &&
+                  load_dev_fn(vk_, device_, "vkDestroyPipeline", vk_.destroy_pipeline) &&
+                  load_dev_fn(vk_, device_, "vkCreateDescriptorPool", vk_.create_descriptor_pool) &&
+                  load_dev_fn(vk_, device_, "vkDestroyDescriptorPool", vk_.destroy_descriptor_pool) &&
+                  load_dev_fn(vk_, device_, "vkAllocateDescriptorSets", vk_.allocate_descriptor_sets) &&
+                  load_dev_fn(vk_, device_, "vkUpdateDescriptorSets", vk_.update_descriptor_sets) &&
+                  load_dev_fn(vk_, device_, "vkCreateCommandPool", vk_.create_command_pool) &&
+                  load_dev_fn(vk_, device_, "vkDestroyCommandPool", vk_.destroy_command_pool) &&
+                  load_dev_fn(vk_, device_, "vkAllocateCommandBuffers", vk_.allocate_command_buffers) &&
+                  load_dev_fn(vk_, device_, "vkResetCommandBuffer", vk_.reset_command_buffer) &&
+                  load_dev_fn(vk_, device_, "vkBeginCommandBuffer", vk_.begin_command_buffer) &&
+                  load_dev_fn(vk_, device_, "vkEndCommandBuffer", vk_.end_command_buffer) &&
+                  load_dev_fn(vk_, device_, "vkCmdBeginRenderPass", vk_.cmd_begin_render_pass) &&
+                  load_dev_fn(vk_, device_, "vkCmdEndRenderPass", vk_.cmd_end_render_pass) &&
+                  load_dev_fn(vk_, device_, "vkCmdBindPipeline", vk_.cmd_bind_pipeline) &&
+                  load_dev_fn(vk_, device_, "vkCmdBindDescriptorSets", vk_.cmd_bind_descriptor_sets) &&
+                  load_dev_fn(vk_, device_, "vkCmdPushConstants", vk_.cmd_push_constants) &&
+                  load_dev_fn(vk_, device_, "vkCmdSetViewport", vk_.cmd_set_viewport) &&
+                  load_dev_fn(vk_, device_, "vkCmdSetScissor", vk_.cmd_set_scissor) &&
+                  load_dev_fn(vk_, device_, "vkCmdDraw", vk_.cmd_draw) &&
+                  load_dev_fn(vk_, device_, "vkCmdPipelineBarrier", vk_.cmd_pipeline_barrier) &&
+                  load_dev_fn(vk_, device_, "vkCmdCopyBufferToImage", vk_.cmd_copy_buffer_to_image) &&
+                  load_dev_fn(vk_, device_, "vkCmdCopyImageToBuffer", vk_.cmd_copy_image_to_buffer) &&
+                  load_dev_fn(vk_, device_, "vkCreateSemaphore", vk_.create_semaphore) &&
+                  load_dev_fn(vk_, device_, "vkDestroySemaphore", vk_.destroy_semaphore) &&
+                  load_dev_fn(vk_, device_, "vkCreateFence", vk_.create_fence) &&
+                  load_dev_fn(vk_, device_, "vkDestroyFence", vk_.destroy_fence) &&
+                  load_dev_fn(vk_, device_, "vkWaitForFences", vk_.wait_for_fences) &&
+                  load_dev_fn(vk_, device_, "vkResetFences", vk_.reset_fences) &&
+                  load_dev_fn(vk_, device_, "vkQueueSubmit", vk_.queue_submit) &&
+                  load_dev_fn(vk_, device_, "vkQueueWaitIdle", vk_.queue_wait_idle);
   if (!ok) {
     err = "failed to load Vulkan device functions";
     return false;
   }
   if (!offscreen_) {
-    const bool sc_ok =
-        load_dev_fn(vk_, device_, "vkCreateSwapchainKHR", vk_.create_swapchain_khr) &&
-        load_dev_fn(vk_, device_, "vkDestroySwapchainKHR", vk_.destroy_swapchain_khr) &&
-        load_dev_fn(vk_, device_, "vkGetSwapchainImagesKHR", vk_.get_swapchain_images_khr) &&
-        load_dev_fn(vk_, device_, "vkAcquireNextImageKHR", vk_.acquire_next_image_khr) &&
-        load_dev_fn(vk_, device_, "vkQueuePresentKHR", vk_.queue_present_khr);
+    const bool sc_ok = load_dev_fn(vk_, device_, "vkCreateSwapchainKHR", vk_.create_swapchain_khr) &&
+                       load_dev_fn(vk_, device_, "vkDestroySwapchainKHR", vk_.destroy_swapchain_khr) &&
+                       load_dev_fn(vk_, device_, "vkGetSwapchainImagesKHR", vk_.get_swapchain_images_khr) &&
+                       load_dev_fn(vk_, device_, "vkAcquireNextImageKHR", vk_.acquire_next_image_khr) &&
+                       load_dev_fn(vk_, device_, "vkQueuePresentKHR", vk_.queue_present_khr);
     if (!sc_ok) {
       err = "failed to load VK_KHR_swapchain functions";
       return false;
@@ -238,7 +271,7 @@ bool VkRenderer::create_instance(const std::vector<const char*>& extensions, boo
   app.pApplicationName = "Orangutan Personal Agent";
   app.applicationVersion = VK_MAKE_API_VERSION(0, 2, 0, 0);
   app.pEngineName = "OrangutanVkUI";
-  app.engineVersion = VK_MAKE_API_VERSION(0, 1, 0, 0);
+  app.engineVersion = VK_MAKE_API_VERSION(0, 2, 0, 0);
   app.apiVersion = VK_MAKE_API_VERSION(0, 1, 0, 0);
 
   VkInstanceCreateInfo ci{};
@@ -308,6 +341,7 @@ bool VkRenderer::pick_device_and_create(bool require_present, std::string& err) 
       physical_device_ = pd;
       graphics_family_ = found_family;
       device_name_ = props.deviceName;
+      max_image_dim_2d_ = extract_max_image_dim_2d(props);
     }
   }
 
@@ -357,19 +391,26 @@ std::uint32_t VkRenderer::find_memory_type(std::uint32_t type_bits, VkFlags requ
   return std::numeric_limits<std::uint32_t>::max();
 }
 
-bool VkRenderer::create_buffer(VkDeviceSize size, VkFlags usage, VkFlags mem_props, VkBuffer& buf, VkDeviceMemory& mem) {
+bool VkRenderer::create_buffer(VkDeviceSize size,
+                               VkFlags usage,
+                               VkFlags mem_props,
+                               VkBuffer& buf,
+                               VkDeviceMemory& mem) {
   VkBufferCreateInfo bci{};
   bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   bci.size = size;
   bci.usage = usage;
   bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   if (vk_.create_buffer(device_, &bci, nullptr, &buf) != VK_SUCCESS) {
+    buf = VK_NULL_HANDLE;
     return false;
   }
   VkMemoryRequirements req{};
   vk_.get_buffer_memory_requirements(device_, buf, &req);
   const auto mt = find_memory_type(req.memoryTypeBits, mem_props);
   if (mt == std::numeric_limits<std::uint32_t>::max()) {
+    vk_.destroy_buffer(device_, buf, nullptr);
+    buf = VK_NULL_HANDLE;
     return false;
   }
   VkMemoryAllocateInfo mai{};
@@ -377,17 +418,64 @@ bool VkRenderer::create_buffer(VkDeviceSize size, VkFlags usage, VkFlags mem_pro
   mai.allocationSize = req.size;
   mai.memoryTypeIndex = mt;
   if (vk_.allocate_memory(device_, &mai, nullptr, &mem) != VK_SUCCESS) {
+    vk_.destroy_buffer(device_, buf, nullptr);
+    buf = VK_NULL_HANDLE;
+    mem = VK_NULL_HANDLE;
     return false;
   }
-  return vk_.bind_buffer_memory(device_, buf, mem, 0) == VK_SUCCESS;
+  if (vk_.bind_buffer_memory(device_, buf, mem, 0) != VK_SUCCESS) {
+    vk_.destroy_buffer(device_, buf, nullptr);
+    vk_.free_memory(device_, mem, nullptr);
+    buf = VK_NULL_HANDLE;
+    mem = VK_NULL_HANDLE;
+    return false;
+  }
+  return true;
 }
 
-bool VkRenderer::create_atlas_resources(std::string& err) {
+void VkRenderer::destroy_atlas_resources() {
+  if (device_ == VK_NULL_HANDLE) {
+    return;
+  }
+  if (atlas_staging_mapped_ != nullptr && atlas_staging_mem_ != VK_NULL_HANDLE) {
+    vk_.unmap_memory(device_, atlas_staging_mem_);
+    atlas_staging_mapped_ = nullptr;
+  }
+  if (atlas_staging_buf_ != VK_NULL_HANDLE) {
+    vk_.destroy_buffer(device_, atlas_staging_buf_, nullptr);
+    atlas_staging_buf_ = VK_NULL_HANDLE;
+  }
+  if (atlas_staging_mem_ != VK_NULL_HANDLE) {
+    vk_.free_memory(device_, atlas_staging_mem_, nullptr);
+    atlas_staging_mem_ = VK_NULL_HANDLE;
+  }
+  if (atlas_view_ != VK_NULL_HANDLE) {
+    vk_.destroy_image_view(device_, atlas_view_, nullptr);
+    atlas_view_ = VK_NULL_HANDLE;
+  }
+  if (atlas_image_ != VK_NULL_HANDLE) {
+    vk_.destroy_image(device_, atlas_image_, nullptr);
+    atlas_image_ = VK_NULL_HANDLE;
+  }
+  if (atlas_mem_ != VK_NULL_HANDLE) {
+    vk_.free_memory(device_, atlas_mem_, nullptr);
+    atlas_mem_ = VK_NULL_HANDLE;
+  }
+  atlas_width_ = 0U;
+  atlas_height_ = 0U;
+  atlas_staging_bytes_ = 0U;
+  atlas_initialized_ = false;
+}
+
+bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::string& err) {
+  const std::uint32_t clamped_w = std::clamp(w, 64U, max_image_dim_2d_);
+  const std::uint32_t clamped_h = std::clamp(h, 64U, max_image_dim_2d_);
+
   VkImageCreateInfo ici{};
   ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ici.imageType = VK_IMAGE_TYPE_2D;
   ici.format = VK_FORMAT_R8_UNORM;
-  ici.extent = VkExtent3D{FontAtlas::kAtlasSize, FontAtlas::kAtlasSize, 1U};
+  ici.extent = VkExtent3D{clamped_w, clamped_h, 1U};
   ici.mipLevels = 1U;
   ici.arrayLayers = 1U;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -428,28 +516,131 @@ bool VkRenderer::create_atlas_resources(std::string& err) {
     return false;
   }
 
-  VkSamplerCreateInfo sci{};
-  sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  sci.magFilter = VK_FILTER_LINEAR;
-  sci.minFilter = VK_FILTER_LINEAR;
-  sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-  sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-  sci.maxAnisotropy = 1.0F;
-  if (vk_.create_sampler(device_, &sci, nullptr, &atlas_sampler_) != VK_SUCCESS) {
-    err = "failed to create glyph atlas sampler";
-    return false;
+  if (atlas_sampler_ == VK_NULL_HANDLE) {
+    VkSamplerCreateInfo sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    sci.magFilter = VK_FILTER_LINEAR;
+    sci.minFilter = VK_FILTER_LINEAR;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sci.maxAnisotropy = 1.0F;
+    if (vk_.create_sampler(device_, &sci, nullptr, &atlas_sampler_) != VK_SUCCESS) {
+      err = "failed to create glyph atlas sampler";
+      return false;
+    }
   }
 
-  const VkDeviceSize atlas_bytes = static_cast<VkDeviceSize>(FontAtlas::kAtlasSize) * FontAtlas::kAtlasSize;
-  if (!create_buffer(atlas_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, atlas_staging_buf_,
+  const VkDeviceSize atlas_bytes = static_cast<VkDeviceSize>(clamped_w) * clamped_h;
+  if (!create_buffer(atlas_bytes,
+                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     atlas_staging_buf_,
                      atlas_staging_mem_) ||
       vk_.map_memory(device_, atlas_staging_mem_, 0, atlas_bytes, 0, &atlas_staging_mapped_) != VK_SUCCESS) {
     err = "failed to create glyph atlas staging buffer";
     return false;
   }
+
+  atlas_width_ = clamped_w;
+  atlas_height_ = clamped_h;
+  atlas_staging_bytes_ = atlas_bytes;
+  atlas_initialized_ = false;
+  return true;
+}
+
+void VkRenderer::update_atlas_descriptors() {
+  VkDescriptorImageInfo dii{};
+  dii.sampler = atlas_sampler_;
+  dii.imageView = atlas_view_;
+  dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+  for (auto& f : frames_) {
+    if (f.desc_set == VK_NULL_HANDLE) {
+      continue;
+    }
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = f.desc_set;
+    write.dstBinding = 1;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &dii;
+    vk_.update_descriptor_sets(device_, 1, &write, 0, nullptr);
+  }
+}
+
+bool VkRenderer::ensure_atlas_resources(const FontAtlas& atlas) {
+  const std::uint32_t target_w = std::clamp(atlas.width(), 64U, max_image_dim_2d_);
+  const std::uint32_t target_h = std::clamp(atlas.height(), 64U, max_image_dim_2d_);
+  if (atlas_image_ != VK_NULL_HANDLE && atlas_width_ == target_w && atlas_height_ == target_h) {
+    return true;
+  }
+  vk_.device_wait_idle(device_);
+  destroy_atlas_resources();
+  std::string err;
+  if (!create_atlas_resources(target_w, target_h, err)) {
+    return false;
+  }
+  update_atlas_descriptors();
+  return true;
+}
+
+bool VkRenderer::ensure_instance_capacity(FrameSync& f, std::uint32_t needed) {
+  if (needed <= f.instance_capacity && f.instance_buf != VK_NULL_HANDLE) {
+    return true;
+  }
+  const std::uint32_t target_cap = std::bit_ceil(std::max(needed, kInitialInstances));
+  const VkDeviceSize new_bytes = static_cast<VkDeviceSize>(target_cap) * sizeof(UiInstance);
+
+  VkBuffer new_buf{VK_NULL_HANDLE};
+  VkDeviceMemory new_mem{VK_NULL_HANDLE};
+  void* new_mapped{nullptr};
+  if (!create_buffer(new_bytes,
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     new_buf,
+                     new_mem) ||
+      vk_.map_memory(device_, new_mem, 0, new_bytes, 0, &new_mapped) != VK_SUCCESS) {
+    if (new_buf != VK_NULL_HANDLE) {
+      vk_.destroy_buffer(device_, new_buf, nullptr);
+    }
+    if (new_mem != VK_NULL_HANDLE) {
+      vk_.free_memory(device_, new_mem, nullptr);
+    }
+    return false;
+  }
+
+  // Safe to destroy immediately because the caller already waited on f.in_flight fence.
+  if (f.instance_mapped != nullptr && f.instance_mem != VK_NULL_HANDLE) {
+    vk_.unmap_memory(device_, f.instance_mem);
+  }
+  if (f.instance_buf != VK_NULL_HANDLE) {
+    vk_.destroy_buffer(device_, f.instance_buf, nullptr);
+  }
+  if (f.instance_mem != VK_NULL_HANDLE) {
+    vk_.free_memory(device_, f.instance_mem, nullptr);
+  }
+
+  f.instance_buf = new_buf;
+  f.instance_mem = new_mem;
+  f.instance_mapped = new_mapped;
+  f.instance_capacity = target_cap;
+
+  VkDescriptorBufferInfo dbi{};
+  dbi.buffer = f.instance_buf;
+  dbi.offset = 0;
+  dbi.range = new_bytes;
+
+  VkWriteDescriptorSet write{};
+  write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  write.dstSet = f.desc_set;
+  write.dstBinding = 0;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  write.pBufferInfo = &dbi;
+  vk_.update_descriptor_sets(device_, 1, &write, 0, nullptr);
   return true;
 }
 
@@ -545,6 +736,12 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
   fci.pCode = kUiFragSpv.data();
   if (vk_.create_shader_module(device_, &vci, nullptr, &vert_mod) != VK_SUCCESS ||
       vk_.create_shader_module(device_, &fci, nullptr, &frag_mod) != VK_SUCCESS) {
+    if (vert_mod != VK_NULL_HANDLE) {
+      vk_.destroy_shader_module(device_, vert_mod, nullptr);
+    }
+    if (frag_mod != VK_NULL_HANDLE) {
+      vk_.destroy_shader_module(device_, frag_mod, nullptr);
+    }
     err = "failed to create SPIR-V shader modules";
     return false;
   }
@@ -628,7 +825,7 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     return false;
   }
 
-  if (!create_atlas_resources(err)) {
+  if (!create_atlas_resources(FontAtlas::kDefaultAtlasWidth, FontAtlas::kDefaultAtlasHeight, err)) {
     return false;
   }
 
@@ -655,7 +852,6 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     return false;
   }
 
-  const VkDeviceSize inst_bytes = static_cast<VkDeviceSize>(kMaxInstances) * sizeof(UiInstance);
   for (std::uint32_t i = 0; i < kFramesInFlight; ++i) {
     auto& f = frames_[i];
     VkCommandBufferAllocateInfo cbai{};
@@ -674,17 +870,8 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     fnci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fnci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
     if (vk_.create_semaphore(device_, &smci, nullptr, &f.image_available) != VK_SUCCESS ||
-        vk_.create_semaphore(device_, &smci, nullptr, &f.render_finished) != VK_SUCCESS ||
         vk_.create_fence(device_, &fnci, nullptr, &f.in_flight) != VK_SUCCESS) {
       err = "failed to create sync primitives";
-      return false;
-    }
-
-    if (!create_buffer(inst_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, f.instance_buf,
-                       f.instance_mem) ||
-        vk_.map_memory(device_, f.instance_mem, 0, inst_bytes, 0, &f.instance_mapped) != VK_SUCCESS) {
-      err = "failed to create per-frame instance SSBO";
       return false;
     }
 
@@ -698,33 +885,12 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
       return false;
     }
 
-    VkDescriptorBufferInfo dbi{};
-    dbi.buffer = f.instance_buf;
-    dbi.offset = 0;
-    dbi.range = inst_bytes;
-
-    VkDescriptorImageInfo dii{};
-    dii.sampler = atlas_sampler_;
-    dii.imageView = atlas_view_;
-    dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    std::array<VkWriteDescriptorSet, 2> writes{};
-    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = f.desc_set;
-    writes[0].dstBinding = 0;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    writes[0].pBufferInfo = &dbi;
-
-    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = f.desc_set;
-    writes[1].dstBinding = 1;
-    writes[1].descriptorCount = 1;
-    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[1].pImageInfo = &dii;
-
-    vk_.update_descriptor_sets(device_, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    if (!ensure_instance_capacity(f, kInitialInstances)) {
+      err = "failed to create per-frame instance SSBO";
+      return false;
+    }
   }
+  update_atlas_descriptors();
   return true;
 }
 
@@ -808,6 +974,11 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
 
   swapchain_views_.resize(sc_count, VK_NULL_HANDLE);
   framebuffers_.resize(sc_count, VK_NULL_HANDLE);
+  present_semaphores_.resize(sc_count, VK_NULL_HANDLE);
+
+  VkSemaphoreCreateInfo smci{};
+  smci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+
   for (std::uint32_t i = 0; i < sc_count; ++i) {
     VkImageViewCreateInfo ivci{};
     ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -832,6 +1003,11 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
       err = "failed to create swapchain framebuffer";
       return false;
     }
+
+    if (vk_.create_semaphore(device_, &smci, nullptr, &present_semaphores_[i]) != VK_SUCCESS) {
+      err = "failed to create per-image present semaphore";
+      return false;
+    }
   }
   swapchain_dirty_ = false;
   return true;
@@ -841,6 +1017,12 @@ void VkRenderer::destroy_swapchain() {
   if (device_ == VK_NULL_HANDLE) {
     return;
   }
+  for (auto sem : present_semaphores_) {
+    if (sem != VK_NULL_HANDLE) {
+      vk_.destroy_semaphore(device_, sem, nullptr);
+    }
+  }
+  present_semaphores_.clear();
   for (auto fb : framebuffers_) {
     if (fb != VK_NULL_HANDLE) {
       vk_.destroy_framebuffer(device_, fb, nullptr);
@@ -926,8 +1108,10 @@ bool VkRenderer::create_offscreen_target(std::uint32_t w, std::uint32_t h, std::
   }
 
   const VkDeviceSize read_bytes = static_cast<VkDeviceSize>(extent_.width) * extent_.height * 4ULL;
-  if (!create_buffer(read_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readback_buf_,
+  if (!create_buffer(read_bytes,
+                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     readback_buf_,
                      readback_mem_)) {
     err = "failed to create offscreen readback buffer";
     return false;
@@ -967,11 +1151,14 @@ bool VkRenderer::init_window(SDL_Window* window, bool enable_validation, std::st
   int pw = 1280;
   int ph = 820;
   SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-  return create_swapchain(static_cast<std::uint32_t>(std::max(pw, 1)), static_cast<std::uint32_t>(std::max(ph, 1)),
+  return create_swapchain(static_cast<std::uint32_t>(std::max(pw, 1)),
+                          static_cast<std::uint32_t>(std::max(ph, 1)),
                           error_out);
 }
 
-bool VkRenderer::init_offscreen(std::uint32_t width, std::uint32_t height, bool enable_validation,
+bool VkRenderer::init_offscreen(std::uint32_t width,
+                                std::uint32_t height,
+                                bool enable_validation,
                                 std::string& error_out) {
   offscreen_ = true;
   dl_vulkan_ = ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -1000,7 +1187,8 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
     return true;
   }
   const auto& px = atlas.pixels();
-  std::memcpy(atlas_staging_mapped_, px.data(), px.size());
+  const std::size_t copy_bytes = std::min<std::size_t>(px.size(), static_cast<std::size_t>(atlas_staging_bytes_));
+  std::memcpy(atlas_staging_mapped_, px.data(), copy_bytes);
 
   VkImageMemoryBarrier to_dst{};
   to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1014,12 +1202,20 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
   to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 
   vk_.cmd_pipeline_barrier(cmd,
-                           atlas_initialized_ ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &to_dst);
+                           atlas_initialized_ ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                                              : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0,
+                           0,
+                           nullptr,
+                           0,
+                           nullptr,
+                           1,
+                           &to_dst);
 
   VkBufferImageCopy region{};
   region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.imageExtent = VkExtent3D{FontAtlas::kAtlasSize, FontAtlas::kAtlasSize, 1U};
+  region.imageExtent = VkExtent3D{atlas_width_, atlas_height_, 1U};
   vk_.cmd_copy_buffer_to_image(cmd, atlas_staging_buf_, atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
   VkImageMemoryBarrier to_read{};
@@ -1033,8 +1229,16 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
   to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
-  vk_.cmd_pipeline_barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                           nullptr, 1, &to_read);
+  vk_.cmd_pipeline_barrier(cmd,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                           0,
+                           0,
+                           nullptr,
+                           0,
+                           nullptr,
+                           1,
+                           &to_read);
 
   atlas.clear_dirty();
   atlas_initialized_ = true;
@@ -1070,9 +1274,21 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   auto& f = frames_[frame_index_];
   vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
 
+  if (!ensure_atlas_resources(atlas)) {
+    return false;
+  }
+  if (atlas.dirty() && atlas_initialized_) {
+    // Synchronize the other in-flight frame before overwriting the shared atlas staging buffer.
+    vk_.queue_wait_idle(graphics_queue_);
+  }
+
   std::uint32_t img_index = 0;
-  const VkResult acq = vk_.acquire_next_image_khr(device_, swapchain_, std::numeric_limits<std::uint64_t>::max(),
-                                                  f.image_available, VK_NULL_HANDLE, &img_index);
+  const VkResult acq = vk_.acquire_next_image_khr(device_,
+                                                  swapchain_,
+                                                  std::numeric_limits<std::uint64_t>::max(),
+                                                  f.image_available,
+                                                  VK_NULL_HANDLE,
+                                                  &img_index);
   if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
     swapchain_dirty_ = true;
     return true;
@@ -1081,11 +1297,15 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
     return false;
   }
 
+  const auto& insts = dl.instances();
+  const auto count = static_cast<std::uint32_t>(insts.size());
+  if (count > 0 && !ensure_instance_capacity(f, count)) {
+    return false;
+  }
+
   vk_.reset_fences(device_, 1, &f.in_flight);
   vk_.reset_command_buffer(f.cmd, 0);
 
-  const auto& insts = dl.instances();
-  const std::uint32_t count = static_cast<std::uint32_t>(std::min<std::size_t>(insts.size(), kMaxInstances));
   if (count > 0) {
     std::memcpy(f.instance_mapped, insts.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
   }
@@ -1114,7 +1334,14 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
   if (count > 0) {
     vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-    vk_.cmd_bind_descriptor_sets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &f.desc_set, 0, nullptr);
+    vk_.cmd_bind_descriptor_sets(f.cmd,
+                                 VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                 pipeline_layout_,
+                                 0,
+                                 1,
+                                 &f.desc_set,
+                                 0,
+                                 nullptr);
     const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
     const VkRect2D sc{{0, 0}, extent_};
     vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
@@ -1125,13 +1352,18 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
         target_is_srgb_ ? 1.0F : 0.0F,
         dl.dpr(),
     };
-    vk_.cmd_push_constants(f.cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(pc), &pc);
+    vk_.cmd_push_constants(f.cmd,
+                           pipeline_layout_,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0,
+                           sizeof(pc),
+                           &pc);
     vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
   }
   vk_.cmd_end_render_pass(f.cmd);
   vk_.end_command_buffer(f.cmd);
 
+  VkSemaphore present_sem = present_semaphores_[img_index];
   const VkFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
   VkSubmitInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1141,7 +1373,7 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   si.commandBufferCount = 1;
   si.pCommandBuffers = &f.cmd;
   si.signalSemaphoreCount = 1;
-  si.pSignalSemaphores = &f.render_finished;
+  si.pSignalSemaphores = &present_sem;
   if (vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight) != VK_SUCCESS) {
     return false;
   }
@@ -1149,7 +1381,7 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   VkPresentInfoKHR pi{};
   pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   pi.waitSemaphoreCount = 1;
-  pi.pWaitSemaphores = &f.render_finished;
+  pi.pWaitSemaphores = &present_sem;
   pi.swapchainCount = 1;
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &img_index;
@@ -1162,8 +1394,11 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   return true;
 }
 
-bool VkRenderer::render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Color clear_color,
-                                      const std::string& png_path, std::string& error_out) {
+bool VkRenderer::render_offscreen_png(const DrawList& dl,
+                                      FontAtlas& atlas,
+                                      Color clear_color,
+                                      const std::string& png_path,
+                                      std::string& error_out) {
   if (!offscreen_ || device_ == VK_NULL_HANDLE) {
     error_out = "renderer is not initialized in offscreen mode";
     return false;
@@ -1171,11 +1406,22 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Colo
 
   auto& f = frames_[0];
   vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+
+  if (!ensure_atlas_resources(atlas)) {
+    error_out = "failed to prepare GPU glyph atlas resources";
+    return false;
+  }
+
+  const auto& insts = dl.instances();
+  const auto count = static_cast<std::uint32_t>(insts.size());
+  if (count > 0 && !ensure_instance_capacity(f, count)) {
+    error_out = "failed to resize instance SSBO";
+    return false;
+  }
+
   vk_.reset_fences(device_, 1, &f.in_flight);
   vk_.reset_command_buffer(f.cmd, 0);
 
-  const auto& insts = dl.instances();
-  const std::uint32_t count = static_cast<std::uint32_t>(std::min<std::size_t>(insts.size(), kMaxInstances));
   if (count > 0) {
     std::memcpy(f.instance_mapped, insts.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
   }
@@ -1204,7 +1450,14 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Colo
   vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
   if (count > 0) {
     vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-    vk_.cmd_bind_descriptor_sets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &f.desc_set, 0, nullptr);
+    vk_.cmd_bind_descriptor_sets(f.cmd,
+                                 VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                 pipeline_layout_,
+                                 0,
+                                 1,
+                                 &f.desc_set,
+                                 0,
+                                 nullptr);
     const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
     const VkRect2D sc{{0, 0}, extent_};
     vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
@@ -1215,13 +1468,16 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Colo
         0.0F,
         dl.dpr(),
     };
-    vk_.cmd_push_constants(f.cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(pc), &pc);
+    vk_.cmd_push_constants(f.cmd,
+                           pipeline_layout_,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                           0,
+                           sizeof(pc),
+                           &pc);
     vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
   }
   vk_.cmd_end_render_pass(f.cmd);
 
-  // Copy rendered image from TRANSFER_SRC_OPTIMAL to host-visible readback buffer.
   VkBufferImageCopy copy{};
   copy.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   copy.imageExtent = VkExtent3D{extent_.width, extent_.height, 1U};
@@ -1245,8 +1501,8 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl, FontAtlas& atlas, Colo
     error_out = "failed to map readback buffer";
     return false;
   }
-  const bool ok = write_rgba_png(png_path, extent_.width, extent_.height, static_cast<const std::uint8_t*>(mapped),
-                                 error_out);
+  const bool ok =
+      write_rgba_png(png_path, extent_.width, extent_.height, static_cast<const std::uint8_t*>(mapped), error_out);
   vk_.unmap_memory(device_, readback_mem_);
   return ok;
 }
@@ -1269,13 +1525,10 @@ void VkRenderer::shutdown() {
         vk_.free_memory(device_, f.instance_mem, nullptr);
         f.instance_mem = VK_NULL_HANDLE;
       }
+      f.instance_capacity = 0U;
       if (f.in_flight != VK_NULL_HANDLE) {
         vk_.destroy_fence(device_, f.in_flight, nullptr);
         f.in_flight = VK_NULL_HANDLE;
-      }
-      if (f.render_finished != VK_NULL_HANDLE) {
-        vk_.destroy_semaphore(device_, f.render_finished, nullptr);
-        f.render_finished = VK_NULL_HANDLE;
       }
       if (f.image_available != VK_NULL_HANDLE) {
         vk_.destroy_semaphore(device_, f.image_available, nullptr);
@@ -1283,33 +1536,10 @@ void VkRenderer::shutdown() {
       }
     }
 
-    if (atlas_staging_mapped_ != nullptr && atlas_staging_mem_ != VK_NULL_HANDLE) {
-      vk_.unmap_memory(device_, atlas_staging_mem_);
-      atlas_staging_mapped_ = nullptr;
-    }
-    if (atlas_staging_buf_ != VK_NULL_HANDLE) {
-      vk_.destroy_buffer(device_, atlas_staging_buf_, nullptr);
-      atlas_staging_buf_ = VK_NULL_HANDLE;
-    }
-    if (atlas_staging_mem_ != VK_NULL_HANDLE) {
-      vk_.free_memory(device_, atlas_staging_mem_, nullptr);
-      atlas_staging_mem_ = VK_NULL_HANDLE;
-    }
+    destroy_atlas_resources();
     if (atlas_sampler_ != VK_NULL_HANDLE) {
       vk_.destroy_sampler(device_, atlas_sampler_, nullptr);
       atlas_sampler_ = VK_NULL_HANDLE;
-    }
-    if (atlas_view_ != VK_NULL_HANDLE) {
-      vk_.destroy_image_view(device_, atlas_view_, nullptr);
-      atlas_view_ = VK_NULL_HANDLE;
-    }
-    if (atlas_image_ != VK_NULL_HANDLE) {
-      vk_.destroy_image(device_, atlas_image_, nullptr);
-      atlas_image_ = VK_NULL_HANDLE;
-    }
-    if (atlas_mem_ != VK_NULL_HANDLE) {
-      vk_.free_memory(device_, atlas_mem_, nullptr);
-      atlas_mem_ = VK_NULL_HANDLE;
     }
 
     if (offscreen_fb_ != VK_NULL_HANDLE) {
