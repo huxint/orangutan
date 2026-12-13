@@ -1,0 +1,888 @@
+// tests/test_desktop_core.cpp — Unit tests for pure desktop Markdown AST & UTF-8 TextEditor.
+
+#define CATCH_CONFIG_MAIN
+
+#include <algorithm>
+#include <cstddef>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <catch2/catch_all.hpp>
+
+#include "markdown_ast.hpp"
+#include "text_editor.hpp"
+
+namespace md = orangutan::vkui::md;
+using orangutan::vkui::ByteRange;
+using orangutan::vkui::LineCol;
+using orangutan::vkui::TextEditor;
+
+namespace {
+
+[[nodiscard]] std::string join_line_tokens(const md::CodeLine& line) {
+  std::string out;
+  for (const md::CodeToken& tok : line.tokens) {
+    out.append(tok.text);
+  }
+  return out;
+}
+
+[[nodiscard]] bool has_token(const std::vector<md::CodeLine>& lines, md::TokenKind kind, std::string_view text) {
+  return std::ranges::any_of(lines, [kind, text](const md::CodeLine& line) {
+    return std::ranges::any_of(line.tokens,
+                               [kind, text](const md::CodeToken& tok) { return tok.kind == kind && tok.text == text; });
+  });
+}
+
+[[nodiscard]] std::vector<std::string_view> split_raw_lines(std::string_view code) {
+  std::vector<std::string_view> lines;
+  std::size_t start = 0;
+  while (start < code.size()) {
+    const std::size_t nl = code.find('\n', start);
+    if (nl == std::string_view::npos) {
+      lines.push_back(code.substr(start));
+      break;
+    }
+    lines.push_back(code.substr(start, nl - start));
+    start = nl + 1;
+  }
+  return lines;
+}
+
+void verify_lossless_tokenization(std::string_view code,
+                                  std::string_view lang,
+                                  const std::vector<md::CodeLine>& lines) {
+  const std::vector<std::string_view> raw = split_raw_lines(code);
+  REQUIRE(lines.size() == raw.size());
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    INFO("lang=" << lang << " line=" << i);
+    REQUIRE(join_line_tokens(lines[i]) == raw[i]);
+  }
+}
+
+[[nodiscard]] bool is_valid_utf8_string(std::string_view s) noexcept {
+  std::size_t i = 0;
+  while (i < s.size()) {
+    const unsigned char b0 = static_cast<unsigned char>(s[i]);
+    if (b0 < 0x80U) {
+      ++i;
+    } else if ((b0 & 0xE0U) == 0xC0U) {
+      if (i + 1 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 2;
+    } else if ((b0 & 0xF0U) == 0xE0U) {
+      if (i + 2 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0U) != 0x80U ||
+          (static_cast<unsigned char>(s[i + 2]) & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 3;
+    } else if ((b0 & 0xF8U) == 0xF0U) {
+      if (i + 3 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0U) != 0x80U ||
+          (static_cast<unsigned char>(s[i + 2]) & 0xC0U) != 0x80U ||
+          (static_cast<unsigned char>(s[i + 3]) & 0xC0U) != 0x80U) {
+        return false;
+      }
+      i += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+// ===========================================================================
+// Markdown AST & Syntax Tokenizer tests
+// ===========================================================================
+
+TEST_CASE("Markdown fnv1a_64 hash is deterministic and stored on Document", "[unit][desktop-core][markdown]") {
+  constexpr auto h1 = md::fnv1a_64("hello world");
+  constexpr auto h2 = md::fnv1a_64("hello world");
+  constexpr auto h3 = md::fnv1a_64("hello world!");
+  STATIC_REQUIRE(h1 == h2);
+  STATIC_REQUIRE(h1 != h3);
+
+  const md::Document doc = md::parse("# Title\n\nBody");
+  REQUIRE(doc.source_hash == md::fnv1a_64("# Title\n\nBody"));
+}
+
+TEST_CASE("Markdown headings H1-H6, closing hashes, and non-heading hashtags", "[unit][desktop-core][markdown]") {
+  const std::string_view src = "# H1\n"
+                               "## H2 ##\n"
+                               "### **Bold** H3\n"
+                               "###### H6\n"
+                               "####### Seven is paragraph\n"
+                               "#hashtag is not a heading\n";
+
+  const md::Document doc = md::parse(src);
+  REQUIRE(doc.blocks.size() == 5);
+
+  const auto* h1 = doc.blocks[0].as<md::Heading>();
+  REQUIRE(h1 != nullptr);
+  REQUIRE(h1->level == 1);
+  REQUIRE(md::plain_text(h1->spans) == "H1");
+
+  const auto* h2 = doc.blocks[1].as<md::Heading>();
+  REQUIRE(h2 != nullptr);
+  REQUIRE(h2->level == 2);
+  REQUIRE(md::plain_text(h2->spans) == "H2");
+
+  const auto* h3 = doc.blocks[2].as<md::Heading>();
+  REQUIRE(h3 != nullptr);
+  REQUIRE(h3->level == 3);
+  REQUIRE(h3->spans.size() == 2);
+  REQUIRE(h3->spans[0].kind == md::InlineKind::bold);
+  REQUIRE(h3->spans[0].text == "Bold");
+  REQUIRE(h3->spans[1].text == " H3");
+
+  const auto* h6 = doc.blocks[3].as<md::Heading>();
+  REQUIRE(h6 != nullptr);
+  REQUIRE(h6->level == 6);
+  REQUIRE(md::plain_text(h6->spans) == "H6");
+
+  const auto* para = doc.blocks[4].as<md::Paragraph>();
+  REQUIRE(para != nullptr);
+  REQUIRE(md::plain_text(para->spans) == "####### Seven is paragraph\n#hashtag is not a heading");
+}
+
+TEST_CASE("Markdown inline formatting, breaks, escapes, and intraword underscores", "[unit][desktop-core][markdown]") {
+  SECTION("Emphasis, strikethrough, inline code, and nested bold+italic") {
+    const auto spans = md::parse_inlines("a **bold** *italic* ***both*** ~~del~~ `code` and **hi *there*!**");
+    REQUIRE(spans.size() == 14);
+    REQUIRE(spans[0].kind == md::InlineKind::text);
+    REQUIRE(spans[0].text == "a ");
+    REQUIRE(spans[1].kind == md::InlineKind::bold);
+    REQUIRE(spans[1].text == "bold");
+    REQUIRE(spans[3].kind == md::InlineKind::italic);
+    REQUIRE(spans[3].text == "italic");
+    REQUIRE(spans[5].kind == md::InlineKind::bold_italic);
+    REQUIRE(spans[5].text == "both");
+    REQUIRE(spans[7].kind == md::InlineKind::strikethrough);
+    REQUIRE(spans[7].text == "del");
+    REQUIRE(spans[9].kind == md::InlineKind::inline_code);
+    REQUIRE(spans[9].text == "code");
+    REQUIRE(spans[10].text == " and ");
+    REQUIRE(spans[11].kind == md::InlineKind::bold);
+    REQUIRE(spans[11].text == "hi ");
+    REQUIRE(spans[12].kind == md::InlineKind::bold_italic);
+    REQUIRE(spans[12].text == "there");
+    REQUIRE(spans[13].kind == md::InlineKind::bold);
+    REQUIRE(spans[13].text == "!");
+
+    // Nested bold inside italic and combined "***" closers.
+    const auto nested1 = md::parse_inlines("*a **b** c*");
+    REQUIRE(nested1.size() == 3);
+    REQUIRE(nested1[0].kind == md::InlineKind::italic);
+    REQUIRE(nested1[0].text == "a ");
+    REQUIRE(nested1[1].kind == md::InlineKind::bold_italic);
+    REQUIRE(nested1[1].text == "b");
+    REQUIRE(nested1[2].kind == md::InlineKind::italic);
+    REQUIRE(nested1[2].text == " c");
+
+    const auto nested2 = md::parse_inlines("**a *b***");
+    REQUIRE(nested2.size() == 2);
+    REQUIRE(nested2[0].kind == md::InlineKind::bold);
+    REQUIRE(nested2[0].text == "a ");
+    REQUIRE(nested2[1].kind == md::InlineKind::bold_italic);
+    REQUIRE(nested2[1].text == "b");
+
+    const auto nested3 = md::parse_inlines("*a **b***");
+    REQUIRE(nested3.size() == 2);
+    REQUIRE(nested3[0].kind == md::InlineKind::italic);
+    REQUIRE(nested3[0].text == "a ");
+    REQUIRE(nested3[1].kind == md::InlineKind::bold_italic);
+    REQUIRE(nested3[1].text == "b");
+  }
+
+  SECTION("Multi-backtick code span and intraword snake_case underscores") {
+    const auto spans = md::parse_inlines("Use `` `raw` `` with my_snake_case_name and _real italic_.");
+    REQUIRE(spans.size() == 5);
+    REQUIRE(spans[1].kind == md::InlineKind::inline_code);
+    REQUIRE(spans[1].text == "`raw`");
+    REQUIRE(spans[2].kind == md::InlineKind::text);
+    REQUIRE(spans[2].text == " with my_snake_case_name and ");
+    REQUIRE(spans[3].kind == md::InlineKind::italic);
+    REQUIRE(spans[3].text == "real italic");
+  }
+
+  SECTION("Soft breaks, hard breaks, and backslash escapes") {
+    const auto spans = md::parse_inlines("line1\nline2  \nline3\\\n\\*literal\\*");
+    REQUIRE(spans.size() == 7);
+    REQUIRE(spans[0].text == "line1");
+    REQUIRE(spans[1].kind == md::InlineKind::soft_break);
+    REQUIRE(spans[2].text == "line2");
+    REQUIRE(spans[3].kind == md::InlineKind::hard_break);
+    REQUIRE(spans[4].text == "line3");
+    REQUIRE(spans[5].kind == md::InlineKind::hard_break);
+    REQUIRE(spans[6].kind == md::InlineKind::text);
+    REQUIRE(spans[6].text == "*literal*");
+  }
+}
+
+TEST_CASE("Markdown links and bare URL auto-linking including CJK context", "[unit][desktop-core][markdown]") {
+  SECTION("Cumora-style Korean message with bare HTTPS URL") {
+    const std::string_view msg =
+        "이모지 키보드 시안 8개를 Workspace에 올렸어요: https://opgg.work/s/opgg/artifacts/KWe3VnNgRsxV";
+    const auto spans = md::parse_inlines(msg);
+    REQUIRE(spans.size() == 2);
+    REQUIRE(spans[0].kind == md::InlineKind::text);
+    REQUIRE(spans[0].text == "이모지 키보드 시안 8개를 Workspace에 올렸어요: ");
+    REQUIRE(spans[1].kind == md::InlineKind::link);
+    REQUIRE(spans[1].text == "https://opgg.work/s/opgg/artifacts/KWe3VnNgRsxV");
+    REQUIRE(spans[1].url == "https://opgg.work/s/opgg/artifacts/KWe3VnNgRsxV");
+  }
+
+  SECTION("Balanced parens, trailing punctuation, CJK adjacency, and explicit links") {
+    const auto spans = md::parse_inlines(
+        "参考https://en.wikipedia.org/wiki/C_(programming_language). Also [Orangutan](https://oran.dev) and "
+        "<http://localhost:8080/health>.");
+    std::vector<md::InlineSpan> links;
+    for (const auto& s : spans) {
+      if (s.kind == md::InlineKind::link) {
+        links.push_back(s);
+      }
+    }
+    REQUIRE(links.size() == 3);
+    REQUIRE(links[0].url == "https://en.wikipedia.org/wiki/C_(programming_language)");
+    REQUIRE(links[1].text == "Orangutan");
+    REQUIRE(links[1].url == "https://oran.dev");
+    REQUIRE(links[2].url == "http://localhost:8080/health");
+  }
+
+  SECTION("Bare scheme without host is not linked, and URL inside inline code is not linked") {
+    const auto spans = md::parse_inlines("bare https:// and `https://code.example.com`");
+    for (const auto& s : spans) {
+      REQUIRE(s.kind != md::InlineKind::link);
+    }
+  }
+}
+
+TEST_CASE("Markdown thematic breaks, blockquotes, lists, task lists, and nested blocks",
+          "[unit][desktop-core][markdown]") {
+  const std::string_view src = "---\n"
+                               "***\n"
+                               "___\n"
+                               "\n"
+                               "> Outer quote\n"
+                               "> > Nested **quote**\n"
+                               "\n"
+                               "- [x] Ship Vulkan renderer\n"
+                               "- [ ] Wire Markdown AST\n"
+                               "  - Nested bullet A\n"
+                               "  - Nested bullet B\n"
+                               "- Normal item\n"
+                               "  ```cpp\n"
+                               "  int n = 42;\n"
+                               "  ```\n"
+                               "\n"
+                               "3. Third item\n"
+                               "4. Fourth item\n";
+
+  const md::Document doc = md::parse(src);
+  REQUIRE(doc.blocks.size() == 6);
+  REQUIRE(doc.blocks[0].is<md::ThematicBreak>());
+  REQUIRE(doc.blocks[1].is<md::ThematicBreak>());
+  REQUIRE(doc.blocks[2].is<md::ThematicBreak>());
+
+  const auto* quote = doc.blocks[3].as<md::Blockquote>();
+  REQUIRE(quote != nullptr);
+  REQUIRE(quote->blocks.size() == 2);
+  REQUIRE(quote->blocks[0].is<md::Paragraph>());
+  const auto* inner_quote = quote->blocks[1].as<md::Blockquote>();
+  REQUIRE(inner_quote != nullptr);
+  REQUIRE(inner_quote->blocks.size() == 1);
+  REQUIRE(md::plain_text(inner_quote->blocks[0].as<md::Paragraph>()->spans) == "Nested quote");
+
+  const auto* ul = doc.blocks[4].as<md::List>();
+  REQUIRE(ul != nullptr);
+  REQUIRE_FALSE(ul->ordered);
+  REQUIRE(ul->items.size() == 3);
+  REQUIRE(ul->items[0].checked == std::optional<bool>{true});
+  REQUIRE(md::plain_text(ul->items[0].spans) == "Ship Vulkan renderer");
+  REQUIRE(ul->items[1].checked == std::optional<bool>{false});
+  REQUIRE(ul->items[1].children.size() == 1);
+  const auto* nested_list = ul->items[1].children[0].as<md::List>();
+  REQUIRE(nested_list != nullptr);
+  REQUIRE(nested_list->items.size() == 2);
+  REQUIRE(md::plain_text(nested_list->items[0].spans) == "Nested bullet A");
+
+  REQUIRE_FALSE(ul->items[2].checked.has_value());
+  REQUIRE(ul->items[2].children.size() == 1);
+  const auto* nested_code = ul->items[2].children[0].as<md::CodeBlock>();
+  REQUIRE(nested_code != nullptr);
+  REQUIRE(nested_code->language == "cpp");
+  REQUIRE(nested_code->code == "int n = 42;");
+
+  const auto* ol = doc.blocks[5].as<md::List>();
+  REQUIRE(ol != nullptr);
+  REQUIRE(ol->ordered);
+  REQUIRE(ol->start_index == 3);
+  REQUIRE(ol->items.size() == 2);
+  REQUIRE(md::plain_text(ol->items[0].spans) == "Third item");
+}
+
+TEST_CASE("Markdown GFM tables with alignments, inline formatting, and escaped pipes",
+          "[unit][desktop-core][markdown]") {
+  const std::string_view src = "| Agent | Tokens | Cost |\n"
+                               "| :--- | :---: | ---: |\n"
+                               "| **Oran** | `457.2K` | $1.24 |\n"
+                               "| Scout | a \\| b | $0.42 |\n"
+                               "| Moss | `x | y` |\n";
+
+  const md::Document doc = md::parse(src);
+  REQUIRE(doc.blocks.size() == 1);
+  const auto* tbl = doc.blocks[0].as<md::Table>();
+  REQUIRE(tbl != nullptr);
+  REQUIRE(tbl->headers.size() == 3);
+  REQUIRE(tbl->alignments.size() == 3);
+  REQUIRE(tbl->alignments[0] == md::ColumnAlign::left);
+  REQUIRE(tbl->alignments[1] == md::ColumnAlign::center);
+  REQUIRE(tbl->alignments[2] == md::ColumnAlign::right);
+  REQUIRE(tbl->rows.size() == 3);
+
+  REQUIRE(tbl->rows[0][0].size() == 1);
+  REQUIRE(tbl->rows[0][0][0].kind == md::InlineKind::bold);
+  REQUIRE(tbl->rows[0][0][0].text == "Oran");
+  REQUIRE(tbl->rows[0][1][0].kind == md::InlineKind::inline_code);
+  REQUIRE(tbl->rows[0][1][0].text == "457.2K");
+
+  REQUIRE(md::plain_text(tbl->rows[1][1]) == "a | b");
+
+  // Short third row is padded cleanly to header column count.
+  REQUIRE(tbl->rows[2].size() == 3);
+  REQUIRE(tbl->rows[2][1].size() == 1);
+  REQUIRE(tbl->rows[2][1][0].kind == md::InlineKind::inline_code);
+  REQUIRE(tbl->rows[2][1][0].text == "x | y");
+  REQUIRE(tbl->rows[2][2].empty());
+}
+
+TEST_CASE("Markdown syntax tokenizer covers C++, Python, JS/TS, Rust, Shell, JSON, YAML, SQL, GLSL, Lua, Generic",
+          "[unit][desktop-core][markdown][syntax]") {
+  SECTION("C++") {
+    const std::string_view code = "#include <vector>\n"
+                                  "constexpr int answer = 42;\n"
+                                  "/* block\n"
+                                  "   comment */\n"
+                                  "auto draw(std::vector<int>& xs) -> void { // trailing\n"
+                                  "  render(\"hi\");\n"
+                                  "}";
+    const auto lines = md::tokenize_code(code, "cpp");
+    verify_lossless_tokenization(code, "cpp", lines);
+    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "#include"));
+    REQUIRE(has_token(lines, md::TokenKind::string, "<vector>"));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "constexpr"));
+    REQUIRE(has_token(lines, md::TokenKind::type, "int"));
+    REQUIRE(has_token(lines, md::TokenKind::number, "42"));
+    REQUIRE(has_token(lines, md::TokenKind::comment, "/* block"));
+    REQUIRE(has_token(lines, md::TokenKind::comment, "   comment */"));
+    REQUIRE(has_token(lines, md::TokenKind::function, "draw"));
+    REQUIRE(has_token(lines, md::TokenKind::function, "render"));
+    REQUIRE(has_token(lines, md::TokenKind::string, "\"hi\""));
+    REQUIRE(has_token(lines, md::TokenKind::comment, "// trailing"));
+  }
+
+  SECTION("Python") {
+    const std::string_view code = "@dataclass\n"
+                                  "async def fetch(url: str) -> dict:\n"
+                                  "    \"\"\"doc\n"
+                                  "    string\"\"\"\n"
+                                  "    return {'ok': True}  # note";
+    const auto lines = md::tokenize_code(code, "python");
+    verify_lossless_tokenization(code, "python", lines);
+    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "@dataclass"));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "async"));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "def"));
+    REQUIRE(has_token(lines, md::TokenKind::function, "fetch"));
+    REQUIRE(has_token(lines, md::TokenKind::type, "str"));
+    REQUIRE(has_token(lines, md::TokenKind::string, "\"\"\"doc"));
+    REQUIRE(has_token(lines, md::TokenKind::string, "    string\"\"\""));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "True"));
+    REQUIRE(has_token(lines, md::TokenKind::comment, "# note"));
+  }
+
+  SECTION("JSON") {
+    const std::string_view code = "{\n"
+                                  "  \"model\": \"claude-sonnet-4\",\n"
+                                  "  \"tokens\": 457200,\n"
+                                  "  \"cached\": true,\n"
+                                  "  \"delta\": -3.5\n"
+                                  "}";
+    const auto lines = md::tokenize_code(code, "json");
+    verify_lossless_tokenization(code, "json", lines);
+    REQUIRE(has_token(lines, md::TokenKind::type, "\"model\""));
+    REQUIRE(has_token(lines, md::TokenKind::string, "\"claude-sonnet-4\""));
+    REQUIRE(has_token(lines, md::TokenKind::number, "457200"));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "true"));
+    REQUIRE(has_token(lines, md::TokenKind::number, "-3.5"));
+  }
+
+  SECTION("Shell / Bash") {
+    const std::string_view code = "#!/usr/bin/env bash\n"
+                                  "if [ -n \"$HOME\" ]; then\n"
+                                  "  echo \"Workspace: ${PWD}\" # print\n"
+                                  "fi";
+    const auto lines = md::tokenize_code(code, "bash");
+    verify_lossless_tokenization(code, "bash", lines);
+    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "#!/usr/bin/env bash"));
+    REQUIRE(has_token(lines, md::TokenKind::keyword, "if"));
+    REQUIRE(has_token(lines, md::TokenKind::function, "echo"));
+    REQUIRE(has_token(lines, md::TokenKind::comment, "# print"));
+  }
+
+  SECTION("TypeScript, Rust, YAML, SQL, GLSL, Lua, Generic") {
+    const std::string_view ts = "export const run = async (n: number): Promise<void> => `ok\n${n}`;";
+    const auto ts_lines = md::tokenize_code(ts, "ts");
+    verify_lossless_tokenization(ts, "ts", ts_lines);
+    REQUIRE(has_token(ts_lines, md::TokenKind::keyword, "export"));
+    REQUIRE(has_token(ts_lines, md::TokenKind::type, "Promise"));
+
+    const std::string_view rs = "#[inline]\npub fn greet<'a>(name: &'a str) { println!(\"{}\", 'x'); }";
+    const auto rs_lines = md::tokenize_code(rs, "rust");
+    verify_lossless_tokenization(rs, "rust", rs_lines);
+    REQUIRE(has_token(rs_lines, md::TokenKind::preprocessor, "#[inline]"));
+    REQUIRE(has_token(rs_lines, md::TokenKind::type, "'a"));
+    REQUIRE(has_token(rs_lines, md::TokenKind::string, "'x'"));
+    REQUIRE(has_token(rs_lines, md::TokenKind::function, "println!"));
+
+    const std::string_view yml = "---\nurl: https://oran.dev\nenabled: true\nretries: 3 # max";
+    const auto yml_lines = md::tokenize_code(yml, "yaml");
+    verify_lossless_tokenization(yml, "yaml", yml_lines);
+    REQUIRE(has_token(yml_lines, md::TokenKind::preprocessor, "---"));
+    REQUIRE(has_token(yml_lines, md::TokenKind::type, "url"));
+    REQUIRE(has_token(yml_lines, md::TokenKind::string, "https://oran.dev"));
+    REQUIRE(has_token(yml_lines, md::TokenKind::keyword, "true"));
+    REQUIRE(has_token(yml_lines, md::TokenKind::number, "3"));
+
+    const std::string_view sql = "SELECT id, name FROM users WHERE name = 'O''Brien' -- lookup";
+    const auto sql_lines = md::tokenize_code(sql, "sql");
+    verify_lossless_tokenization(sql, "sql", sql_lines);
+    REQUIRE(has_token(sql_lines, md::TokenKind::keyword, "SELECT"));
+    REQUIRE(has_token(sql_lines, md::TokenKind::string, "'O''Brien'"));
+    REQUIRE(has_token(sql_lines, md::TokenKind::comment, "-- lookup"));
+
+    const std::string_view glsl = "#version 450\nlayout(location = 0) out vec4 fragColor;";
+    const auto glsl_lines = md::tokenize_code(glsl, "glsl");
+    verify_lossless_tokenization(glsl, "glsl", glsl_lines);
+    REQUIRE(has_token(glsl_lines, md::TokenKind::preprocessor, "#version"));
+    REQUIRE(has_token(glsl_lines, md::TokenKind::keyword, "layout"));
+    REQUIRE(has_token(glsl_lines, md::TokenKind::type, "vec4"));
+
+    const std::string_view lua = "--[[ multi\nline ]]\nlocal x = pairs(t)";
+    const auto lua_lines = md::tokenize_code(lua, "lua");
+    verify_lossless_tokenization(lua, "lua", lua_lines);
+    REQUIRE(has_token(lua_lines, md::TokenKind::comment, "--[[ multi"));
+    REQUIRE(has_token(lua_lines, md::TokenKind::keyword, "local"));
+    REQUIRE(has_token(lua_lines, md::TokenKind::type, "pairs"));
+
+    const std::string_view gen = "return compute(\"abc\", 99) // generic";
+    const auto gen_lines = md::tokenize_code(gen, "unknown_lang");
+    verify_lossless_tokenization(gen, "unknown_lang", gen_lines);
+    REQUIRE(has_token(gen_lines, md::TokenKind::keyword, "return"));
+    REQUIRE(has_token(gen_lines, md::TokenKind::function, "compute"));
+    REQUIRE(has_token(gen_lines, md::TokenKind::string, "\"abc\""));
+    REQUIRE(has_token(gen_lines, md::TokenKind::number, "99"));
+  }
+}
+
+TEST_CASE("Markdown parser is streaming-safe and handles malformed inputs without crashing or losing text",
+          "[unit][desktop-core][markdown][streaming]") {
+  SECTION("Unclosed fenced code block still parses and syntax-highlights") {
+    const std::string_view streaming = "Working on it:\n"
+                                       "\n"
+                                       "```cpp\n"
+                                       "int main() {\n"
+                                       "  return 0;";
+    const md::Document doc = md::parse(streaming);
+    REQUIRE(doc.blocks.size() == 2);
+    const auto* cb = doc.blocks[1].as<md::CodeBlock>();
+    REQUIRE(cb != nullptr);
+    REQUIRE_FALSE(cb->closed);
+    REQUIRE(cb->language == "cpp");
+    REQUIRE(cb->lines.size() == 2);
+    REQUIRE(has_token(cb->lines, md::TokenKind::keyword, "return"));
+  }
+
+  SECTION("Unclosed bold, partial closing bold, unclosed italic, unclosed code, unclosed link") {
+    const auto s1 = md::parse_inlines("Streaming **unclosed bold");
+    REQUIRE(md::plain_text(s1) == "Streaming **unclosed bold");
+
+    const auto s2 = md::parse_inlines("Streaming **almost*");
+    REQUIRE(s2.size() == 1);
+    REQUIRE(s2[0].kind == md::InlineKind::text);
+    REQUIRE(s2[0].text == "Streaming **almost*");
+
+    const auto s3 = md::parse_inlines("Unclosed `std::vec and ~~strike and [link](https://oran");
+    REQUIRE(md::plain_text(s3) == "Unclosed `std::vec and ~~strike and [link](https://oran");
+  }
+
+  SECTION("Partial table streaming transitions cleanly") {
+    const md::Document step1 = md::parse("| A | B |");
+    REQUIRE(step1.blocks.size() == 1);
+    REQUIRE(step1.blocks[0].is<md::Paragraph>());
+
+    const md::Document step2 = md::parse("| A | B |\n| --- | --- |");
+    REQUIRE(step2.blocks.size() == 1);
+    const auto* t2 = step2.blocks[0].as<md::Table>();
+    REQUIRE(t2 != nullptr);
+    REQUIRE(t2->headers.size() == 2);
+    REQUIRE(t2->rows.empty());
+
+    const md::Document step3 = md::parse("| A | B |\n| --- | --- |\n| partial");
+    REQUIRE(step3.blocks.size() == 1);
+    const auto* t3 = step3.blocks[0].as<md::Table>();
+    REQUIRE(t3 != nullptr);
+    REQUIRE(t3->rows.size() == 1);
+    REQUIRE(t3->rows[0].size() == 2);
+    REQUIRE(md::plain_text(t3->rows[0][0]) == "partial");
+    REQUIRE(t3->rows[0][1].empty());
+  }
+
+  SECTION("Pathological delimiters and deep blockquote nesting stay bounded") {
+    const std::string stars(2000, '*');
+    const auto star_spans = md::parse_inlines(stars);
+    REQUIRE(md::plain_text(star_spans) == stars);
+
+    const std::string ticks(2000, '`');
+    const auto tick_spans = md::parse_inlines(ticks);
+    REQUIRE(md::plain_text(tick_spans) == ticks);
+
+    std::string deep_quote;
+    for (int i = 0; i < 64; ++i) {
+      deep_quote.append("> ");
+    }
+    deep_quote.append("leaf");
+    const md::Document doc = md::parse(deep_quote);
+    REQUIRE_FALSE(doc.blocks.empty());
+    REQUIRE(md::plain_text(doc).contains("leaf"));
+
+    REQUIRE(md::parse("").blocks.empty());
+    REQUIRE(md::parse("   \r\n  \t \n").blocks.empty());
+  }
+}
+
+// ===========================================================================
+// UTF-8 TextEditor State Machine tests
+// ===========================================================================
+
+TEST_CASE("TextEditor UTF-8 CJK and emoji editing never splits multi-byte codepoints",
+          "[unit][desktop-core][text-editor][utf8]") {
+  TextEditor ed;
+  ed.insert_text("你好");
+  ed.insert_text("😀");
+  ed.insert_text("ab");
+
+  REQUIRE(ed.text() == "你好😀ab");
+  REQUIRE(ed.cursor() == 12);  // 3 + 3 + 4 + 1 + 1
+
+  // Stepping left across ASCII, 4-byte emoji, and 3-byte CJK lands on exact boundaries.
+  ed.move_left();
+  REQUIRE(ed.cursor() == 11);
+  ed.move_left();
+  REQUIRE(ed.cursor() == 10);
+  ed.move_left();
+  REQUIRE(ed.cursor() == 6);  // before 😀
+  ed.move_left();
+  REQUIRE(ed.cursor() == 3);  // before 好
+  ed.move_left();
+  REQUIRE(ed.cursor() == 0);
+  ed.move_left();
+  REQUIRE(ed.cursor() == 0);
+
+  // Mid-byte cursor clamp must snap cleanly back to codepoint boundary.
+  ed.set_cursor(4);  // inside '好' (bytes 3..5)
+  REQUIRE(ed.cursor() == 3);
+  ed.set_cursor(8);  // inside '😀' (bytes 6..9)
+  REQUIRE(ed.cursor() == 6);
+
+  // Delete forward removes the entire 4-byte emoji.
+  REQUIRE(ed.delete_forward());
+  REQUIRE(ed.text() == "你好ab");
+  REQUIRE(is_valid_utf8_string(ed.text()));
+  REQUIRE(ed.cursor() == 6);
+
+  // Backspace removes the entire 3-byte '好'.
+  REQUIRE(ed.backspace());
+  REQUIRE(ed.text() == "你ab");
+  REQUIRE(is_valid_utf8_string(ed.text()));
+  REQUIRE(ed.cursor() == 3);
+
+  // Right movement crosses 'a' and 'b'.
+  ed.move_right();
+  REQUIRE(ed.cursor() == 4);
+  ed.move_right();
+  REQUIRE(ed.cursor() == 5);
+}
+
+TEST_CASE("TextEditor selection, overwrite, mouse click/drag, and collapse behavior",
+          "[unit][desktop-core][text-editor]") {
+  TextEditor ed;
+  ed.set_text("hello 世界!");
+
+  // Select "世界" via click + drag (bytes 6..12).
+  ed.click_at(6);
+  REQUIRE_FALSE(ed.has_selection());
+  ed.drag_to(12);
+  REQUIRE(ed.has_selection());
+  REQUIRE(ed.selected_text() == "世界");
+
+  // Overwriting selection replaces it cleanly.
+  ed.insert_text("Orangutan");
+  REQUIRE_FALSE(ed.has_selection());
+  REQUIRE(ed.text() == "hello Orangutan!");
+
+  // Shift+Left extends selection backwards from right after "Orangutan"; Left collapses to start.
+  ed.move_left(true);  // selects 'n'
+  ed.move_left(true);  // selects "an"
+  REQUIRE(ed.selected_text() == "an");
+  ed.move_left(false);
+  REQUIRE_FALSE(ed.has_selection());
+  REQUIRE(ed.cursor() == ed.text().size() - 3);  // before "an!"
+
+  // Shift+Right across end selects "an!", Right collapses to end.
+  ed.move_end(true);
+  REQUIRE(ed.selected_text() == "an!");
+  ed.move_right(false);
+  REQUIRE_FALSE(ed.has_selection());
+  REQUIRE(ed.cursor() == ed.text().size());
+
+  // select_all + delete_selection empties the buffer.
+  ed.select_all();
+  REQUIRE(ed.selected_text() == "hello Orangutan!");
+  REQUIRE(ed.delete_selection());
+  REQUIRE(ed.empty());
+  REQUIRE(ed.cursor() == 0);
+}
+
+TEST_CASE("TextEditor word jumps and word deletion across ASCII, CJK, and punctuation",
+          "[unit][desktop-core][text-editor]") {
+  TextEditor ed;
+  ed.set_text("hello_world  中文 + 42");
+  ed.move_doc_start();
+
+  ed.move_word_right();
+  REQUIRE(ed.cursor() == 11);  // after "hello_world"
+  ed.move_word_right();
+  REQUIRE(ed.cursor() == 19);  // after "  中文" (11 + 2 + 6)
+  ed.move_word_right();
+  REQUIRE(ed.cursor() == 21);  // after " +"
+  ed.move_word_right();
+  REQUIRE(ed.cursor() == ed.size());  // after " 42"
+
+  REQUIRE(ed.delete_word_left());
+  REQUIRE(ed.text() == "hello_world  中文 + ");
+
+  ed.move_doc_start();
+  REQUIRE(ed.delete_word_right());
+  REQUIRE(ed.text() == "  中文 + ");
+  REQUIRE(ed.delete_word_right());
+  REQUIRE(ed.text() == " + ");
+}
+
+TEST_CASE("TextEditor multi-line navigation preserves preferred codepoint column",
+          "[unit][desktop-core][text-editor]") {
+  TextEditor ed;
+  ed.set_text("中文abcdef\n\n0123456789");
+  REQUIRE(ed.line_count() == 3);
+
+  // Place caret on line 0 at codepoint col 5 ('d', byte offset 3+3+3 = 9).
+  ed.set_cursor(9);
+  const LineCol lc0 = ed.cursor_line_col();
+  REQUIRE(lc0.line == 0);
+  REQUIRE(lc0.col == 5);
+
+  // Down to empty line 1 clamps to col 0, then Down to line 2 restores col 5 ('5').
+  ed.move_down();
+  REQUIRE(ed.cursor_line_col().line == 1);
+  REQUIRE(ed.cursor_line_col().col == 0);
+
+  ed.move_down();
+  REQUIRE(ed.cursor_line_col().line == 2);
+  REQUIRE(ed.cursor_line_col().col == 5);
+  REQUIRE(ed.text()[ed.cursor()] == '5');
+
+  // Up -> line 1 -> Up -> restores col 5 ('d') on line 0 (byte offset 9).
+  ed.move_up();
+  ed.move_up();
+  REQUIRE(ed.cursor_line_col().line == 0);
+  REQUIRE(ed.cursor_line_col().col == 5);
+  REQUIRE(ed.cursor() == 9);
+
+  // Home / End move to current line start / end.
+  ed.move_home();
+  REQUIRE(ed.cursor() == 0);
+  ed.move_end();
+  REQUIRE(ed.cursor() == 12);  // end of "中文abcdef"
+
+  // Doc start / Doc end.
+  ed.move_doc_end();
+  REQUIRE(ed.cursor() == ed.size());
+  ed.move_doc_start();
+  REQUIRE(ed.cursor() == 0);
+}
+
+TEST_CASE("TextEditor undo/redo coalesces sequential typing and enforces ring bound",
+          "[unit][desktop-core][text-editor]") {
+  TextEditor ed;
+
+  // Typing "hello" char-by-char coalesces into 1 undo snapshot.
+  for (const char ch : std::string_view("hello")) {
+    ed.insert_text(std::string_view(&ch, 1));
+  }
+  REQUIRE(ed.text() == "hello");
+  REQUIRE(ed.undo_depth() == 1);
+
+  // Space breaks coalescing, then typing "world" is a separate coalesced step.
+  ed.insert_text(" ");
+  for (const char ch : std::string_view("world")) {
+    ed.insert_text(std::string_view(&ch, 1));
+  }
+  REQUIRE(ed.text() == "hello world");
+  REQUIRE(ed.undo_depth() == 3);
+
+  REQUIRE(ed.undo());
+  REQUIRE(ed.text() == "hello ");
+  REQUIRE(ed.undo());
+  REQUIRE(ed.text() == "hello");
+  REQUIRE(ed.undo());
+  REQUIRE(ed.text().empty());
+  REQUIRE_FALSE(ed.undo());
+
+  REQUIRE(ed.redo());
+  REQUIRE(ed.text() == "hello");
+  REQUIRE(ed.redo());
+  REQUIRE(ed.text() == "hello ");
+
+  // New edit clears redo stack.
+  ed.paste("C++26");
+  REQUIRE_FALSE(ed.can_redo());
+  REQUIRE(ed.text() == "hello C++26");
+
+  // Ring bound test: push 200 distinct paste edits, verify cap at MAX_UNDO_DEPTH (128).
+  ed.reset();
+  for (int i = 0; i < 200; ++i) {
+    ed.paste("x");
+  }
+  REQUIRE(ed.undo_depth() == TextEditor::MAX_UNDO_DEPTH);
+  std::size_t undone = 0;
+  while (ed.undo()) {
+    ++undone;
+  }
+  REQUIRE(undone == TextEditor::MAX_UNDO_DEPTH);
+  REQUIRE(ed.size() == 200 - TextEditor::MAX_UNDO_DEPTH);
+}
+
+TEST_CASE("TextEditor IME composition splices display text without mutating committed buffer",
+          "[unit][desktop-core][text-editor][ime]") {
+  TextEditor ed;
+  ed.set_text("你好世界");
+  ed.set_cursor(6);  // between "你好" and "世界"
+
+  ed.set_composition("zhong");
+  REQUIRE(ed.has_composition());
+  REQUIRE(ed.text() == "你好世界");  // committed text untouched
+  REQUIRE(ed.display_text() == "你好zhong世界");
+  REQUIRE(ed.composition_range() == ByteRange{.start = 6, .end = 11});
+  REQUIRE(ed.display_cursor() == 11);
+  REQUIRE_FALSE(ed.can_undo());
+
+  // Composition over an active selection visually previews replacement.
+  ed.set_selection(6, 12);  // select "世界"
+  ed.set_composition("朋友");
+  REQUIRE(ed.display_text() == "你好朋友");
+  REQUIRE(ed.composition_range() == ByteRange{.start = 6, .end = 12});
+
+  // Committing via insert_text clears composition and commits replacement.
+  ed.insert_text("朋友");
+  REQUIRE_FALSE(ed.has_composition());
+  REQUIRE(ed.text() == "你好朋友");
+  REQUIRE(ed.display_text() == "你好朋友");
+  REQUIRE(ed.can_undo());
+
+  REQUIRE(ed.undo());
+  REQUIRE(ed.text() == "你好世界");
+}
+
+TEST_CASE("TextEditor paste normalization and single-line mode stripping newlines",
+          "[unit][desktop-core][text-editor]") {
+  SECTION("Multi-line paste normalizes CRLF and CR to LF") {
+    TextEditor ed(false);
+    ed.paste("line1\r\nline2\rline3\nline4");
+    REQUIRE(ed.text() == "line1\nline2\nline3\nline4");
+    REQUIRE(ed.line_count() == 4);
+    REQUIRE(ed.insert_newline());
+    REQUIRE(ed.line_count() == 5);
+  }
+
+  SECTION("Single-line mode rejects newline and strips CRLF/LF on paste and insert") {
+    TextEditor ed(true);
+    REQUIRE(ed.is_single_line());
+    ed.paste("search\r\nquery\nwith\rlines");
+    REQUIRE(ed.text() == "searchquerywithlines");
+    REQUIRE_FALSE(ed.text().contains('\n'));
+    REQUIRE_FALSE(ed.text().contains('\r'));
+    REQUIRE_FALSE(ed.insert_newline());
+    REQUIRE(ed.line_count() == 1);
+
+    // Switching multi-line buffer into single-line mode strips existing newlines cleanly.
+    TextEditor ml(false);
+    ml.set_text("中文\n第二行");
+    ml.set_single_line(true);
+    REQUIRE(ml.text() == "中文第二行");
+    REQUIRE(ml.line_count() == 1);
+  }
+}
+
+TEST_CASE("TextEditor empty-buffer boundary safety, multiline Shift selection, and cross-line word jumps",
+          "[unit][desktop-core][text-editor]") {
+  SECTION("Empty buffer handles every command safely") {
+    TextEditor ed;
+    REQUIRE_FALSE(ed.backspace());
+    REQUIRE_FALSE(ed.delete_forward());
+    REQUIRE_FALSE(ed.delete_word_left());
+    REQUIRE_FALSE(ed.delete_word_right());
+    REQUIRE_FALSE(ed.delete_selection());
+    REQUIRE_FALSE(ed.undo());
+    REQUIRE_FALSE(ed.redo());
+    ed.move_left();
+    ed.move_right();
+    ed.move_word_left();
+    ed.move_word_right();
+    ed.move_home();
+    ed.move_end();
+    ed.move_up();
+    ed.move_down();
+    ed.move_doc_start();
+    ed.move_doc_end();
+    ed.set_cursor(999);
+    REQUIRE(ed.cursor() == 0);
+    REQUIRE(ed.line_count() == 1);
+    REQUIRE(ed.cursor_line_col() == LineCol{.line = 0, .col = 0, .line_start = 0, .line_end = 0});
+  }
+
+  SECTION("Cross-line word jumps and Shift+Down/Up multiline selection") {
+    TextEditor ed;
+    ed.set_text("foo\nbar");
+    ed.move_doc_start();
+    ed.move_word_right();
+    REQUIRE(ed.cursor() == 3);
+    ed.move_word_right();
+    REQUIRE(ed.cursor() == 4);
+    ed.move_word_right();
+    REQUIRE(ed.cursor() == 7);
+    ed.move_word_left();
+    REQUIRE(ed.cursor() == 4);
+    ed.move_word_left();
+    REQUIRE(ed.cursor() == 3);
+    ed.move_word_left();
+    REQUIRE(ed.cursor() == 0);
+
+    ed.move_down(true);
+    REQUIRE(ed.selected_text() == "foo\n");
+    ed.move_end(true);
+    REQUIRE(ed.selected_text() == "foo\nbar");
+  }
+}

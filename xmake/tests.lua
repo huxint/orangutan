@@ -53,3 +53,20 @@ oran_test("agent", { "oran-agent" })
 oran_test("bootstrap", { "oran-bootstrap" }, { "nlohmann_json", "cmark", "libsodium" })
 
 oran_test("channel", { "oran-channel" }, { "nlohmann_json" })
+
+target("test-desktop-core")
+    set_kind("binary")
+    set_group("oran-tests")
+    set_default(false)
+    add_includedirs(path.join(root, "apps/desktop-vk"), { public = false })
+    add_files(
+        path.join(root, "tests/test_desktop_core.cpp"),
+        path.join(root, "apps/desktop-vk/markdown_ast.cpp"),
+        path.join(root, "apps/desktop-vk/text_editor.cpp")
+    )
+    add_packages("catch2")
+    add_tests("default", { runargs = { "--reporter=console", "--verbosity=normal" } })
+    on_run(function (target)
+        os.execv(target:targetfile(), { "--reporter=console", "--verbosity=normal" })
+    end)
+target_end()
