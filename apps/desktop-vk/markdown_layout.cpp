@@ -1,0 +1,1932 @@
+#include "markdown_layout.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <ranges>
+#include <utility>
+
+#include "text_shaping.hpp"
+
+namespace orangutan::vkui::md {
+namespace {
+
+constexpr float kCodeHeaderH = 30.0F;
+constexpr float kCodePadX = 14.0F;
+constexpr float kCodePadY = 11.0F;
+constexpr float kCodeCardRadius = 10.0F;
+constexpr float kQuoteBarW = 3.0F;
+constexpr float kQuotePadL = 13.0F;
+constexpr float kQuotePadR = 10.0F;
+constexpr float kQuotePadY = 7.0F;
+constexpr float kTableCellPadX = 10.0F;
+constexpr float kTableCellPadY = 6.0F;
+constexpr float kTableMinColW = 56.0F;
+constexpr float kListItemGap = 4.0F;
+constexpr float kMinLayoutWidth = 40.0F;
+constexpr std::size_t kCodeCollapseThreshold = 30U;
+
+// ---------------------------------------------------------------------------
+// Deterministic block & style hashing for BlockLayoutCache
+// ---------------------------------------------------------------------------
+
+struct HashPair {
+  std::uint64_t h1{14695981039346656037ULL};
+  std::uint64_t h2{0x9E3779B97F4A7C15ULL ^ 14695981039346656037ULL};
+
+  void mix_u64(std::uint64_t v) noexcept {
+    h1 ^= v;
+    h1 *= 1099511628211ULL;
+    h2 ^= v + 0x9E3779B97F4A7C15ULL + (h2 << 6U) + (h2 >> 2U);
+    h2 *= 1099511628211ULL;
+  }
+
+  void mix_bytes(std::string_view sv) noexcept {
+    mix_u64(sv.size());
+    for (const char ch : sv) {
+      const auto b = static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
+      h1 ^= b;
+      h1 *= 1099511628211ULL;
+      h2 ^= (b + 31U);
+      h2 *= 1099511628211ULL;
+    }
+  }
+
+  void mix_float(float f) noexcept {
+    mix_u64(std::bit_cast<std::uint32_t>(f));
+  }
+
+  void mix_color(Color c) noexcept {
+    mix_float(c.r);
+    mix_float(c.g);
+    mix_float(c.b);
+    mix_float(c.a);
+  }
+};
+
+void hash_inlines(HashPair& h, std::span<const InlineSpan> spans) noexcept {
+  h.mix_u64(spans.size());
+  for (const auto& sp : spans) {
+    h.mix_u64(static_cast<std::uint64_t>(sp.kind));
+    h.mix_bytes(sp.text);
+    h.mix_bytes(sp.url);
+  }
+}
+
+void hash_block(HashPair& h, const BlockNode& block) noexcept {
+  h.mix_u64(block.value.index());
+  std::visit(
+      [&h](const auto& node) {
+        using T = std::decay_t<decltype(node)>;
+        if constexpr (std::is_same_v<T, Heading>) {
+          h.mix_u64(static_cast<std::uint64_t>(node.level));
+          hash_inlines(h, node.spans);
+        } else if constexpr (std::is_same_v<T, Paragraph>) {
+          hash_inlines(h, node.spans);
+        } else if constexpr (std::is_same_v<T, CodeBlock>) {
+          h.mix_bytes(node.language);
+          h.mix_bytes(node.code);
+          h.mix_u64(node.closed ? 1U : 0U);
+        } else if constexpr (std::is_same_v<T, Blockquote>) {
+          h.mix_u64(node.alert.has_value() ? (static_cast<std::uint64_t>(*node.alert) + 1U) : 0U);
+          h.mix_u64(node.blocks.size());
+          for (const auto& child : node.blocks) {
+            hash_block(h, child);
+          }
+        } else if constexpr (std::is_same_v<T, List>) {
+          h.mix_u64(node.ordered ? 1U : 0U);
+          h.mix_u64(static_cast<std::uint64_t>(node.start_index));
+          h.mix_u64(node.items.size());
+          for (const auto& item : node.items) {
+            h.mix_u64(item.checked.has_value() ? (*item.checked ? 2U : 1U) : 0U);
+            hash_inlines(h, item.spans);
+            h.mix_u64(item.children.size());
+            for (const auto& child : item.children) {
+              hash_block(h, child);
+            }
+          }
+        } else if constexpr (std::is_same_v<T, Table>) {
+          h.mix_u64(node.headers.size());
+          for (const auto& cell : node.headers) {
+            hash_inlines(h, cell);
+          }
+          for (const auto al : node.alignments) {
+            h.mix_u64(static_cast<std::uint64_t>(al));
+          }
+          h.mix_u64(node.rows.size());
+          for (const auto& row : node.rows) {
+            h.mix_u64(row.size());
+            for (const auto& cell : row) {
+              hash_inlines(h, cell);
+            }
+          }
+        } else if constexpr (std::is_same_v<T, ThematicBreak>) {
+          h.mix_u64(0x7468656D61746963ULL);
+        } else if constexpr (std::is_same_v<T, FootnoteDef>) {
+          h.mix_bytes(node.label);
+          h.mix_u64(node.blocks.size());
+          for (const auto& child : node.blocks) {
+            hash_block(h, child);
+          }
+        }
+      },
+      block.value);
+}
+
+[[nodiscard]] constexpr FontStyle font_style_for(InlineKind kind, FontStyle base_style) noexcept {
+  switch (kind) {
+    case InlineKind::bold:
+      return FontStyle::bold;
+    case InlineKind::italic:
+      return (base_style == FontStyle::bold || base_style == FontStyle::semibold) ? FontStyle::bold_italic
+                                                                                  : FontStyle::italic;
+    case InlineKind::bold_italic:
+      return FontStyle::bold_italic;
+    case InlineKind::inline_code:
+      return FontStyle::mono;
+    case InlineKind::link:
+    case InlineKind::footnote_ref:
+      return base_style == FontStyle::regular ? FontStyle::medium : base_style;
+    case InlineKind::text:
+    case InlineKind::strikethrough:
+    case InlineKind::soft_break:
+    case InlineKind::hard_break:
+      return base_style;
+  }
+  return base_style;
+}
+
+[[nodiscard]] Color token_color(const SyntaxPalette& pal, TokenKind kind) noexcept {
+  switch (kind) {
+    case TokenKind::plain:
+      return pal.plain;
+    case TokenKind::keyword:
+      return pal.keyword;
+    case TokenKind::type:
+      return pal.type;
+    case TokenKind::string:
+      return pal.string;
+    case TokenKind::number:
+      return pal.number;
+    case TokenKind::comment:
+      return pal.comment;
+    case TokenKind::function:
+      return pal.function;
+    case TokenKind::operator_tok:
+      return pal.operator_tok;
+    case TokenKind::preprocessor:
+      return pal.preprocessor;
+  }
+  return pal.plain;
+}
+
+[[nodiscard]] bool is_diff_language(std::string_view lang) noexcept {
+  return lang == "diff" || lang == "patch" || lang == "DIFF";
+}
+
+struct AlertVisual {
+  std::string_view title;
+  Color accent;
+  Color bg;
+  IconKind icon;
+};
+
+[[nodiscard]] AlertVisual alert_visual_for(AlertKind kind, const MarkdownStyle& style) noexcept {
+  const bool dark_surface = style.text.r > 0.5F && !style.on_accent;
+  const float bg_alpha = style.on_accent ? 0.16F : (dark_surface ? 0.14F : 0.09F);
+  switch (kind) {
+    case AlertKind::note: {
+      const Color c = style.on_accent ? hex(0xFFFFFF, 0.90F) : (dark_surface ? hex(0x60A5FA) : hex(0x2563EB));
+      return {.title = "Note", .accent = c, .bg = c.with_alpha(bg_alpha), .icon = IconKind::alert_circle};
+    }
+    case AlertKind::tip: {
+      const Color c = style.on_accent ? hex(0xFFFFFF, 0.90F) : (dark_surface ? hex(0x34D399) : hex(0x059669));
+      return {.title = "Tip", .accent = c, .bg = c.with_alpha(bg_alpha), .icon = IconKind::sparkles};
+    }
+    case AlertKind::important: {
+      const Color c = style.on_accent ? hex(0xFFFFFF, 0.90F) : (dark_surface ? hex(0xA78BFA) : hex(0x7C3AED));
+      return {.title = "Important", .accent = c, .bg = c.with_alpha(bg_alpha), .icon = IconKind::bell};
+    }
+    case AlertKind::warning: {
+      const Color c = style.on_accent ? hex(0xFFFFFF, 0.90F) : (dark_surface ? hex(0xFBBF24) : hex(0xD97706));
+      return {.title = "Warning", .accent = c, .bg = c.with_alpha(bg_alpha), .icon = IconKind::shield};
+    }
+    case AlertKind::caution: {
+      const Color c = style.on_accent ? hex(0xFFFFFF, 0.90F) : (dark_surface ? hex(0xF87171) : hex(0xDC2626));
+      return {.title = "Caution", .accent = c, .bg = c.with_alpha(bg_alpha), .icon = IconKind::alert_circle};
+    }
+  }
+  return {.title = "Note", .accent = style.quote_bar, .bg = style.quote_bg, .icon = IconKind::alert_circle};
+}
+
+// ---------------------------------------------------------------------------
+// Inline flow layout
+// ---------------------------------------------------------------------------
+
+struct FlowAtom {
+  InlineKind kind{InlineKind::text};
+  FontStyle style{FontStyle::regular};
+  float font_size{type::body};
+  std::string text{};
+  std::string url{};
+  float width{0.0F};
+  float pad_x{0.0F};
+  bool is_space{false};
+  bool is_newline{false};
+};
+
+struct FlowRun {
+  InlineKind kind{InlineKind::text};
+  FontStyle style{FontStyle::regular};
+  float font_size{type::body};
+  std::string text{};
+  std::string url{};
+  float width{0.0F};
+  float pad_x{0.0F};
+};
+
+struct FlowLine {
+  std::vector<FlowRun> runs;
+  float width{0.0F};
+  float height{0.0F};
+  bool explicit_break{false};
+};
+
+void append_broken_chunks(TextMeasurer& measurer,
+                          std::vector<FlowAtom>& atoms,
+                          InlineKind kind,
+                          FontStyle style,
+                          float font_size,
+                          std::string_view text,
+                          const std::string& url,
+                          float max_width,
+                          float pad_x) {
+  const float avail = std::max(kMinLayoutWidth, max_width - pad_x * 2.0F);
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    std::size_t chunk_end = pos;
+    float chunk_w = 0.0F;
+    while (chunk_end < text.size()) {
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(text, chunk_end, cp);
+      if (len == 0U) {
+        break;
+      }
+      const float cw = measurer.advance(text.substr(chunk_end, len), font_size, style);
+      if (chunk_end > pos && chunk_w + cw > avail) {
+        break;
+      }
+      chunk_w += cw;
+      chunk_end += len;
+    }
+    if (chunk_end == pos) {
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(text, pos, cp);
+      chunk_end = pos + std::max<std::size_t>(1U, len);
+      chunk_w = measurer.advance(text.substr(pos, chunk_end - pos), font_size, style);
+    }
+    atoms.push_back(FlowAtom{
+        .kind = kind,
+        .style = style,
+        .font_size = font_size,
+        .text = std::string{text.substr(pos, chunk_end - pos)},
+        .url = url,
+        .width = chunk_w + pad_x * 2.0F,
+        .pad_x = pad_x,
+        .is_space = false,
+        .is_newline = false,
+    });
+    pos = chunk_end;
+  }
+}
+
+[[nodiscard]] std::vector<FlowAtom> tokenize_inlines(TextMeasurer& measurer,
+                                                     std::span<const InlineSpan> spans,
+                                                     const MarkdownStyle& md_style,
+                                                     float font_size,
+                                                     FontStyle base_style,
+                                                     float max_width) {
+  std::vector<FlowAtom> atoms;
+  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
+
+  for (const InlineSpan& span : spans) {
+    if (span.kind == InlineKind::hard_break) {
+      atoms.push_back(FlowAtom{.is_newline = true});
+      continue;
+    }
+    if (span.kind == InlineKind::soft_break) {
+      if (md_style.soft_break_as_newline) {
+        atoms.push_back(FlowAtom{.is_newline = true});
+      } else {
+        const float sw = measurer.advance(" ", font_size, base_style);
+        atoms.push_back(FlowAtom{
+            .kind = InlineKind::text,
+            .style = base_style,
+            .font_size = font_size,
+            .text = " ",
+            .width = sw,
+            .is_space = true,
+        });
+      }
+      continue;
+    }
+
+    if (span.text.empty()) {
+      continue;
+    }
+
+    if (span.kind == InlineKind::footnote_ref) {
+      const std::string display = "[" + span.text + "]";
+      const float tw = measurer.advance(display, fn_pt, FontStyle::semibold);
+      atoms.push_back(FlowAtom{
+          .kind = InlineKind::footnote_ref,
+          .style = FontStyle::semibold,
+          .font_size = fn_pt,
+          .text = display,
+          .url = span.text,
+          .width = tw + 4.0F,
+          .pad_x = 2.0F,
+      });
+      continue;
+    }
+
+    if (span.kind == InlineKind::inline_code) {
+      constexpr float kPadX = 5.0F;
+      const float tw = measurer.advance(span.text, code_pt, FontStyle::mono);
+      if (tw + kPadX * 2.0F <= max_width) {
+        atoms.push_back(FlowAtom{
+            .kind = InlineKind::inline_code,
+            .style = FontStyle::mono,
+            .font_size = code_pt,
+            .text = span.text,
+            .url = span.url,
+            .width = tw + kPadX * 2.0F,
+            .pad_x = kPadX,
+        });
+      } else {
+        append_broken_chunks(
+            measurer, atoms, InlineKind::inline_code, FontStyle::mono, code_pt, span.text, span.url, max_width, kPadX);
+      }
+      continue;
+    }
+
+    const FontStyle fstyle = font_style_for(span.kind, base_style);
+    const std::string_view sv = span.text;
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+      if (sv[pos] == ' ' || sv[pos] == '\t') {
+        std::size_t end = pos;
+        while (end < sv.size() && (sv[end] == ' ' || sv[end] == '\t')) {
+          ++end;
+        }
+        const std::string_view space_str = (sv[pos] == '\t') ? std::string_view{"  "} : std::string_view{" "};
+        const float sw = measurer.advance(space_str, font_size, fstyle);
+        atoms.push_back(FlowAtom{
+            .kind = span.kind,
+            .style = fstyle,
+            .font_size = font_size,
+            .text = std::string{space_str},
+            .url = span.url,
+            .width = sw,
+            .is_space = true,
+        });
+        pos = end;
+        continue;
+      }
+
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      if (is_cjk_or_wide(cp)) {
+        const std::string_view ch_sv = sv.substr(pos, len);
+        const float cw = measurer.advance(ch_sv, font_size, fstyle);
+        atoms.push_back(FlowAtom{
+            .kind = span.kind,
+            .style = fstyle,
+            .font_size = font_size,
+            .text = std::string{ch_sv},
+            .url = span.url,
+            .width = cw,
+        });
+        pos += len;
+        continue;
+      }
+
+      const std::size_t word_start = pos;
+      while (pos < sv.size()) {
+        if (sv[pos] == ' ' || sv[pos] == '\t') {
+          break;
+        }
+        char32_t next_cp = 0;
+        const std::size_t next_len = decode_utf8_codepoint(sv, pos, next_cp);
+        if (is_cjk_or_wide(next_cp)) {
+          break;
+        }
+        pos += next_len;
+        if (next_cp == U'/' && pos < sv.size() && sv[pos] != '/') {
+          break;
+        }
+        if (next_cp == U'-' && pos - word_start >= 4U) {
+          break;
+        }
+      }
+      const std::string_view word = sv.substr(word_start, pos - word_start);
+      const float ww = measurer.advance(word, font_size, fstyle);
+      if (ww <= max_width) {
+        atoms.push_back(FlowAtom{
+            .kind = span.kind,
+            .style = fstyle,
+            .font_size = font_size,
+            .text = std::string{word},
+            .url = span.url,
+            .width = ww,
+        });
+      } else {
+        append_broken_chunks(measurer, atoms, span.kind, fstyle, font_size, word, span.url, max_width, 0.0F);
+      }
+    }
+  }
+  return atoms;
+}
+
+void push_atom_to_line(FlowLine& line, const FlowAtom& atom) {
+  if (!line.runs.empty() && atom.kind != InlineKind::inline_code && atom.kind != InlineKind::footnote_ref) {
+    FlowRun& prev = line.runs.back();
+    if (prev.kind == atom.kind && prev.style == atom.style && prev.url == atom.url &&
+        std::abs(prev.font_size - atom.font_size) < 0.01F) {
+      prev.text.append(atom.text);
+      prev.width += atom.width;
+      line.width += atom.width;
+      return;
+    }
+  }
+  line.runs.push_back(FlowRun{
+      .kind = atom.kind,
+      .style = atom.style,
+      .font_size = atom.font_size,
+      .text = atom.text,
+      .url = atom.url,
+      .width = atom.width,
+      .pad_x = atom.pad_x,
+  });
+  line.width += atom.width;
+}
+
+void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
+  while (!line.runs.empty()) {
+    FlowRun& back = line.runs.back();
+    if (back.kind == InlineKind::inline_code || back.kind == InlineKind::footnote_ref) {
+      break;
+    }
+    const std::size_t orig = back.text.size();
+    while (!back.text.empty() && back.text.back() == ' ') {
+      back.text.pop_back();
+    }
+    if (back.text.empty()) {
+      line.width = std::max(0.0F, line.width - back.width);
+      line.runs.pop_back();
+      continue;
+    }
+    if (back.text.size() != orig) {
+      const float old_w = back.width;
+      back.width = measurer.advance(back.text, back.font_size, back.style);
+      line.width = std::max(0.0F, line.width - (old_w - back.width));
+    }
+    break;
+  }
+}
+
+[[nodiscard]] std::vector<FlowLine> layout_inlines(TextMeasurer& measurer,
+                                                   std::span<const InlineSpan> spans,
+                                                   const MarkdownStyle& md_style,
+                                                   float font_size,
+                                                   FontStyle base_style,
+                                                   float max_width) {
+  const float eff_w = std::max(kMinLayoutWidth, max_width);
+  const FontMetrics base_m = measurer.metrics(font_size, base_style);
+  const float base_lh = std::max(base_m.line_height, font_size * 1.48F);
+
+  std::vector<FlowLine> lines;
+  if (spans.empty()) {
+    return lines;
+  }
+
+  const std::vector<FlowAtom> atoms = tokenize_inlines(measurer, spans, md_style, font_size, base_style, eff_w);
+  FlowLine cur{};
+  cur.height = base_lh;
+
+  for (const FlowAtom& atom : atoms) {
+    if (atom.is_newline) {
+      trim_trailing_space(measurer, cur);
+      cur.explicit_break = true;
+      lines.push_back(std::move(cur));
+      cur = FlowLine{};
+      cur.height = base_lh;
+      continue;
+    }
+    if (atom.is_space && cur.runs.empty()) {
+      continue;
+    }
+    if (!cur.runs.empty() && cur.width + atom.width > eff_w + 0.25F) {
+      trim_trailing_space(measurer, cur);
+      lines.push_back(std::move(cur));
+      cur = FlowLine{};
+      cur.height = base_lh;
+      if (atom.is_space) {
+        continue;
+      }
+    }
+    push_atom_to_line(cur, atom);
+  }
+
+  trim_trailing_space(measurer, cur);
+  if (!cur.runs.empty() || !lines.empty()) {
+    lines.push_back(std::move(cur));
+  }
+  return lines;
+}
+
+[[nodiscard]] float measure_inlines_unwrapped(TextMeasurer& measurer,
+                                              std::span<const InlineSpan> spans,
+                                              const MarkdownStyle& md_style,
+                                              float font_size,
+                                              FontStyle base_style) {
+  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
+  float max_w = 0.0F;
+  float cur_w = 0.0F;
+  for (const InlineSpan& span : spans) {
+    if (span.kind == InlineKind::hard_break || (span.kind == InlineKind::soft_break && md_style.soft_break_as_newline)) {
+      max_w = std::max(max_w, cur_w);
+      cur_w = 0.0F;
+      continue;
+    }
+    if (span.kind == InlineKind::soft_break) {
+      cur_w += measurer.advance(" ", font_size, base_style);
+      continue;
+    }
+    if (span.kind == InlineKind::footnote_ref) {
+      cur_w += measurer.advance("[" + span.text + "]", fn_pt, FontStyle::semibold) + 4.0F;
+      continue;
+    }
+    if (span.kind == InlineKind::inline_code) {
+      cur_w += measurer.advance(span.text, code_pt, FontStyle::mono) + 10.0F;
+    } else {
+      cur_w += measurer.advance(span.text, font_size, font_style_for(span.kind, base_style));
+    }
+  }
+  return std::max(max_w, cur_w);
+}
+
+/// Minimum intrinsic width of an inline sequence (widest unbreakable word/code pill) for CSS auto-table sizing.
+[[nodiscard]] float measure_inlines_min_word(TextMeasurer& measurer,
+                                             std::span<const InlineSpan> spans,
+                                             const MarkdownStyle& md_style,
+                                             float font_size,
+                                             FontStyle base_style) {
+  const auto atoms = tokenize_inlines(measurer, spans, md_style, font_size, base_style, 10000.0F);
+  float max_atom = 0.0F;
+  for (const auto& a : atoms) {
+    if (!a.is_space && !a.is_newline) {
+      max_atom = std::max(max_atom, a.width);
+    }
+  }
+  return max_atom;
+}
+
+/// Emit laid-out inline runs into `out` block at `(origin_x, origin_y)`, updating `out.plain` and returning box size.
+MarkdownMetrics emit_inlines(LaidBlock& out,
+                             TextMeasurer& measurer,
+                             std::span<const InlineSpan> spans,
+                             const MarkdownStyle& md_style,
+                             float origin_x,
+                             float origin_y,
+                             float max_width,
+                             float font_size,
+                             FontStyle base_style,
+                             ColumnAlign align = ColumnAlign::left,
+                             std::uint8_t scroll_group = 0U) {
+  const std::vector<FlowLine> lines = layout_inlines(measurer, spans, md_style, font_size, base_style, max_width);
+  if (lines.empty()) {
+    return MarkdownMetrics{};
+  }
+
+  const FontMetrics base_m = measurer.metrics(font_size, base_style);
+  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const FontMetrics code_m = measurer.metrics(code_pt, FontStyle::mono);
+
+  float cur_y = origin_y;
+  float max_line_w = 0.0F;
+
+  for (std::size_t li = 0U; li < lines.size(); ++li) {
+    const FlowLine& line = lines[li];
+    max_line_w = std::max(max_line_w, line.width);
+    if (li > 0U && !out.plain.empty() && out.plain.back() != '\n' && out.plain.back() != '\t') {
+      out.plain.push_back(lines[li - 1U].explicit_break ? '\n' : ' ');
+    }
+
+    float rx = origin_x;
+    if (align == ColumnAlign::center) {
+      rx = origin_x + std::max(0.0F, (max_width - line.width) * 0.5F);
+    } else if (align == ColumnAlign::right) {
+      rx = origin_x + std::max(0.0F, max_width - line.width);
+    }
+    const float baseline_y = cur_y + base_m.baseline_offset_for_center(line.height);
+
+    for (const FlowRun& run : line.runs) {
+      const auto p_begin = static_cast<std::uint32_t>(out.plain.size());
+      out.plain.append(run.text);
+      const auto p_end = static_cast<std::uint32_t>(out.plain.size());
+
+      if (run.kind == InlineKind::inline_code) {
+        const float chip_h = std::max(code_m.ascent + code_m.descent + 2.0F, run.font_size * 1.42F);
+        const float chip_y = baseline_y - code_m.baseline_offset_for_center(chip_h);
+        const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : md_style.inline_code_bg;
+        const Color chip_fg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.96F} : md_style.inline_code_fg;
+        out.runs.push_back(LaidRun{
+            .box = Rect{rx, chip_y, run.width, chip_h},
+            .baseline = baseline_y,
+            .pt = run.font_size,
+            .font = run.style,
+            .role = RunRole::inline_code,
+            .color = chip_fg,
+            .bg = chip_bg,
+            .border = md_style.inline_code_border,
+            .text = run.text,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .selectable = true,
+            .scroll_group = scroll_group,
+        });
+      } else if (run.kind == InlineKind::footnote_ref) {
+        const float chip_h = run.font_size * 1.38F;
+        const float sup_y = cur_y + std::max(0.0F, (line.height - chip_h) * 0.22F);
+        const float sup_baseline = sup_y + measurer.metrics(run.font_size, run.style).baseline_offset_for_center(chip_h);
+        const Rect chip_rect{rx, sup_y, run.width, chip_h};
+        out.runs.push_back(LaidRun{
+            .box = chip_rect,
+            .baseline = sup_baseline,
+            .pt = run.font_size,
+            .font = run.style,
+            .role = RunRole::footnote_ref,
+            .color = md_style.link,
+            .bg = md_style.link.with_alpha(md_style.on_accent ? 0.18F : 0.10F),
+            .text = run.text,
+            .url = run.url,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .selectable = true,
+            .scroll_group = scroll_group,
+        });
+        out.actions.push_back(LaidAction{
+            .kind = LaidAction::Kind::jump_footnote,
+            .rect = chip_rect,
+            .payload = run.url,
+            .label = run.text,
+            .scroll_group = scroll_group,
+        });
+      } else if (run.kind == InlineKind::link) {
+        const Rect link_rect{rx, cur_y + 1.0F, run.width, line.height - 2.0F};
+        out.runs.push_back(LaidRun{
+            .box = link_rect,
+            .baseline = baseline_y,
+            .pt = run.font_size,
+            .font = run.style,
+            .role = RunRole::link,
+            .color = md_style.link,
+            .text = run.text,
+            .url = run.url,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .selectable = true,
+            .scroll_group = scroll_group,
+        });
+        if (!run.url.empty()) {
+          out.actions.push_back(LaidAction{
+              .kind = LaidAction::Kind::open_url,
+              .rect = link_rect,
+              .payload = run.url,
+              .label = run.text,
+              .scroll_group = scroll_group,
+          });
+        }
+      } else {
+        const bool is_strike = (run.kind == InlineKind::strikethrough);
+        out.runs.push_back(LaidRun{
+            .box = Rect{rx, cur_y, run.width, line.height},
+            .baseline = baseline_y,
+            .pt = run.font_size,
+            .font = run.style,
+            .role = is_strike ? RunRole::strikethrough : RunRole::text,
+            .color = is_strike ? md_style.muted : md_style.text,
+            .text = run.text,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .selectable = true,
+            .scroll_group = scroll_group,
+        });
+      }
+      rx += run.width;
+    }
+    cur_y += line.height;
+  }
+
+  return MarkdownMetrics{.width = max_line_w, .height = cur_y - origin_y};
+}
+
+// ---------------------------------------------------------------------------
+// Block layout helpers (single-pass pure builders)
+// ---------------------------------------------------------------------------
+
+struct VisualCodeToken {
+  TokenKind kind{TokenKind::plain};
+  std::string text{};
+  float width{0.0F};
+};
+
+struct VisualCodeLine {
+  std::size_t source_line_1based{0};  ///< 1-based line number on first wrapped line, 0 on continuation lines.
+  char diff_sign{' '};                ///< '+', '-', or ' '.
+  std::vector<VisualCodeToken> tokens;
+};
+
+[[nodiscard]] std::vector<VisualCodeLine>
+wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownStyle& style, float inner_w) {
+  const float eff_w = std::max(kMinLayoutWidth, inner_w);
+  const float pt = style.code_font_size;
+  const bool is_diff = is_diff_language(block.language);
+  std::vector<VisualCodeLine> out;
+
+  if (block.lines.empty()) {
+    out.push_back(VisualCodeLine{.source_line_1based = 1U});
+    return out;
+  }
+
+  for (std::size_t line_idx = 0U; line_idx < block.lines.size(); ++line_idx) {
+    const CodeLine& src_line = block.lines[line_idx];
+    char sign = ' ';
+    if (is_diff && !src_line.tokens.empty() && !src_line.tokens.front().text.empty()) {
+      const char c0 = src_line.tokens.front().text.front();
+      if (c0 == '+' && !src_line.tokens.front().text.starts_with("+++")) {
+        sign = '+';
+      } else if (c0 == '-' && !src_line.tokens.front().text.starts_with("---")) {
+        sign = '-';
+      }
+    }
+
+    VisualCodeLine cur{.source_line_1based = line_idx + 1U, .diff_sign = sign};
+    float cur_w = 0.0F;
+
+    if (src_line.tokens.empty()) {
+      out.push_back(std::move(cur));
+      continue;
+    }
+
+    for (const CodeToken& tok : src_line.tokens) {
+      std::string expanded;
+      expanded.reserve(tok.text.size());
+      for (const char c : tok.text) {
+        if (c == '\t') {
+          expanded.append("  ");
+        } else {
+          expanded.push_back(c);
+        }
+      }
+
+      const float tw = measurer.advance(expanded, pt, FontStyle::mono);
+      if (cur_w + tw <= eff_w + 0.25F) {
+        cur.tokens.push_back(VisualCodeToken{.kind = tok.kind, .text = std::move(expanded), .width = tw});
+        cur_w += tw;
+        continue;
+      }
+
+      if (!cur.tokens.empty() && tw <= eff_w) {
+        out.push_back(std::move(cur));
+        cur = VisualCodeLine{.source_line_1based = 0U, .diff_sign = sign};
+        cur.tokens.push_back(VisualCodeToken{.kind = tok.kind, .text = std::move(expanded), .width = tw});
+        cur_w = tw;
+        continue;
+      }
+
+      std::size_t pos = 0;
+      while (pos < expanded.size()) {
+        std::size_t end = pos;
+        float chunk_w = 0.0F;
+        while (end < expanded.size()) {
+          char32_t cp = 0;
+          const std::size_t len = decode_utf8_codepoint(expanded, end, cp);
+          if (len == 0U) {
+            break;
+          }
+          const float cw = measurer.advance(std::string_view{expanded}.substr(end, len), pt, FontStyle::mono);
+          if (cur_w + chunk_w + cw > eff_w + 0.25F && (cur_w > 0.0F || end > pos)) {
+            break;
+          }
+          chunk_w += cw;
+          end += len;
+        }
+        if (end == pos) {
+          if (!cur.tokens.empty()) {
+            out.push_back(std::move(cur));
+            cur = VisualCodeLine{.source_line_1based = 0U, .diff_sign = sign};
+            cur_w = 0.0F;
+            continue;
+          }
+          char32_t cp = 0;
+          const std::size_t len = decode_utf8_codepoint(expanded, pos, cp);
+          end = pos + std::max<std::size_t>(1U, len);
+          chunk_w = measurer.advance(std::string_view{expanded}.substr(pos, end - pos), pt, FontStyle::mono);
+        }
+        cur.tokens.push_back(
+            VisualCodeToken{.kind = tok.kind, .text = expanded.substr(pos, end - pos), .width = chunk_w});
+        cur_w += chunk_w;
+        pos = end;
+        if (pos < expanded.size()) {
+          out.push_back(std::move(cur));
+          cur = VisualCodeLine{.source_line_1based = 0U, .diff_sign = sign};
+          cur_w = 0.0F;
+        }
+      }
+    }
+    out.push_back(std::move(cur));
+  }
+  return out;
+}
+
+[[nodiscard]] std::string format_table_markdown(const Table& table) {
+  std::string out;
+  auto append_row = [&out](const std::vector<TableCell>& cells) {
+    out.push_back('|');
+    for (const auto& cell : cells) {
+      out.push_back(' ');
+      out.append(plain_text(cell));
+      out.append(" |");
+    }
+    out.push_back('\n');
+  };
+  append_row(table.headers);
+  out.push_back('|');
+  for (std::size_t c = 0; c < table.headers.size(); ++c) {
+    const ColumnAlign al = c < table.alignments.size() ? table.alignments[c] : ColumnAlign::left;
+    if (al == ColumnAlign::center) {
+      out.append(" :---: |");
+    } else if (al == ColumnAlign::right) {
+      out.append(" ---: |");
+    } else {
+      out.append(" :--- |");
+    }
+  }
+  out.push_back('\n');
+  for (const auto& row : table.rows) {
+    append_row(row);
+  }
+  if (!out.empty() && out.back() == '\n') {
+    out.pop_back();
+  }
+  return out;
+}
+
+[[nodiscard]] std::string format_table_tsv(const Table& table) {
+  std::string out;
+  auto append_row = [&out](const std::vector<TableCell>& cells) {
+    for (std::size_t c = 0; c < cells.size(); ++c) {
+      if (c > 0) {
+        out.push_back('\t');
+      }
+      out.append(plain_text(cells[c]));
+    }
+  };
+  append_row(table.headers);
+  for (const auto& row : table.rows) {
+    out.push_back('\n');
+    append_row(row);
+  }
+  return out;
+}
+
+void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float dy) {
+  const auto plain_base = static_cast<std::uint32_t>(dst.plain.size());
+  if (!child.plain.empty()) {
+    if (!dst.plain.empty() && dst.plain.back() != '\n') {
+      dst.plain.push_back('\n');
+    }
+  }
+  const auto actual_base = static_cast<std::uint32_t>(dst.plain.size());
+  dst.plain.append(child.plain);
+  static_cast<void>(plain_base);
+
+  for (LaidDecor d : child.decor) {
+    d.rect = d.rect.translated(dx, dy);
+    dst.decor.push_back(std::move(d));
+  }
+  for (LaidRun r : child.runs) {
+    r.box = r.box.translated(dx, dy);
+    r.baseline += dy;
+    if (r.selectable) {
+      r.plain_begin += actual_base;
+      r.plain_end += actual_base;
+    }
+    dst.runs.push_back(std::move(r));
+  }
+  for (LaidAction a : child.actions) {
+    a.rect = a.rect.translated(dx, dy);
+    dst.actions.push_back(std::move(a));
+  }
+}
+
+[[nodiscard]] LaidBlock layout_single_block(const BlockNode& block,
+                                            const MarkdownStyle& style,
+                                            float max_width,
+                                            TextMeasurer& measurer,
+                                            bool is_first_block,
+                                            int list_depth,
+                                            bool code_expanded);
+
+[[nodiscard]] LaidBlock layout_block_sequence(std::span<const BlockNode> blocks,
+                                              const MarkdownStyle& style,
+                                              float max_width,
+                                              TextMeasurer& measurer,
+                                              int list_depth) {
+  LaidBlock combined{};
+  float cur_y = 0.0F;
+  float max_w = 0.0F;
+  for (std::size_t i = 0; i < blocks.size(); ++i) {
+    if (i > 0) {
+      const bool both_para = blocks[i - 1].is<Paragraph>() && blocks[i].is<Paragraph>();
+      cur_y += both_para ? style.paragraph_spacing : style.block_spacing;
+    }
+    const LaidBlock child =
+        layout_single_block(blocks[i], style, max_width, measurer, i == 0, list_depth, /*code_expanded=*/true);
+    merge_child_block(combined, child, 0.0F, cur_y);
+    max_w = std::max(max_w, child.width);
+    cur_y += child.height;
+  }
+  combined.width = max_w;
+  combined.height = cur_y;
+  return combined;
+}
+
+[[nodiscard]] LaidBlock layout_code_block(const CodeBlock& block,
+                                          const MarkdownStyle& style,
+                                          float eff_w,
+                                          TextMeasurer& measurer,
+                                          bool code_expanded) {
+  LaidBlock out{};
+  out.is_streaming_code = !block.closed;
+
+  const FontMetrics cm = measurer.metrics(style.code_font_size, FontStyle::mono);
+  const float line_h = std::max(cm.line_height, style.code_font_size * 1.48F);
+
+  const std::size_t src_line_count = std::max<std::size_t>(1U, block.lines.size());
+  float gutter_w = 0.0F;
+  if (style.code_line_numbers) {
+    const std::string widest = std::to_string(src_line_count);
+    gutter_w = measurer.advance(widest, type::meta, FontStyle::mono) + 14.0F;
+  }
+
+  const float inner_w = std::max(kMinLayoutWidth, eff_w - kCodePadX * 2.0F - gutter_w);
+  const std::vector<VisualCodeLine> vlines = wrap_code_block(measurer, block, style, inner_w);
+
+  const bool should_collapse =
+      style.collapse_long_code && !code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold;
+  const std::size_t visible_count = should_collapse ? kCodeCollapseThreshold : vlines.size();
+  const float footer_h = should_collapse ? 30.0F : 0.0F;
+  const float body_h = kCodePadY * 2.0F + static_cast<float>(visible_count) * line_h + footer_h;
+  const float total_h = kCodeHeaderH + body_h;
+
+  // Card background & header bar
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+      .radius = kCodeCardRadius,
+      .fill = style.code_bg,
+      .border = style.code_border,
+      .border_w = 1.0F,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
+      .radius = kCodeCardRadius - 1.0F,
+      .fill = style.code_header,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::divider,
+      .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
+      .fill = style.code_border,
+  });
+
+  // Language label (non-selectable)
+  const std::string lang_label = block.language.empty() ? std::string{"code"} : block.language;
+  const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
+  const float lang_w = measurer.advance(lang_label, type::meta, FontStyle::semibold);
+  out.runs.push_back(LaidRun{
+      .box = Rect{12.0F, 0.0F, lang_w, kCodeHeaderH},
+      .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
+      .pt = type::meta,
+      .font = FontStyle::semibold,
+      .role = RunRole::marker,
+      .color = style.muted,
+      .text = lang_label,
+      .selectable = false,
+  });
+
+  // Copy button action in header
+  out.actions.push_back(LaidAction{
+      .kind = LaidAction::Kind::copy_code,
+      .rect = Rect{eff_w - 66.0F, 4.0F, 58.0F, 22.0F},
+      .payload = block.code,
+      .label = "Copy",
+  });
+
+  const float code_origin_x = kCodePadX + gutter_w;
+  const bool dark_surface = style.code_bg.r < 0.5F;
+  const Color diff_add_bg = dark_surface ? hex(0x10B981, 0.14F) : hex(0x10B981, 0.11F);
+  const Color diff_del_bg = dark_surface ? hex(0xEF4444, 0.15F) : hex(0xEF4444, 0.11F);
+  const FontMetrics num_m = measurer.metrics(type::meta, FontStyle::mono);
+
+  float line_y = kCodeHeaderH + kCodePadY;
+  for (std::size_t vi = 0U; vi < visible_count; ++vi) {
+    const VisualCodeLine& vline = vlines[vi];
+    if (vi > 0U && vline.source_line_1based > 0U) {
+      out.plain.push_back('\n');
+    }
+    if (vline.diff_sign == '+') {
+      out.decor.push_back(LaidDecor{
+          .kind = LaidDecor::Kind::rect,
+          .rect = Rect{1.0F, line_y, std::max(0.0F, eff_w - 2.0F), line_h},
+          .fill = diff_add_bg,
+      });
+    } else if (vline.diff_sign == '-') {
+      out.decor.push_back(LaidDecor{
+          .kind = LaidDecor::Kind::rect,
+          .rect = Rect{1.0F, line_y, std::max(0.0F, eff_w - 2.0F), line_h},
+          .fill = diff_del_bg,
+      });
+    }
+
+    if (style.code_line_numbers && vline.source_line_1based > 0U) {
+      const std::string num_str = std::to_string(vline.source_line_1based);
+      const float nw = measurer.advance(num_str, type::meta, FontStyle::mono);
+      out.runs.push_back(LaidRun{
+          .box = Rect{kCodePadX + gutter_w - 12.0F - nw, line_y, nw, line_h},
+          .baseline = line_y + num_m.baseline_offset_for_center(line_h),
+          .pt = type::meta,
+          .font = FontStyle::mono,
+          .role = RunRole::code_line_num,
+          .color = style.muted.with_alpha(0.62F),
+          .text = num_str,
+          .selectable = false,
+      });
+    }
+
+    const float baseline_y = line_y + cm.baseline_offset_for_center(line_h);
+    float tx = code_origin_x;
+    for (const VisualCodeToken& tok : vline.tokens) {
+      const auto p_begin = static_cast<std::uint32_t>(out.plain.size());
+      out.plain.append(tok.text);
+      const auto p_end = static_cast<std::uint32_t>(out.plain.size());
+      out.runs.push_back(LaidRun{
+          .box = Rect{tx, line_y, tok.width, line_h},
+          .baseline = baseline_y,
+          .pt = style.code_font_size,
+          .font = FontStyle::mono,
+          .role = RunRole::code_token,
+          .color = token_color(style.syntax, tok.kind),
+          .text = tok.text,
+          .plain_begin = p_begin,
+          .plain_end = p_end,
+          .selectable = true,
+      });
+      tx += tok.width;
+    }
+    line_y += line_h;
+  }
+
+  if (should_collapse) {
+    const std::size_t hidden = vlines.size() - visible_count;
+    const Rect fade_rect{1.0F, line_y - line_h * 1.4F, std::max(0.0F, eff_w - 2.0F), line_h * 1.4F};
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::code_fade,
+        .rect = fade_rect,
+        .fill = style.code_bg,
+    });
+    const Rect btn_rect{1.0F, total_h - footer_h, std::max(0.0F, eff_w - 2.0F), footer_h - 1.0F};
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::toggle_code_collapse,
+        .rect = btn_rect,
+        .label = std::format("Show {} more lines", hidden),
+    });
+  }
+
+  out.width = eff_w;
+  out.height = total_h;
+  return out;
+}
+
+[[nodiscard]] LaidBlock
+layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMeasurer& measurer) {
+  LaidBlock out{};
+  if (table.headers.empty()) {
+    return out;
+  }
+  const std::size_t cols = table.headers.size();
+  const float cell_pt = std::max(type::meta, style.base_font_size * 0.94F);
+  const float min_row_h = measurer.metrics(cell_pt, FontStyle::regular).line_height + kTableCellPadY * 2.0F;
+
+  std::vector<float> min_ws(cols, kTableMinColW);
+  std::vector<float> max_ws(cols, kTableMinColW);
+  std::vector<bool> numeric_cols(cols, false);
+
+  for (std::size_t c = 0; c < cols; ++c) {
+    numeric_cols[c] = style.upgraded_tables && is_numeric_column(table, c);
+    const float h_max = measure_inlines_unwrapped(measurer, table.headers[c], style, cell_pt, FontStyle::semibold);
+    const float h_min = measure_inlines_min_word(measurer, table.headers[c], style, cell_pt, FontStyle::semibold);
+    max_ws[c] = std::max(max_ws[c], h_max + kTableCellPadX * 2.0F);
+    min_ws[c] = std::max(min_ws[c], std::min(h_min + kTableCellPadX * 2.0F, 160.0F));
+    for (const TableRow& row : table.rows) {
+      if (c < row.size()) {
+        const float r_max = measure_inlines_unwrapped(measurer, row[c], style, cell_pt, FontStyle::regular);
+        const float r_min = measure_inlines_min_word(measurer, row[c], style, cell_pt, FontStyle::regular);
+        max_ws[c] = std::max(max_ws[c], r_max + kTableCellPadX * 2.0F);
+        min_ws[c] = std::max(min_ws[c], std::min(r_min + kTableCellPadX * 2.0F, 160.0F));
+      }
+    }
+  }
+
+  const std::vector<float> col_ws = compute_auto_table_widths(min_ws, max_ws, eff_w, style.upgraded_tables);
+  float total_table_w = 0.0F;
+  for (const float w : col_ws) {
+    total_table_w += w;
+  }
+  const float viewport_w = std::min(total_table_w, eff_w);
+  const std::uint8_t sg = total_table_w > viewport_w + 0.5F ? 1U : 0U;
+
+  // Build rows in a single pass: lay out each cell into a temporary block, find max height, then emit shifted.
+  struct RowScratch {
+    std::vector<LaidBlock> cells;
+    float height{0.0F};
+  };
+
+  auto build_row = [&](const std::vector<TableCell>& cells, FontStyle fstyle, bool is_header) -> RowScratch {
+    RowScratch rs{};
+    rs.cells.reserve(cols);
+    float max_h = min_row_h;
+    for (std::size_t c = 0; c < cols; ++c) {
+      LaidBlock cell_blk{};
+      ColumnAlign al = c < table.alignments.size() ? table.alignments[c] : ColumnAlign::left;
+      if (numeric_cols[c] && al == ColumnAlign::left) {
+        al = ColumnAlign::right;
+      }
+      const float cell_w = std::max(16.0F, col_ws[c] - kTableCellPadX * 2.0F);
+      if (c < cells.size()) {
+        const auto m = emit_inlines(
+            cell_blk, measurer, cells[c], style, 0.0F, 0.0F, cell_w, cell_pt, fstyle, al, sg);
+        max_h = std::max(max_h, m.height + kTableCellPadY * 2.0F);
+      }
+      cell_blk.width = col_ws[c];
+      cell_blk.height = max_h;
+      static_cast<void>(is_header);
+      rs.cells.push_back(std::move(cell_blk));
+    }
+    rs.height = max_h;
+    return rs;
+  };
+
+  const RowScratch header_row = build_row(table.headers, FontStyle::semibold, true);
+  std::vector<RowScratch> body_rows;
+  body_rows.reserve(table.rows.size());
+  for (const TableRow& row : table.rows) {
+    body_rows.push_back(build_row(row, FontStyle::regular, false));
+  }
+
+  float total_h = header_row.height;
+  for (const auto& br : body_rows) {
+    total_h += br.height;
+  }
+
+  // Background, header fill, horizontal row hairlines (and vertical lines only when not upgraded_tables).
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{0.0F, 0.0F, viewport_w, total_h},
+      .radius = 8.0F,
+      .fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.06F} : style.code_bg,
+      .border = style.table_border,
+      .border_w = 1.0F,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{1.0F, 1.0F, std::max(0.0F, total_table_w - 2.0F), header_row.height - 1.0F},
+      .radius = 7.0F,
+      .fill = style.table_header_bg,
+      .scroll_group = sg,
+  });
+
+  if (!style.upgraded_tables) {
+    float vx = 0.0F;
+    for (std::size_t c = 0; c + 1 < cols; ++c) {
+      vx += col_ws[c];
+      out.decor.push_back(LaidDecor{
+          .kind = LaidDecor::Kind::rect,
+          .rect = Rect{vx, 1.0F, 1.0F, std::max(0.0F, total_h - 2.0F)},
+          .fill = style.table_border.with_alpha(0.65F),
+          .scroll_group = sg,
+      });
+    }
+  }
+
+  auto emit_row_scratch = [&](const RowScratch& rs, float row_y, bool is_first_row) {
+    if (!is_first_row) {
+      out.plain.push_back('\n');
+    }
+    float cx = 0.0F;
+    for (std::size_t c = 0; c < cols; ++c) {
+      if (c > 0) {
+        out.plain.push_back('\t');
+      }
+      const auto cell_plain_base = static_cast<std::uint32_t>(out.plain.size());
+      out.plain.append(rs.cells[c].plain);
+      const float dx = cx + kTableCellPadX;
+      const float dy = row_y + kTableCellPadY;
+      for (LaidRun r : rs.cells[c].runs) {
+        r.box = r.box.translated(dx, dy);
+        r.baseline += dy;
+        if (r.selectable) {
+          r.plain_begin += cell_plain_base;
+          r.plain_end += cell_plain_base;
+        }
+        out.runs.push_back(std::move(r));
+      }
+      for (LaidAction a : rs.cells[c].actions) {
+        a.rect = a.rect.translated(dx, dy);
+        out.actions.push_back(std::move(a));
+      }
+      cx += col_ws[c];
+    }
+  };
+
+  float cur_y = 0.0F;
+  emit_row_scratch(header_row, cur_y, true);
+  cur_y += header_row.height;
+
+  for (std::size_t r = 0; r < body_rows.size(); ++r) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{1.0F, cur_y, std::max(0.0F, total_table_w - 2.0F), 1.0F},
+        .fill = style.table_border.with_alpha(r == 0 ? 0.90F : 0.65F),
+        .scroll_group = sg,
+    });
+    emit_row_scratch(body_rows[r], cur_y, false);
+    cur_y += body_rows[r].height;
+  }
+
+  if (style.upgraded_tables) {
+    const float btn_h = 20.0F;
+    const float btn_y = std::max(2.0F, (header_row.height - btn_h) * 0.5F);
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::copy_table_md,
+        .rect = Rect{viewport_w - 86.0F, btn_y, 38.0F, btn_h},
+        .payload = format_table_markdown(table),
+        .label = "MD",
+    });
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::copy_table_tsv,
+        .rect = Rect{viewport_w - 44.0F, btn_y, 40.0F, btn_h},
+        .payload = format_table_tsv(table),
+        .label = "TSV",
+    });
+  }
+
+  out.width = viewport_w;
+  out.height = total_h;
+  out.scroll_content_w = total_table_w;
+  out.scroll_viewport_w = viewport_w;
+  return out;
+}
+
+[[nodiscard]] LaidBlock layout_single_block(const BlockNode& block,
+                                            const MarkdownStyle& style,
+                                            float max_width,
+                                            TextMeasurer& measurer,
+                                            bool is_first_block,
+                                            int list_depth,
+                                            bool code_expanded) {
+  const float eff_w = std::max(kMinLayoutWidth, max_width);
+  return std::visit(
+      [&](const auto& node) -> LaidBlock {
+        using T = std::decay_t<decltype(node)>;
+        if constexpr (std::is_same_v<T, Heading>) {
+          float scale = 1.0F;
+          float top_pad = 0.0F;
+          FontStyle hstyle = FontStyle::bold;
+          switch (node.level) {
+            case 1:
+              scale = 1.48F;
+              top_pad = is_first_block ? 0.0F : 8.0F;
+              break;
+            case 2:
+              scale = 1.26F;
+              top_pad = is_first_block ? 0.0F : 6.0F;
+              break;
+            case 3:
+              scale = 1.12F;
+              top_pad = is_first_block ? 0.0F : 4.0F;
+              hstyle = FontStyle::semibold;
+              break;
+            case 4:
+              scale = 1.02F;
+              hstyle = FontStyle::semibold;
+              break;
+            default:
+              hstyle = FontStyle::semibold;
+              break;
+          }
+          LaidBlock out{};
+          const float pt = style.base_font_size * scale;
+          const auto m = emit_inlines(out, measurer, node.spans, style, 0.0F, top_pad, eff_w, pt, hstyle);
+          out.width = m.width;
+          out.height = top_pad + m.height;
+          return out;
+        } else if constexpr (std::is_same_v<T, Paragraph>) {
+          LaidBlock out{};
+          out.is_paragraph = true;
+          const auto m =
+              emit_inlines(out, measurer, node.spans, style, 0.0F, 0.0F, eff_w, style.base_font_size, FontStyle::regular);
+          out.width = m.width;
+          out.height = m.height;
+          return out;
+        } else if constexpr (std::is_same_v<T, CodeBlock>) {
+          return layout_code_block(node, style, eff_w, measurer, code_expanded);
+        } else if constexpr (std::is_same_v<T, Blockquote>) {
+          LaidBlock out{};
+          const float inner_w = std::max(kMinLayoutWidth, eff_w - kQuotePadL - kQuotePadR);
+          const float min_h = measurer.metrics(style.base_font_size, FontStyle::regular).line_height;
+
+          if (node.alert.has_value()) {
+            const AlertVisual av = alert_visual_for(*node.alert, style);
+            const float title_h = 22.0F;
+            const LaidBlock children = layout_block_sequence(node.blocks, style, inner_w, measurer, list_depth);
+            const float total_h =
+                kQuotePadY * 2.0F + title_h + (children.height > 0.0F ? (4.0F + children.height) : 0.0F);
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::rect,
+                .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+                .radius = 8.0F,
+                .fill = av.bg,
+                .border = av.accent.with_alpha(0.24F),
+                .border_w = 1.0F,
+            });
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::rect,
+                .rect = Rect{0.0F, 2.0F, kQuoteBarW, std::max(4.0F, total_h - 4.0F)},
+                .radius = 1.5F,
+                .fill = av.accent,
+            });
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::icon,
+                .rect = Rect{kQuotePadL, kQuotePadY + 3.0F, 15.0F, 15.0F},
+                .fill = av.accent,
+                .icon = av.icon,
+            });
+            const FontMetrics tm = measurer.metrics(type::label, FontStyle::semibold);
+            const float tw = measurer.advance(av.title, type::label, FontStyle::semibold);
+            out.runs.push_back(LaidRun{
+                .box = Rect{kQuotePadL + 21.0F, kQuotePadY, tw, title_h},
+                .baseline = kQuotePadY + tm.baseline_offset_for_center(title_h),
+                .pt = type::label,
+                .font = FontStyle::semibold,
+                .role = RunRole::alert_title,
+                .color = av.accent,
+                .text = std::string{av.title},
+                .selectable = false,
+            });
+            merge_child_block(out, children, kQuotePadL, kQuotePadY + title_h + 4.0F);
+            out.width = eff_w;
+            out.height = total_h;
+            return out;
+          }
+
+          MarkdownStyle qstyle = style;
+          qstyle.text = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.88F} : lerp_color(style.text, style.muted, 0.35F);
+          const LaidBlock children = layout_block_sequence(node.blocks, qstyle, inner_w, measurer, list_depth);
+          const float total_h = std::max(children.height, min_h) + kQuotePadY * 2.0F;
+
+          out.decor.push_back(LaidDecor{
+              .kind = LaidDecor::Kind::rect,
+              .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+              .radius = 6.0F,
+              .fill = style.quote_bg,
+          });
+          out.decor.push_back(LaidDecor{
+              .kind = LaidDecor::Kind::rect,
+              .rect = Rect{0.0F, 2.0F, kQuoteBarW, std::max(4.0F, total_h - 4.0F)},
+              .radius = 1.5F,
+              .fill = style.quote_bar,
+          });
+          merge_child_block(out, children, kQuotePadL, kQuotePadY);
+          out.width = eff_w;
+          out.height = total_h;
+          return out;
+        } else if constexpr (std::is_same_v<T, List>) {
+          LaidBlock out{};
+          const FontMetrics fm = measurer.metrics(style.base_font_size, FontStyle::regular);
+          const float first_line_lh = std::max(fm.line_height, style.base_font_size * 1.48F);
+
+          float indent = style.list_indent;
+          if (node.ordered) {
+            const int max_num = node.start_index + std::max(0, static_cast<int>(node.items.size()) - 1);
+            const std::string widest_num = std::format("{}.", max_num);
+            const float num_w = measurer.advance(widest_num, style.base_font_size, FontStyle::medium);
+            indent = std::max(indent, num_w + 8.0F);
+          } else if (std::ranges::any_of(node.items, [](const ListItem& it) { return it.checked.has_value(); })) {
+            indent = std::max(indent, 22.0F);
+          }
+
+          const float content_w = std::max(kMinLayoutWidth, eff_w - indent);
+          float cur_y = 0.0F;
+          float max_w = 0.0F;
+
+          for (std::size_t idx = 0; idx < node.items.size(); ++idx) {
+            if (idx > 0) {
+              cur_y += kListItemGap;
+              if (!out.plain.empty() && out.plain.back() != '\n') {
+                out.plain.push_back('\n');
+              }
+            }
+            const ListItem& item = node.items[idx];
+            if (item.checked.has_value()) {
+              constexpr float kBox = 14.0F;
+              out.decor.push_back(LaidDecor{
+                  .kind = LaidDecor::Kind::checkbox,
+                  .rect = Rect{1.0F, cur_y + (first_line_lh - kBox) * 0.5F, kBox, kBox},
+                  .radius = 4.0F,
+                  .fill = *item.checked ? style.checkbox_checked_bg : Color{0.0F, 0.0F, 0.0F, 0.0F},
+                  .border = *item.checked ? style.checkbox_checked_fg : style.checkbox_border,
+                  .border_w = 1.4F,
+                  .checked = *item.checked,
+              });
+            } else if (node.ordered) {
+              const std::string marker = std::format("{}.", node.start_index + static_cast<int>(idx));
+              const float mw = measurer.advance(marker, style.base_font_size, FontStyle::medium);
+              out.runs.push_back(LaidRun{
+                  .box = Rect{std::max(0.0F, indent - mw - 6.0F), cur_y, mw, first_line_lh},
+                  .baseline = cur_y + fm.baseline_offset_for_center(first_line_lh),
+                  .pt = style.base_font_size,
+                  .font = FontStyle::medium,
+                  .role = RunRole::marker,
+                  .color = style.muted,
+                  .text = marker,
+                  .selectable = false,
+              });
+            } else {
+              const float cx = 7.0F;
+              const float cy = cur_y + first_line_lh * 0.52F;
+              if (list_depth == 0) {
+                out.decor.push_back(LaidDecor{
+                    .kind = LaidDecor::Kind::circle,
+                    .rect = Rect{cx - 2.3F, cy - 2.3F, 4.6F, 4.6F},
+                    .fill = style.muted,
+                });
+              } else if (list_depth == 1) {
+                out.decor.push_back(LaidDecor{
+                    .kind = LaidDecor::Kind::circle,
+                    .rect = Rect{cx - 2.5F, cy - 2.5F, 5.0F, 5.0F},
+                    .border = style.muted,
+                    .border_w = 1.2F,
+                });
+              } else {
+                out.decor.push_back(LaidDecor{
+                    .kind = LaidDecor::Kind::rect,
+                    .rect = Rect{cx - 2.2F, cy - 2.2F, 4.4F, 4.4F},
+                    .radius = 1.0F,
+                    .fill = style.muted,
+                });
+              }
+            }
+
+            float item_h = 0.0F;
+            if (!item.spans.empty()) {
+              const auto lead_m = emit_inlines(
+                  out, measurer, item.spans, style, indent, cur_y, content_w, style.base_font_size, FontStyle::regular);
+              item_h += lead_m.height;
+              max_w = std::max(max_w, indent + lead_m.width);
+            }
+            if (!item.children.empty()) {
+              if (item_h > 0.0F) {
+                item_h += kListItemGap;
+              }
+              const LaidBlock child_blk =
+                  layout_block_sequence(item.children, style, content_w, measurer, list_depth + 1);
+              merge_child_block(out, child_blk, indent, cur_y + item_h);
+              item_h += child_blk.height;
+              max_w = std::max(max_w, indent + child_blk.width);
+            }
+            if (item_h <= 0.0F) {
+              item_h = first_line_lh;
+            }
+            cur_y += item_h;
+          }
+          out.width = max_w;
+          out.height = cur_y;
+          return out;
+        } else if constexpr (std::is_same_v<T, Table>) {
+          return layout_table(node, style, eff_w, measurer);
+        } else if constexpr (std::is_same_v<T, ThematicBreak>) {
+          LaidBlock out{};
+          out.decor.push_back(LaidDecor{
+              .kind = LaidDecor::Kind::divider,
+              .rect = Rect{0.0F, 8.0F, eff_w, 1.0F},
+              .fill = style.rule_color,
+          });
+          out.plain = "---";
+          out.width = eff_w;
+          out.height = 17.0F;
+          return out;
+        } else if constexpr (std::is_same_v<T, FootnoteDef>) {
+          LaidBlock out{};
+          out.footnote_label = node.label;
+          MarkdownStyle fstyle = style;
+          fstyle.base_font_size = std::max(type::meta, style.base_font_size - 2.0F);
+          fstyle.text = style.muted;
+          const std::string prefix = "[" + node.label + "]";
+          const FontMetrics fm = measurer.metrics(fstyle.base_font_size, FontStyle::semibold);
+          const float lh = std::max(fm.line_height, fstyle.base_font_size * 1.48F);
+          const float pw = measurer.advance(prefix, fstyle.base_font_size, FontStyle::semibold) + 8.0F;
+          out.runs.push_back(LaidRun{
+              .box = Rect{0.0F, 0.0F, pw - 4.0F, lh},
+              .baseline = fm.baseline_offset_for_center(lh),
+              .pt = fstyle.base_font_size,
+              .font = FontStyle::semibold,
+              .role = RunRole::footnote_label,
+              .color = style.link,
+              .text = prefix,
+              .selectable = false,
+          });
+          const LaidBlock body =
+              layout_block_sequence(node.blocks, fstyle, std::max(kMinLayoutWidth, eff_w - pw), measurer, list_depth);
+          merge_child_block(out, body, pw, 0.0F);
+          out.width = pw + body.width;
+          out.height = std::max(lh, body.height);
+          return out;
+        }
+      },
+      block.value);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// MarkdownStyle presets & hash
+// ---------------------------------------------------------------------------
+
+std::uint64_t MarkdownStyle::style_hash() const noexcept {
+  HashPair h{};
+  h.mix_float(base_font_size);
+  h.mix_float(code_font_size);
+  h.mix_float(paragraph_spacing);
+  h.mix_float(block_spacing);
+  h.mix_float(list_indent);
+  h.mix_u64((soft_break_as_newline ? 1U : 0U) | (on_accent ? 2U : 0U) | (code_line_numbers ? 4U : 0U) |
+            (collapse_long_code ? 8U : 0U) | (upgraded_tables ? 16U : 0U));
+  h.mix_color(text);
+  h.mix_color(muted);
+  h.mix_color(link);
+  h.mix_color(inline_code_bg);
+  h.mix_color(inline_code_fg);
+  h.mix_color(code_bg);
+  h.mix_color(code_header);
+  h.mix_color(code_border);
+  h.mix_color(quote_bar);
+  h.mix_color(quote_bg);
+  h.mix_color(table_border);
+  h.mix_color(table_header_bg);
+  h.mix_color(rule_color);
+  h.mix_color(syntax.keyword);
+  h.mix_color(syntax.string);
+  return h.h1 ^ (h.h2 * 0x9E3779B97F4A7C15ULL);
+}
+
+MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
+  return MarkdownStyle{
+      .base_font_size = type::body,
+      .code_font_size = type::code,
+      .paragraph_spacing = 8.0F,
+      .block_spacing = 10.0F,
+      .list_indent = 20.0F,
+      .max_width = 680.0F,
+      .soft_break_as_newline = true,
+      .on_accent = false,
+      .code_line_numbers = false,
+      .collapse_long_code = false,
+      .upgraded_tables = false,
+      .text = theme.text,
+      .muted = theme.muted,
+      .link = theme.link,
+      .inline_code_bg = theme.dark ? hex(0xFFFFFF, 0.10F) : hex(0x161922, 0.065F),
+      .inline_code_fg = theme.dark ? hex(0xE2E8F8) : hex(0x434EC4),
+      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
+      .code_bg = theme.code_bg,
+      .code_header = theme.code_header,
+      .code_border = theme.code_border,
+      .quote_bar = theme.accent,
+      .quote_bg = theme.dark ? theme.panel.with_alpha(0.72F) : theme.bubble_quote.with_alpha(0.55F),
+      .table_border = theme.line,
+      .table_header_bg = theme.dark ? theme.panel : theme.code_header,
+      .rule_color = theme.line,
+      .checkbox_checked_bg = theme.accent,
+      .checkbox_checked_fg = theme.on_accent,
+      .checkbox_border = theme.line_strong,
+      .syntax = theme.syntax,
+  };
+}
+
+MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
+  return MarkdownStyle{
+      .base_font_size = type::body,
+      .code_font_size = type::code,
+      .paragraph_spacing = 7.0F,
+      .block_spacing = 9.0F,
+      .list_indent = 18.0F,
+      .max_width = 520.0F,
+      .soft_break_as_newline = true,
+      .on_accent = true,
+      .code_line_numbers = false,
+      .collapse_long_code = false,
+      .upgraded_tables = false,
+      .text = theme.bubble_user_text,
+      .muted = hex(0xFFFFFF, 0.78F),
+      .link = hex(0xFFFFFF, 0.96F),
+      .inline_code_bg = Color{1.0F, 1.0F, 1.0F, 0.18F},
+      .inline_code_fg = Color{1.0F, 1.0F, 1.0F, 0.96F},
+      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
+      .code_bg = hex(0x141828, 0.36F),
+      .code_header = hex(0x141828, 0.48F),
+      .code_border = hex(0xFFFFFF, 0.22F),
+      .quote_bar = hex(0xFFFFFF, 0.72F),
+      .quote_bg = hex(0xFFFFFF, 0.12F),
+      .table_border = hex(0xFFFFFF, 0.28F),
+      .table_header_bg = hex(0xFFFFFF, 0.16F),
+      .rule_color = hex(0xFFFFFF, 0.28F),
+      .checkbox_checked_bg = hex(0xFFFFFF, 0.92F),
+      .checkbox_checked_fg = theme.bubble_user,
+      .checkbox_border = hex(0xFFFFFF, 0.68F),
+      .syntax = dark_theme().syntax,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// BlockLayoutCache
+// ---------------------------------------------------------------------------
+
+BlockLayoutCache::BlockLayoutCache(std::size_t capacity) : capacity_{std::max<std::size_t>(16U, capacity)} {}
+
+std::shared_ptr<const LaidBlock> BlockLayoutCache::find(const Key& key) {
+  if (const auto it = index_.find(key); it != index_.end()) {
+    lru_.splice(lru_.begin(), lru_, it->second);
+    ++hits_;
+    return it->second->block;
+  }
+  ++misses_;
+  return nullptr;
+}
+
+void BlockLayoutCache::insert(const Key& key, std::shared_ptr<const LaidBlock> block) {
+  if (const auto it = index_.find(key); it != index_.end()) {
+    it->second->block = std::move(block);
+    lru_.splice(lru_.begin(), lru_, it->second);
+    return;
+  }
+  if (lru_.size() >= capacity_) {
+    index_.erase(lru_.back().key);
+    lru_.pop_back();
+  }
+  lru_.push_front(Entry{.key = key, .block = std::move(block)});
+  index_.emplace(key, lru_.begin());
+}
+
+void BlockLayoutCache::clear() noexcept {
+  index_.clear();
+  lru_.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Public pure layout & table/selection helpers
+// ---------------------------------------------------------------------------
+
+bool is_numeric_column(const Table& table, std::size_t col) noexcept {
+  std::size_t non_empty = 0U;
+  std::size_t numeric = 0U;
+
+  auto looks_numeric = [](std::string_view sv) noexcept {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
+      sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
+      sv.remove_suffix(1);
+    }
+    if (sv.empty()) {
+      return false;
+    }
+    // Optional leading sign / currency / ~ / ≈
+    if (sv.front() == '+' || sv.front() == '-' || sv.front() == '$' || sv.front() == '~') {
+      sv.remove_prefix(1);
+    }
+    if (sv.empty() || sv.front() < '0' || sv.front() > '9') {
+      return false;
+    }
+    std::size_t i = 0U;
+    while (i < sv.size() && ((sv[i] >= '0' && sv[i] <= '9') || sv[i] == '.' || sv[i] == ',' || sv[i] == ':' ||
+                             sv[i] == '/' || sv[i] == '_')) {
+      ++i;
+    }
+    // Optional short unit suffix (%, K, M, G, B, KB, MB, GB, ms, s, us, ns, px, x, h, m, d)
+    const std::string_view suffix = sv.substr(i);
+    if (suffix.empty()) {
+      return true;
+    }
+    if (suffix.size() > 3U) {
+      return false;
+    }
+    return std::ranges::all_of(suffix, [](char c) {
+      return c == '%' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    });
+  };
+
+  for (const TableRow& row : table.rows) {
+    if (col >= row.size()) {
+      continue;
+    }
+    const std::string txt = plain_text(row[col]);
+    std::string_view sv = txt;
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
+      sv.remove_prefix(1);
+    }
+    if (sv.empty()) {
+      continue;
+    }
+    ++non_empty;
+    if (looks_numeric(sv)) {
+      ++numeric;
+    }
+  }
+  return non_empty > 0U && (numeric * 5U >= non_empty * 4U);  // >= 80%
+}
+
+std::vector<float> compute_auto_table_widths(std::span<const float> min_widths,
+                                             std::span<const float> max_widths,
+                                             float avail_width,
+                                             bool allow_overflow) {
+  const std::size_t cols = min_widths.size();
+  std::vector<float> out(cols, kTableMinColW);
+  if (cols == 0U) {
+    return out;
+  }
+
+  float sum_min = 0.0F;
+  float sum_max = 0.0F;
+  for (std::size_t c = 0; c < cols; ++c) {
+    const float mn = std::max(kTableMinColW, min_widths[c]);
+    const float mx = std::max(mn, max_widths[c]);
+    sum_min += mn;
+    sum_max += mx;
+    out[c] = mx;
+  }
+
+  const float eff_w = std::max(kMinLayoutWidth, avail_width);
+  if (sum_max <= eff_w) {
+    return out;
+  }
+
+  // If minimum intrinsic widths already exceed available width:
+  if (sum_min >= eff_w) {
+    if (allow_overflow) {
+      for (std::size_t c = 0; c < cols; ++c) {
+        out[c] = std::max(kTableMinColW, min_widths[c]);
+      }
+      return out;
+    }
+    // Squeeze proportionally down to eff_w (legacy non-scrolling behavior).
+    const float scale = eff_w / sum_min;
+    for (std::size_t c = 0; c < cols; ++c) {
+      out[c] = std::max(28.0F, std::max(kTableMinColW, min_widths[c]) * scale);
+    }
+    return out;
+  }
+
+  // CSS auto-table distribution: every column gets min_w, and remaining width distributes proportionally to (max - min).
+  const float extra_avail = eff_w - sum_min;
+  const float extra_demand = std::max(1.0F, sum_max - sum_min);
+  for (std::size_t c = 0; c < cols; ++c) {
+    const float mn = std::max(kTableMinColW, min_widths[c]);
+    const float mx = std::max(mn, max_widths[c]);
+    out[c] = mn + extra_avail * ((mx - mn) / extra_demand);
+  }
+  return out;
+}
+
+DocLayout layout_markdown(const Document& doc,
+                          const MarkdownStyle& style,
+                          float max_width,
+                          TextMeasurer& measurer,
+                          BlockLayoutCache& cache,
+                          const LayoutOptions& options) {
+  DocLayout out{};
+  if (doc.blocks.empty()) {
+    return out;
+  }
+
+  const float eff_w = std::max(kMinLayoutWidth, max_width > 0.0F ? max_width : style.max_width);
+  const auto width_half_px = static_cast<std::uint32_t>(std::lround(eff_w * 2.0F));
+  const std::uint64_t sh = style.style_hash();
+
+  out.blocks.reserve(doc.blocks.size());
+  out.block_y.reserve(doc.blocks.size());
+  out.block_plain_offset.reserve(doc.blocks.size());
+
+  float cur_y = 0.0F;
+  float max_w = 0.0F;
+  std::uint32_t plain_cursor = 0U;
+
+  for (std::size_t i = 0; i < doc.blocks.size(); ++i) {
+    if (i > 0) {
+      const bool both_para = doc.blocks[i - 1].is<Paragraph>() && doc.blocks[i].is<Paragraph>();
+      cur_y += both_para ? style.paragraph_spacing : style.block_spacing;
+    }
+
+    const bool is_first = (i == 0U);
+    const bool code_expanded = options.is_code_expanded ? options.is_code_expanded(i) : false;
+    const std::uint32_t ctx_bits = (is_first ? 1U : 0U) | (code_expanded ? 2U : 0U);
+
+    HashPair hp{};
+    hash_block(hp, doc.blocks[i]);
+    const BlockLayoutCache::Key key{
+        .block_h1 = hp.h1,
+        .block_h2 = hp.h2,
+        .style_hash = sh,
+        .width_half_px = width_half_px,
+        .context_bits = ctx_bits,
+    };
+
+    std::shared_ptr<const LaidBlock> laid = cache.find(key);
+    if (!laid) {
+      laid = std::make_shared<LaidBlock>(
+          layout_single_block(doc.blocks[i], style, eff_w, measurer, is_first, 0, code_expanded));
+      cache.insert(key, laid);
+    }
+
+    if (i > 0U && plain_cursor > 0U && !laid->plain.empty()) {
+      ++plain_cursor;  // '\n' between blocks in document plain-text coordinates
+    }
+    out.block_y.push_back(cur_y);
+    out.block_plain_offset.push_back(plain_cursor);
+    plain_cursor += static_cast<std::uint32_t>(laid->plain.size());
+
+    max_w = std::max(max_w, laid->width);
+    cur_y += laid->height;
+    out.blocks.push_back(std::move(laid));
+  }
+
+  out.total_plain_bytes = plain_cursor;
+  out.width = max_w;
+  out.height = cur_y;
+  return out;
+}
+
+std::string extract_plain_text(const DocLayout& layout, std::uint32_t begin, std::uint32_t end) {
+  if (begin >= end || layout.blocks.empty()) {
+    return {};
+  }
+  const std::uint32_t clamped_end = std::min(end, layout.total_plain_bytes);
+  if (begin >= clamped_end) {
+    return {};
+  }
+
+  std::string out;
+  out.reserve(clamped_end - begin);
+  for (std::size_t i = 0; i < layout.blocks.size(); ++i) {
+    const auto& blk = *layout.blocks[i];
+    const std::uint32_t b_start = layout.block_plain_offset[i];
+    const std::uint32_t b_end = b_start + static_cast<std::uint32_t>(blk.plain.size());
+
+    // Emit inter-block '\n' if the selection spans across the separator right before this block.
+    if (i > 0U && b_start > 0U && !blk.plain.empty()) {
+      const std::uint32_t sep_pos = b_start - 1U;
+      if (sep_pos >= begin && sep_pos < clamped_end) {
+        out.push_back('\n');
+      }
+    }
+    if (b_end <= begin) {
+      continue;
+    }
+    if (b_start >= clamped_end) {
+      break;
+    }
+    const std::uint32_t local_start = begin > b_start ? (begin - b_start) : 0U;
+    const std::uint32_t local_end = std::min<std::uint32_t>(static_cast<std::uint32_t>(blk.plain.size()), clamped_end - b_start);
+    out.append(std::string_view{blk.plain}.substr(local_start, local_end - local_start));
+  }
+  return out;
+}
+
+}  // namespace orangutan::vkui::md

@@ -18,6 +18,7 @@
 
 #include "desktop_model.hpp"
 #include "markdown_ast.hpp"
+#include "markdown_layout.hpp"
 #include "motion.hpp"
 #include "text_editor.hpp"
 #include "text_shaping.hpp"
@@ -1747,5 +1748,121 @@ TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary ac
     }
     const md::Document finalized = md::parse_appended(stream_doc, corpus, {.streaming = false});
     REQUIRE(finalized == md::parse(corpus, {.streaming = false}));
+  }
+}
+
+namespace {
+
+class FixedAdvanceMeasurer final : public md::TextMeasurer {
+public:
+  float advance(std::string_view utf8, float pt, orangutan::vkui::FontStyle) override {
+    const float scale = pt / 14.0F;
+    float w = 0.0F;
+    std::size_t pos = 0U;
+    while (pos < utf8.size()) {
+      char32_t cp = 0;
+      const std::size_t len = orangutan::vkui::decode_utf8_codepoint(utf8, pos, cp);
+      if (len == 0U) {
+        break;
+      }
+      w += (orangutan::vkui::is_cjk_or_wide(cp) ? 14.0F : 8.0F) * scale;
+      pos += len;
+    }
+    return w;
+  }
+
+  orangutan::vkui::FontMetrics metrics(float pt, orangutan::vkui::FontStyle) override {
+    return orangutan::vkui::FontMetrics{
+        .ascent = pt * 0.9F,
+        .descent = pt * 0.25F,
+        .cap_height = pt * 0.72F,
+        .x_height = pt * 0.52F,
+        .line_height = pt * 1.5F,
+    };
+  }
+};
+
+}  // namespace
+
+TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and extracts plain text",
+          "[unit][desktop-core][markdown][layout]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("block cache reuses unchanged blocks across repeat layouts and incremental appends") {
+    const std::string base = "# Title\n\nFirst paragraph.\n\nSecond paragraph.";
+    const md::Document doc1 = md::parse(base);
+    const md::DocLayout l1 = md::layout_markdown(doc1, style, 400.0F, measurer, cache);
+    REQUIRE(l1.blocks.size() == 3U);
+    REQUIRE(cache.hit_count() == 0U);
+    REQUIRE(cache.miss_count() == 3U);
+
+    // Repeating at the same width hits every block.
+    const md::DocLayout l2 = md::layout_markdown(doc1, style, 400.0F, measurer, cache);
+    REQUIRE(cache.hit_count() == 3U);
+    REQUIRE(cache.miss_count() == 3U);
+    REQUIRE(l2.height == Catch::Approx(l1.height));
+
+    // Appending a 4th paragraph reuses all 3 prior blocks and misses only the new block.
+    const std::string extended = base + "\n\nThird paragraph.";
+    const md::Document doc2 = md::parse_appended(doc1, extended);
+    const md::DocLayout l3 = md::layout_markdown(doc2, style, 400.0F, measurer, cache);
+    REQUIRE(l3.blocks.size() == 4U);
+    REQUIRE(cache.hit_count() == 6U);
+    REQUIRE(cache.miss_count() == 4U);
+
+    // Changing layout width invalidates cached width key.
+    const md::DocLayout l4 = md::layout_markdown(doc1, style, 260.0F, measurer, cache);
+    REQUIRE(cache.miss_count() == 7U);
+    REQUIRE(l4.height >= l1.height);
+  }
+
+  SECTION("wrapping breaks Latin words and CJK characters within max_width") {
+    const md::Document doc = md::parse("Hello world testing wrapping\n\n支持中英文混排自动换行排版引擎测试");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 100.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 2U);
+    REQUIRE(laid.blocks[0]->width <= 100.5F);
+    REQUIRE(laid.blocks[0]->height > 21.0F);
+    REQUIRE(laid.blocks[1]->width <= 100.5F);
+    REQUIRE(laid.blocks[1]->height > 42.0F);
+  }
+
+  SECTION("is_numeric_column and compute_auto_table_widths handle mixed and overflowing tables") {
+    const md::Document tdoc = md::parse("| Metric | Before | After | Status |\n"
+                                        "| :--- | :--- | :--- | :--- |\n"
+                                        "| Idle CPU | 28.4% | 0.2% | ok |\n"
+                                        "| Latency | 14.2ms | 1.8ms | ok |\n"
+                                        "| Memory | $1.20 | $0.45 | good |\n"
+                                        "| Count | 420 | 420 | ok |\n");
+    const auto* tbl = tdoc.blocks[0].as<md::Table>();
+    REQUIRE(tbl != nullptr);
+    REQUIRE_FALSE(md::is_numeric_column(*tbl, 0U));
+    REQUIRE(md::is_numeric_column(*tbl, 1U));
+    REQUIRE(md::is_numeric_column(*tbl, 2U));
+    REQUIRE_FALSE(md::is_numeric_column(*tbl, 3U));
+
+    const std::array<float, 3> mins = {80.0F, 80.0F, 80.0F};
+    const std::array<float, 3> maxs = {100.0F, 260.0F, 120.0F};
+    const auto fitted = md::compute_auto_table_widths(mins, maxs, 360.0F, true);
+    REQUIRE(fitted.size() == 3U);
+    REQUIRE(fitted[0] + fitted[1] + fitted[2] == Catch::Approx(360.0F).margin(0.5F));
+    REQUIRE(fitted[1] > fitted[2]);
+    REQUIRE(fitted[2] > fitted[0]);
+
+    // When sum(min) > avail and allow_overflow=true, columns keep min widths so table scrolls horizontally.
+    const auto overflowed = md::compute_auto_table_widths(mins, maxs, 180.0F, true);
+    REQUIRE(overflowed[0] + overflowed[1] + overflowed[2] == Catch::Approx(240.0F).margin(0.5F));
+  }
+
+  SECTION("extract_plain_text joins blocks with newlines and table cells with tabs") {
+    const md::Document doc = md::parse("Alpha beta\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nGamma");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 500.0F, measurer, cache);
+    const std::string full = md::extract_plain_text(laid, 0U, laid.total_plain_bytes);
+    REQUIRE(full == "Alpha beta\nA\tB\n1\t2\nGamma");
+    // Partial range across paragraph into table header.
+    REQUIRE(md::extract_plain_text(laid, 6U, 14U) == "beta\nA\tB");
   }
 }

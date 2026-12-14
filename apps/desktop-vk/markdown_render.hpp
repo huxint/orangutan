@@ -2,24 +2,47 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <string_view>
 #include <unordered_map>
 
 #include "font_atlas.hpp"
 #include "markdown_ast.hpp"
+#include "markdown_layout.hpp"
 #include "theme.hpp"
 #include "widgets.hpp"
 
 namespace orangutan::vkui::md {
 
-/// Bounded O(1) LRU cache mapping Markdown source strings to parsed Document ASTs.
+/// Adapter exposing `FontAtlas` as a `TextMeasurer` for pure Markdown layout.
+class FontAtlasMeasurer final : public TextMeasurer {
+public:
+  explicit FontAtlasMeasurer(FontAtlas& atlas) noexcept : atlas_{atlas} {}
+
+  [[nodiscard]] float advance(std::string_view utf8, float pt, FontStyle style) override {
+    return atlas_.measure_text(utf8, pt, style);
+  }
+
+  [[nodiscard]] FontMetrics metrics(float pt, FontStyle style) override {
+    return atlas_.metrics(pt, style);
+  }
+
+private:
+  FontAtlas& atlas_;
+};
+
+/// Bounded O(1) LRU cache mapping Markdown source strings to parsed Document ASTs plus block layouts.
 class MarkdownCache {
 public:
   explicit MarkdownCache(std::size_t capacity = 256);
 
   /// Return a cached parsed Document for markdown, parsing on cache miss.
   [[nodiscard]] const Document& get_or_parse(std::string_view markdown);
+
+  [[nodiscard]] BlockLayoutCache& layout_cache() noexcept {
+    return layout_cache_;
+  }
 
   void clear() noexcept;
 
@@ -41,56 +64,41 @@ private:
   std::size_t capacity_{256};
   std::list<Entry> lru_;
   std::unordered_map<std::uint64_t, std::list<Entry>::iterator> index_;
+  BlockLayoutCache layout_cache_{4096U};
 };
 
-/// Visual and typographic configuration for Markdown layout and Vulkan rendering.
-struct MarkdownStyle {
-  float base_font_size{type::body};
-  float code_font_size{type::code};
-  float paragraph_spacing{8.0F};
-  float block_spacing{10.0F};
-  float list_indent{20.0F};
-  float max_width{680.0F};
-  bool soft_break_as_newline{false};
-  bool on_accent{false};
-
-  Color text{};
-  Color muted{};
-  Color link{};
-  Color inline_code_bg{};
-  Color inline_code_fg{};
-  Color inline_code_border{};
-  Color code_bg{};
-  Color code_header{};
-  Color code_border{};
-  Color quote_bar{};
-  Color quote_bg{};
-  Color table_border{};
-  Color table_header_bg{};
-  Color rule_color{};
-  Color checkbox_checked_bg{};
-  Color checkbox_checked_fg{};
-  Color checkbox_border{};
-  SyntaxPalette syntax{};
-
-  /// Standard theme-adaptive Markdown palette for assistant bubbles, handbooks, and inspector views.
-  [[nodiscard]] static MarkdownStyle for_agent(const Theme& theme) noexcept;
-
-  /// High-contrast white-ink Markdown palette tuned for indigo user chat bubbles.
-  [[nodiscard]] static MarkdownStyle for_user_bubble(const Theme& theme) noexcept;
+/// Optional hooks and interactive state passed into `paint_markdown`.
+struct PaintOptions {
+  std::uint64_t doc_key{0};
+  std::function<void(std::size_t)> on_toggle_code_collapse{};
+  std::function<void(std::string_view)> on_jump_footnote{};
+  std::function<float(std::size_t)> get_table_scroll_x{};
+  std::function<void(std::size_t, float)> set_table_scroll_x{};
+  /// Optional per-document-byte alpha callback for streaming reveal fade-in (returns alpha in [0, 1]).
+  std::function<float(std::uint32_t)> byte_alpha{};
 };
 
-/// Exact laid-out bounding dimensions of a Markdown document.
-struct MarkdownMetrics {
-  float width{0.0F};
-  float height{0.0F};
-};
+/// Paint a pre-laid-out `DocLayout` at `(x, y)` with viewport culling; returns rendered height.
+float paint_markdown(UiCtx& ctx,
+                     const DocLayout& layout,
+                     const MarkdownStyle& style,
+                     float x,
+                     float y,
+                     const PaintOptions& options = {});
 
-/// Compute exact laid-out width and height of a parsed Markdown document (identical to render_markdown).
+/// Compute exact laid-out width and height of a parsed Markdown document (layout-identical to `paint_markdown`).
+[[nodiscard]] MarkdownMetrics measure_markdown_box(FontAtlas& atlas,
+                                                   BlockLayoutCache& layout_cache,
+                                                   const Document& doc,
+                                                   const MarkdownStyle& style,
+                                                   float max_width,
+                                                   const LayoutOptions& options = {});
+
+/// Convenience overload using an internal layout cache.
 [[nodiscard]] MarkdownMetrics
 measure_markdown_box(FontAtlas& atlas, const Document& doc, const MarkdownStyle& style, float max_width);
 
-/// Compute exact rendered height of a parsed Markdown document (layout-identical to render_markdown).
+/// Compute exact rendered height of a parsed Markdown document.
 [[nodiscard]] float
 measure_markdown(FontAtlas& atlas, const Document& doc, const MarkdownStyle& style, float max_width);
 
@@ -101,16 +109,28 @@ measure_markdown(FontAtlas& atlas, const Document& doc, const MarkdownStyle& sty
                                      const MarkdownStyle& style,
                                      float max_width);
 
-/// Render a parsed GFM Markdown document at (x, y) within max_width and return rendered height.
+/// Layout and render a parsed GFM Markdown document at `(x, y)` within `max_width`; returns height.
+float render_markdown(UiCtx& ctx,
+                      BlockLayoutCache& layout_cache,
+                      const Document& doc,
+                      const MarkdownStyle& style,
+                      float x,
+                      float y,
+                      float max_width,
+                      const PaintOptions& paint_options = {},
+                      const LayoutOptions& layout_options = {});
+
+/// Convenience overload rendering a parsed Document without an external layout cache.
 float render_markdown(UiCtx& ctx, const Document& doc, const MarkdownStyle& style, float x, float y, float max_width);
 
-/// Convenience overload parsing via MarkdownCache and rendering at (x, y); returns rendered height.
+/// Convenience overload parsing and caching layout via MarkdownCache and rendering at `(x, y)`.
 float render_markdown(UiCtx& ctx,
                       MarkdownCache& cache,
                       std::string_view markdown,
                       const MarkdownStyle& style,
                       float x,
                       float y,
-                      float max_width);
+                      float max_width,
+                      const PaintOptions& paint_options = {});
 
 }  // namespace orangutan::vkui::md
