@@ -20,6 +20,7 @@
 #include "desktop_prefs.hpp"
 #include "markdown_ast.hpp"
 #include "markdown_layout.hpp"
+#include "math_ast.hpp"
 #include "motion.hpp"
 #include "settings_registry.hpp"
 #include "text_editor.hpp"
@@ -2193,5 +2194,137 @@ TEST_CASE("SettingsRegistry parses all 9 page slugs and ranks cross-page search 
 
     // Unmatched query yields empty results.
     REQUIRE(search_settings("nonexistent_xyz_setting").empty());
+  }
+}
+
+TEST_CASE("TeX math parser builds accurate ASTs for fractions, scripts, matrices, alphabets, and errors",
+          "[unit][desktop-core][math]") {
+  using namespace orangutan::vkui::math;
+
+  SECTION("Unicode mathematical alphabet mapping respects BMP holes") {
+    // Italic h -> U+210E (not 0x1D455); other italic letters follow SMP block.
+    REQUIRE(map_math_alphabet(U'h', MathAlphabet::normal) == U'\u210E');
+    REQUIRE(map_math_alphabet(U'x', MathAlphabet::normal) == U'\U0001D465');
+    REQUIRE(map_math_alphabet(U'A', MathAlphabet::normal) == U'\U0001D434');
+    REQUIRE(map_math_alphabet(U'7', MathAlphabet::normal) == U'7');
+
+    // Blackboard bold R, Z, N, C, Q use Letterlike BMP codepoints; E uses SMP.
+    REQUIRE(map_math_alphabet(U'R', MathAlphabet::blackboard) == U'\u211D');
+    REQUIRE(map_math_alphabet(U'Z', MathAlphabet::blackboard) == U'\u2124');
+    REQUIRE(map_math_alphabet(U'N', MathAlphabet::blackboard) == U'\u2115');
+    REQUIRE(map_math_alphabet(U'C', MathAlphabet::blackboard) == U'\u2102');
+    REQUIRE(map_math_alphabet(U'E', MathAlphabet::blackboard) == U'\U0001D53C');
+
+    // Calligraphic L, H, F use Letterlike BMP codepoints; O uses SMP.
+    REQUIRE(map_math_alphabet(U'L', MathAlphabet::calligraphic) == U'\u2112');
+    REQUIRE(map_math_alphabet(U'H', MathAlphabet::calligraphic) == U'\u210B');
+    REQUIRE(map_math_alphabet(U'O', MathAlphabet::calligraphic) == U'\U0001D4AA');
+
+    // Bold digits & letters
+    REQUIRE(map_math_alphabet(U'v', MathAlphabet::bold) == U'\U0001D42F');
+    REQUIRE(map_math_alphabet(U'0', MathAlphabet::bold) == U'\U0001D7CE');
+  }
+
+  SECTION("Fractions, implicit single-token args, infix over, and radicals") {
+    const MathDocument d1 = parse_math("\\frac12 + \\sqrt[3]{x}");
+    REQUIRE(d1.body.size() == 3U);
+    const auto* frac = d1.body[0].as<FractionNode>();
+    REQUIRE(frac != nullptr);
+    REQUIRE(frac->has_bar);
+    REQUIRE(frac->num.size() == 1U);
+    REQUIRE(frac->num[0].as<SymbolNode>()->codepoint == U'1');
+    REQUIRE(frac->denom.size() == 1U);
+    REQUIRE(frac->denom[0].as<SymbolNode>()->codepoint == U'2');
+
+    const auto* rad = d1.body[2].as<RadicalNode>();
+    REQUIRE(rad != nullptr);
+    REQUIRE(rad->degree.size() == 1U);
+    REQUIRE(rad->degree[0].as<SymbolNode>()->codepoint == U'3');
+    REQUIRE(rad->body.size() == 1U);
+    REQUIRE(rad->body[0].as<SymbolNode>()->codepoint == U'\U0001D465');
+
+    const MathDocument d2 = parse_math("{n \\choose k}");
+    REQUIRE(d2.body.size() == 1U);
+    const auto* binom = d2.body[0].as<FractionNode>();
+    REQUIRE(binom != nullptr);
+    REQUIRE_FALSE(binom->has_bar);
+    REQUIRE(binom->left_delim == U'(');
+    REQUIRE(binom->right_delim == U')');
+  }
+
+  SECTION("Combined subscripts, superscripts, primes, limits, delimiters, and tags") {
+    const MathDocument d = parse_math("f'_i + \\sum_{k=1}^{n} \\left( \\frac{1}{k^2} \\right) \\tag{1}");
+    REQUIRE(d.tag.size() == 1U);
+    REQUIRE_FALSE(d.tag_starred);
+    REQUIRE(d.tag[0].as<SymbolNode>()->codepoint == U'1');
+
+    // f'_i combines prime superscript and subscript on a single ScriptNode.
+    REQUIRE(d.body.size() == 4U);
+    const auto* f_script = d.body[0].as<ScriptNode>();
+    REQUIRE(f_script != nullptr);
+    REQUIRE(f_script->sub.size() == 1U);
+    REQUIRE(f_script->sup.size() == 1U);
+    REQUIRE(f_script->sup[0].as<SymbolNode>()->codepoint == U'\u2032');
+
+    // \sum_{k=1}^{n} produces a single ScriptNode over movable-limits large operator ∑.
+    const auto* sum_script = d.body[2].as<ScriptNode>();
+    REQUIRE(sum_script != nullptr);
+    REQUIRE(sum_script->base.size() == 1U);
+    const auto* sum_sym = sum_script->base[0].as<SymbolNode>();
+    REQUIRE(sum_sym != nullptr);
+    REQUIRE(sum_sym->codepoint == U'\u2211');
+    REQUIRE(sum_sym->movable_limits);
+    REQUIRE(sum_sym->is_large_op);
+    REQUIRE_FALSE(sum_script->sub.empty());
+    REQUIRE_FALSE(sum_script->sup.empty());
+
+    // \left( ... \right) captures matched delimiters and inner fraction.
+    const auto* del = d.body[3].as<DelimitedNode>();
+    REQUIRE(del != nullptr);
+    REQUIRE(del->left_delim == U'(');
+    REQUIRE(del->right_delim == U')');
+    REQUIRE(del->body.size() == 1U);
+    REQUIRE(del->body[0].is<FractionNode>());
+  }
+
+  SECTION("Matrices, cases, aligned, text with CJK, accents, and unknown commands") {
+    const MathDocument mdoc = parse_math("\\begin{pmatrix} a & b \\\\ c & d \\\\ \\end{pmatrix}");
+    REQUIRE(mdoc.body.size() == 1U);
+    const auto* mat = mdoc.body[0].as<MatrixNode>();
+    REQUIRE(mat != nullptr);
+    REQUIRE(mat->kind == MatrixKind::pmatrix);
+    REQUIRE(mat->rows.size() == 2U);  // trailing \\ does not create a bogus 3rd row
+    REQUIRE(mat->rows[0].size() == 2U);
+    REQUIRE(mat->rows[1].size() == 2U);
+
+    const MathDocument cdoc = parse_math("\\text{若 } x \\not\\in \\mathbb{R} + \\hat{v} + \\unknowncmd");
+    REQUIRE(std::ranges::any_of(cdoc.body, [](const MathNode& n) {
+      const auto* t = n.as<TextNode>();
+      return t != nullptr && t->utf8 == "若 ";
+    }));
+    REQUIRE(std::ranges::any_of(cdoc.body, [](const MathNode& n) {
+      const auto* s = n.as<SymbolNode>();
+      return s != nullptr && s->codepoint == U'\u2209';  // ∉ from \not\in
+    }));
+    REQUIRE(std::ranges::any_of(cdoc.body, [](const MathNode& n) {
+      const auto* a = n.as<AccentNode>();
+      return a != nullptr && a->accent_cp == U'\u0302';
+    }));
+    REQUIRE(std::ranges::any_of(cdoc.body, [](const MathNode& n) {
+      const auto* e = n.as<ErrorNode>();
+      return e != nullptr && e->raw == "\\unknowncmd";
+    }));
+  }
+
+  SECTION("Pathological / unclosed TeX never crashes or loops infinitely") {
+    const std::string deep_open(100, '{');
+    const MathDocument d1 = parse_math(deep_open + "x");
+    REQUIRE_FALSE(d1.body.empty());
+
+    const MathDocument d2 = parse_math("\\left( \\frac{a}{ \\sqrt[3]{b");
+    REQUIRE_FALSE(d2.body.empty());
+
+    const MathDocument d3 = parse_math("}}}\\right)\\end{pmatrix}\\");
+    REQUIRE_FALSE(d3.body.empty());
   }
 }
