@@ -88,29 +88,4 @@ void render_files_view(UiCtx& ctx,
 /// Return the active TextEditor matching focus_id in the Files view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id);
 
-/// Persistent UI state for the Settings full-page view.
-struct SettingsViewState {
-  ScrollState scroll{};
-  int active_category{0};
-};
-
-/// Host UI preference hooks and Vulkan hardware diagnostics passed into the Settings view.
-struct SettingsCallbacks {
-  std::function<void(bool)> on_set_dark_mode{};
-  std::function<void(bool)> on_set_animate{};
-  std::function<void(bool)> on_set_inspector_visible{};
-  bool dark_mode{false};
-  bool animate_companions{true};
-  bool inspector_visible{true};
-  std::string gpu_name{};
-};
-
-/// Render the categorized Settings, Model Intelligence, Permissions, Diagnostics & Shortcuts view.
-void render_settings_view(UiCtx& ctx,
-                          AgentBridge& bridge,
-                          const AgentSnapshot& snap,
-                          Rect area,
-                          SettingsViewState& state,
-                          const SettingsCallbacks& cbs);
-
 }  // namespace orangutan::vkui

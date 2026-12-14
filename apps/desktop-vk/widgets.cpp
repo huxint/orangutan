@@ -1067,6 +1067,289 @@ void draw_section_header(UiCtx& ctx,
   ctx.atlas.draw_text_centered_y(ctx.dl, tx, rect.y, rect.h, title, type::label, fg, FontStyle::medium, max_w, true);
 }
 
+void draw_keycap_combo(UiCtx& ctx, float right_x, float center_y, std::span<const std::string_view> keys) {
+  const Theme& th = ctx.theme;
+  constexpr float kCapH = 24.0F;
+  constexpr float kFontPt = type::meta;
+  constexpr float kPlusW = 14.0F;
+
+  float cursor_right = right_x;
+  for (std::size_t rev = keys.size(); rev > 0U; --rev) {
+    const std::string_view key = keys[rev - 1U];
+    const float tw = ctx.atlas.measure_text(key, kFontPt, FontStyle::mono);
+    const float cap_w = std::max(26.0F, std::ceil(tw + 14.0F));
+    const Rect cap{cursor_right - cap_w, center_y - kCapH * 0.5F, cap_w, kCapH};
+
+    ctx.dl.rect(cap, 5.5F, th.panel, th.line_strong, 1.0F);
+    ctx.dl.divider(cap.x + 3.0F, cap.y + cap.h - 2.0F, cap.w - 6.0F, th.line_strong.with_alpha(0.45F), 1.0F);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   cap.x + (cap.w - tw) * 0.5F,
+                                   cap.y - 0.5F,
+                                   cap.h,
+                                   key,
+                                   kFontPt,
+                                   th.text,
+                                   FontStyle::mono);
+
+    cursor_right -= cap_w;
+    if (rev > 1U) {
+      const float plus_tw = ctx.atlas.measure_text("+", type::meta, FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     cursor_right - kPlusW + (kPlusW - plus_tw) * 0.5F,
+                                     center_y - kCapH * 0.5F,
+                                     kCapH,
+                                     "+",
+                                     type::meta,
+                                     th.muted,
+                                     FontStyle::regular);
+      cursor_right -= kPlusW;
+    }
+  }
+}
+
+void draw_settings_row(UiCtx& ctx,
+                       float x,
+                       float& y,
+                       float w,
+                       std::string_view title,
+                       std::string_view description,
+                       float control_w,
+                       const std::function<void(Rect control_rect)>& draw_control,
+                       float highlight_alpha,
+                       bool bottom_divider) {
+  const Theme& th = ctx.theme;
+  const bool has_desc = !description.empty();
+  const float row_h = has_desc ? 60.0F : 48.0F;
+
+  if (highlight_alpha > 0.01F) {
+    const Rect flash{x - 10.0F, y + 3.0F, w + 20.0F, row_h - 6.0F};
+    ctx.dl.rect(flash, 8.0F, th.accent_soft.with_alpha(highlight_alpha * 0.85F), th.accent_line.with_alpha(highlight_alpha * 0.7F), 1.0F);
+  }
+
+  const float clamped_ctrl_w = std::clamp(control_w, 0.0F, std::max(0.0F, w - 120.0F));
+  const float text_w = std::max(60.0F, w - clamped_ctrl_w - 16.0F);
+
+  if (has_desc) {
+    ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 11.0F, text_w, title, type::ui, th.text, FontStyle::medium);
+    ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 32.0F, text_w, description, type::label, th.muted, FontStyle::regular);
+  } else {
+    ctx.atlas.draw_text_centered_y(ctx.dl, x, y, row_h, title, type::ui, th.text, FontStyle::medium, text_w, true);
+  }
+
+  if (draw_control && clamped_ctrl_w > 0.0F) {
+    const Rect ctrl_rect{x + w - clamped_ctrl_w, y, clamped_ctrl_w, row_h};
+    draw_control(ctrl_rect);
+  }
+
+  y += row_h;
+  if (bottom_divider) {
+    ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
+  }
+}
+
+void draw_log_slider(UiCtx& ctx,
+                     Rect rect,
+                     std::uint64_t id,
+                     std::span<const std::uint64_t> stops,
+                     std::uint64_t current_value,
+                     std::function<void(std::uint64_t)> on_change) {
+  if (rect.w <= 24.0F || rect.h <= 12.0F || stops.empty()) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const std::uint64_t slider_id = (id != 0ULL) ? id : fallback_pos_id("log_slider", rect.x, rect.y);
+  constexpr float kThumbR = 7.0F;
+  constexpr float kTrackH = 4.0F;
+  const float track_x = rect.x + kThumbR;
+  const float track_w = std::max(8.0F, rect.w - kThumbR * 2.0F);
+  const float cy = rect.center_y();
+
+  const double min_log = std::log2(static_cast<double>(std::max<std::uint64_t>(1U, stops.front())));
+  const double max_log = std::log2(static_cast<double>(std::max<std::uint64_t>(stops.front() + 1U, stops.back())));
+  const double span_log = std::max(0.001, max_log - min_log);
+
+  auto norm_for = [min_log, span_log](std::uint64_t v) noexcept -> float {
+    const double lv = std::log2(static_cast<double>(std::max<std::uint64_t>(1U, v)));
+    return static_cast<float>(std::clamp((lv - min_log) / span_log, 0.0, 1.0));
+  };
+
+  auto nearest_stop = [&stops, min_log, span_log](float u) noexcept -> std::uint64_t {
+    const double target_log = min_log + static_cast<double>(std::clamp(u, 0.0F, 1.0F)) * span_log;
+    std::uint64_t best = stops.front();
+    double best_dist = 1e9;
+    for (const std::uint64_t s : stops) {
+      const double d = std::abs(std::log2(static_cast<double>(std::max<std::uint64_t>(1U, s))) - target_log);
+      if (d < best_dist) {
+        best_dist = d;
+        best = s;
+      }
+    }
+    return best;
+  };
+
+  const bool hovered = ctx.is_hovered(rect);
+  bool dragging = (ctx.active_drag_id == slider_id);
+  if (ctx.mouse_pressed && hovered && ctx.active_drag_id == 0ULL) {
+    ctx.active_drag_id = slider_id;
+    dragging = true;
+  }
+  if (dragging) {
+    if (ctx.mouse_down) {
+      ctx.desired_cursor = CursorKind::pointer;
+      ctx.request_frame(FrameDemand::active);
+      const float u = std::clamp((ctx.mouse_x - track_x) / track_w, 0.0F, 1.0F);
+      const std::uint64_t picked = nearest_stop(u);
+      if (picked != current_value) {
+        current_value = picked;
+        if (on_change) {
+          on_change(picked);
+        }
+      }
+    } else {
+      ctx.active_drag_id = 0ULL;
+      dragging = false;
+    }
+  }
+
+  const float target_t = norm_for(current_value);
+  const float anim_t = std::clamp(ctx.spring(widget_id("slider.t", slider_id), target_t, kSpringCrisp), 0.0F, 1.0F);
+  const float thumb_x = track_x + track_w * anim_t;
+
+  // Base track + active fill
+  ctx.dl.rect(Rect{track_x, cy - kTrackH * 0.5F, track_w, kTrackH}, kTrackH * 0.5F, th.panel, th.line_soft, 1.0F);
+  if (thumb_x > track_x + 1.0F) {
+    ctx.dl.rect(Rect{track_x, cy - kTrackH * 0.5F, thumb_x - track_x, kTrackH}, kTrackH * 0.5F, th.accent);
+  }
+
+  // Discrete stop ticks
+  for (const std::uint64_t s : stops) {
+    const float sx = track_x + track_w * norm_for(s);
+    const Color tick_col = (sx <= thumb_x) ? th.on_accent.with_alpha(0.55F) : th.line_strong;
+    ctx.dl.circle(sx, cy, 1.5F, tick_col);
+  }
+
+  // Thumb halo & knob
+  const float active_t = ctx.smooth(widget_id("slider.act", slider_id), (hovered || dragging) ? 1.0F : 0.0F, 20.0F);
+  if (active_t > 0.01F) {
+    ctx.dl.circle(thumb_x, cy, kThumbR + 3.5F * active_t, th.accent.with_alpha(0.18F * active_t));
+  }
+  ctx.dl.circle(thumb_x, cy, kThumbR, th.surface, th.accent, 2.0F);
+
+  ctx.add_hit(rect, {}, CursorKind::pointer);
+}
+
+void draw_select_button(UiCtx& ctx,
+                        Rect rect,
+                        std::string_view value_label,
+                        bool open,
+                        std::function<void()> on_toggle,
+                        std::uint64_t id) {
+  if (rect.w <= 24.0F || rect.h <= 16.0F) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const std::uint64_t sel_id = (id != 0ULL) ? id : fallback_pos_id("select_btn", rect.x, rect.y);
+  const bool hovered = ctx.is_hovered(rect);
+  const float hover_t = ctx.smooth(widget_id("sel.hov", sel_id), hovered ? 1.0F : 0.0F, 18.0F);
+  const float open_t = ctx.smooth(widget_id("sel.open", sel_id), open ? 1.0F : 0.0F, 20.0F);
+
+  const Color bg = lerp_color(lerp_color(th.surface, th.hover, hover_t * 0.7F), th.input_bg, open_t);
+  const Color border = lerp_color(lerp_color(th.line, th.line_strong, hover_t), th.accent_line, open_t);
+  ctx.dl.rect(rect, 8.0F, bg, border, 1.0F + 0.35F * open_t);
+
+  const float max_text_w = std::max(24.0F, rect.w - 30.0F);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 rect.x + 10.0F,
+                                 rect.y,
+                                 rect.h,
+                                 value_label,
+                                 type::ui,
+                                 th.text,
+                                 FontStyle::medium,
+                                 max_text_w,
+                                 true);
+  ctx.dl.icon(IconKind::chevron_down,
+              rect.x + rect.w - 13.0F,
+              rect.center_y(),
+              11.5F,
+              lerp_color(th.muted, th.accent, open_t));
+  ctx.add_hit(rect, std::move(on_toggle), CursorKind::pointer);
+}
+
+void draw_select_popover(UiCtx& ctx,
+                         Rect anchor,
+                         std::span<const std::string> options,
+                         std::string_view selected,
+                         std::function<void(std::string)> on_select,
+                         std::function<void()> on_close,
+                         std::uint64_t id) {
+  if (options.empty()) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const std::uint64_t pop_id = (id != 0ULL) ? id : fallback_pos_id("select_pop", anchor.x, anchor.y);
+
+  // Full-window transparent click catcher behind popover to dismiss on click-outside.
+  ctx.add_hit(Rect{0.0F, 0.0F, ctx.logical_w, ctx.logical_h}, on_close, CursorKind::arrow);
+
+  constexpr float kRowH = 30.0F;
+  constexpr float kPad = 5.0F;
+  const float menu_w = std::max(anchor.w, 196.0F);
+  const float menu_h = std::min(260.0F, kPad * 2.0F + static_cast<float>(options.size()) * kRowH);
+  float menu_x = std::clamp(anchor.x, 8.0F, std::max(8.0F, ctx.logical_w - menu_w - 8.0F));
+  float menu_y = anchor.y + anchor.h + 4.0F;
+  if (menu_y + menu_h > ctx.logical_h - 10.0F && anchor.y - menu_h - 4.0F >= 10.0F) {
+    menu_y = anchor.y - menu_h - 4.0F;
+  }
+  const Rect menu{menu_x, menu_y, menu_w, menu_h};
+
+  ctx.dl.shadow(menu, 10.0F, 16.0F, 5.0F, th.shadow_strong.with_alpha(th.dark ? 0.45F : 0.14F));
+  ctx.dl.rect(menu, 10.0F, th.raised, th.line_strong, 1.0F);
+  ctx.add_hit(menu, {}, CursorKind::arrow);
+
+  ctx.push_clip(menu.inset(1.0F, 1.0F));
+  float ry = menu.y + kPad;
+  for (std::size_t i = 0U; i < options.size(); ++i) {
+    const std::string& opt = options[i];
+    const Rect row{menu.x + kPad, ry, menu.w - kPad * 2.0F, kRowH};
+    const bool is_sel = (opt == selected);
+    const bool hov = ctx.is_hovered(row);
+    const float hov_t = ctx.smooth(widget_id("selpop.row", hash_mix(pop_id, i)), hov ? 1.0F : 0.0F, 22.0F);
+    if (is_sel) {
+      ctx.dl.rect(row, 6.0F, th.accent_soft);
+    } else if (hov_t > 0.01F) {
+      ctx.dl.rect(row, 6.0F, th.hover.with_alpha(hov_t));
+    }
+
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   row.x + 10.0F,
+                                   row.y,
+                                   row.h,
+                                   opt,
+                                   type::ui,
+                                   is_sel ? th.accent : th.text,
+                                   is_sel ? FontStyle::semibold : FontStyle::regular,
+                                   std::max(24.0F, row.w - 34.0F),
+                                   true);
+    if (is_sel) {
+      ctx.dl.icon(IconKind::check, row.x + row.w - 13.0F, row.center_y(), 12.0F, th.accent);
+    }
+    ctx.add_hit(
+        row,
+        [on_select, on_close, opt]() {
+          if (on_select) {
+            on_select(opt);
+          }
+          if (on_close) {
+            on_close();
+          }
+        },
+        CursorKind::pointer);
+    ry += kRowH;
+  }
+  ctx.pop_clip();
+}
+
 void draw_tooltip_overlay(UiCtx& ctx) {
   constexpr std::uint64_t kTooltipRiseId = widget_id("overlay.tooltip.rise");
   constexpr std::uint64_t kTooltipAlphaId = widget_id("overlay.tooltip.alpha");

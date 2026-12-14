@@ -245,6 +245,19 @@ std::string_view RuntimeAssembly::longterm_memory_path() const noexcept {
   return impl_->longterm_memory_path;
 }
 
+async::Awaitable<Result<void>> RuntimeAssembly::backup_longterm_memory(std::filesystem::path dest) {
+  if (!impl_->longterm_memory_backend) {
+    co_return std::unexpected(Error::invalid_argument("long-term memory is disabled"));
+  }
+  if (dest.empty()) {
+    co_return std::unexpected(Error::invalid_argument("backup destination path is empty"));
+  }
+  if (auto parent_ok = ensure_parent_directory(dest, "memory backup"); !parent_ok) {
+    co_return std::unexpected(std::move(parent_ok).error());
+  }
+  co_return co_await impl_->longterm_memory_backend->backup_to(dest.string());
+}
+
 Result<RuntimeAssembly> RuntimeAssembly::build(std::string_view workspace,
                                                asio::any_io_executor blocking_executor,
                                                RuntimeAssemblyOptions options) {

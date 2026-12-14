@@ -33,6 +33,7 @@ constexpr std::uint64_t kPaletteOpenId = widget_id("palette.open");
 constexpr std::uint64_t kPaletteSelYId = widget_id("palette.sel_y");
 constexpr std::uint64_t kPaletteSearchFocusId = widget_id("palette.search");
 constexpr std::uint64_t kPaletteScrollId = widget_id("palette.scroll");
+constexpr std::uint64_t kSettingsOpenId = widget_id("settings.open");
 
 constexpr std::uint64_t kSidebarScrollId = widget_id("shell.sidebar.scroll");
 constexpr std::uint64_t kSidebarSearchFocusId = widget_id("shell.sidebar.search");
@@ -88,10 +89,22 @@ constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
     case NavView::files:
     case NavView::memory:
       return 4;
-    case NavView::settings:
-      return 5;
   }
   return 0;
+}
+
+[[nodiscard]] std::string effort_to_string(ReasoningEffort eff) {
+  switch (eff) {
+    case ReasoningEffort::low:
+      return "low";
+    case ReasoningEffort::medium:
+      return "medium";
+    case ReasoningEffort::high:
+      return "high";
+    case ReasoningEffort::xhigh:
+      return "xhigh";
+  }
+  return "high";
 }
 
 [[nodiscard]] std::string_view compact_sidebar_title(const ConversationSummary& conv) noexcept {
@@ -338,10 +351,15 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
       system_dark_(cfg.system_dark),
       dark_mode_(cfg.dark_mode),
       animate_companions_(cfg.animate_companions),
-      gpu_name_(std::move(cfg.gpu_name)),
+      renderer_info_(std::move(cfg.renderer_info)),
       view_(cfg.initial_view),
       inspector_visible_(cfg.inspector_visible),
-      palette_open_(cfg.palette_open) {
+      palette_open_(cfg.palette_open),
+      settings_open_(cfg.initial_settings_page.has_value()) {
+  if (cfg.initial_settings_page.has_value()) {
+    settings_state_.active_page = *cfg.initial_settings_page;
+    palette_open_ = false;
+  }
   prefs_.ui_zoom = snap_ui_zoom(prefs_.ui_zoom);
   if (cfg.explicit_theme) {
     prefs_.theme = cfg.dark_mode ? ThemeMode::dark : ThemeMode::light;
@@ -384,7 +402,10 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
   chat_state_.inspector_open = inspector_visible_;
   usage_state_.range = cfg.initial_usage_range;
   usage_state_.metric = cfg.initial_usage_metric;
-  active_focus_id_ = palette_open_ ? kPaletteSearchFocusId : ((view_ == NavView::chat) ? kChatComposerFocusId : 0ULL);
+  active_focus_id_ = palette_open_
+                         ? kPaletteSearchFocusId
+                         : (settings_open_ ? kSettingsSearchFocusId
+                                           : ((view_ == NavView::chat) ? kChatComposerFocusId : 0ULL));
 
   motion_.snap_spring(kThemeTransitionId, dark_mode_ ? 1.0F : 0.0F);
   motion_.snap_spring(kSidebarOpenId, sidebar_visible_ ? 1.0F : 0.0F);
@@ -395,6 +416,7 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
   motion_.snap_spring(kHubBodyEnterId, 1.0F);
   motion_.snap_spring(kPaletteOpenId, palette_open_ ? 1.0F : 0.0F);
   motion_.snap_spring(kPaletteSelYId, 0.0F);
+  motion_.snap_spring(kSettingsOpenId, settings_open_ ? 1.0F : 0.0F);
 }
 
 void DesktopApp::sync_effective_theme() noexcept {
@@ -471,7 +493,7 @@ void DesktopApp::set_view(NavView v) noexcept {
   } else {
     motion_.snap_spring(kHubBodyEnterId, 0.0F);
   }
-  if (!palette_open_) {
+  if (!modal_open()) {
     active_focus_id_ = (v == NavView::chat) ? kChatComposerFocusId : 0ULL;
   }
 }
@@ -481,7 +503,7 @@ bool DesktopApp::is_window_maximized() const noexcept {
 }
 
 bool DesktopApp::is_titlebar_drag_point(float x, float y) const noexcept {
-  if (palette_open_ || y < 0.0F || y >= kTitlebarHeight) {
+  if (modal_open() || y < 0.0F || y >= kTitlebarHeight) {
     return false;
   }
   if (last_logical_w_ > 0.0F && (x < 0.0F || x >= last_logical_w_)) {
@@ -537,6 +559,9 @@ void DesktopApp::show_toast(std::string text, float duration_sec) {
 }
 
 void DesktopApp::open_command_palette() {
+  if (settings_open_) {
+    close_settings();
+  }
   if (!palette_open_) {
     palette_prev_focus_id_ = active_focus_id_;
   }
@@ -567,6 +592,46 @@ void DesktopApp::close_command_palette() noexcept {
   }
 }
 
+void DesktopApp::open_settings(SettingsPage page, std::string_view highlight_id) {
+  if (palette_open_) {
+    close_command_palette();
+  }
+  if (!settings_open_) {
+    settings_prev_focus_id_ = active_focus_id_;
+  }
+  settings_open_ = true;
+  settings_state_.active_page = page;
+  settings_state_.search_editor.clear();
+  settings_state_.model_dropdown_open = false;
+  settings_state_.body_scroll.scroll_to(0.0F, true);
+  if (!highlight_id.empty()) {
+    settings_state_.highlight_setting_id = std::string{highlight_id};
+    settings_state_.highlight_timer = 1.4F;
+  } else {
+    settings_state_.highlight_setting_id.clear();
+    settings_state_.highlight_timer = 0.0F;
+  }
+  active_focus_id_ = kSettingsSearchFocusId;
+  active_drag_id_ = 0ULL;
+  drag_started_during_press_ = false;
+}
+
+void DesktopApp::close_settings() noexcept {
+  if (!settings_open_) {
+    return;
+  }
+  settings_open_ = false;
+  settings_state_.model_dropdown_open = false;
+  if (active_focus_id_ == kSettingsSearchFocusId) {
+    if (settings_prev_focus_id_ != 0ULL && settings_prev_focus_id_ != kSettingsSearchFocusId &&
+        settings_prev_focus_id_ != kPaletteSearchFocusId) {
+      active_focus_id_ = settings_prev_focus_id_;
+    } else {
+      active_focus_id_ = (view_ == NavView::chat) ? kChatComposerFocusId : 0ULL;
+    }
+  }
+}
+
 std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const AgentSnapshot& snap,
                                                                         std::string_view query) {
   std::vector<PaletteEntry> raw;
@@ -586,7 +651,7 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
     std::string_view subtitle;
     IconKind icon;
   };
-  constexpr std::array<ViewEntrySpec, 8> kViewSpecs{{
+  constexpr std::array<ViewEntrySpec, 7> kViewSpecs{{
       {.view = NavView::chat, .title = "Chats", .subtitle = "Ctrl+1", .icon = IconKind::rail_chats},
       {.view = NavView::tasks, .title = "Tasks", .subtitle = "Ctrl+2", .icon = IconKind::rail_tasks},
       {.view = NavView::routines, .title = "Routines", .subtitle = "Tasks · Routines", .icon = IconKind::rail_routines},
@@ -594,7 +659,6 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
       {.view = NavView::usage, .title = "Usage", .subtitle = "Ctrl+4", .icon = IconKind::rail_usage},
       {.view = NavView::files, .title = "Files", .subtitle = "Ctrl+5", .icon = IconKind::rail_files},
       {.view = NavView::memory, .title = "Memory", .subtitle = "Files · Memory", .icon = IconKind::rail_memory},
-      {.view = NavView::settings, .title = "Settings", .subtitle = "Ctrl+,", .icon = IconKind::rail_settings},
   }};
   for (const ViewEntrySpec& vs : kViewSpecs) {
     push_if_match(PaletteEntry{
@@ -611,6 +675,18 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
   // 2. Quick Actions
   push_if_match(
       PaletteEntry{
+          .id = "action.settings",
+          .category = "Action",
+          .title = "Open Settings",
+          .subtitle = "Ctrl+,",
+          .icon = IconKind::rail_settings,
+          .companion = std::nullopt,
+          .action = [this]() { open_settings(settings_state_.active_page); },
+      },
+      "preferences options config");
+
+  push_if_match(
+      PaletteEntry{
           .id = "action.theme",
           .category = "Action",
           .title = dark_mode_ ? "Switch to Light theme" : "Switch to Dark theme",
@@ -619,7 +695,7 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
           .companion = std::nullopt,
           .action =
               [this]() {
-                dark_mode_ = !dark_mode_;
+                set_dark_mode(!dark_mode_);
                 show_toast(dark_mode_ ? "Dark mode" : "Light mode");
               },
       },
@@ -749,6 +825,23 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
     }
   }
 
+  // 6. Settings deep-links (settings.<page>.<id>)
+  for (const SettingSpec& spec : kSettingSpecs) {
+    const SettingsPageSpec& pspec = settings_page_spec(spec.page);
+    const std::string extra = std::format("{} {} {}", spec.keywords, spec.description, pspec.slug);
+    push_if_match(
+        PaletteEntry{
+            .id = std::format("settings.{}.{}", pspec.slug, spec.id),
+            .category = "Setting",
+            .title = std::string{spec.title},
+            .subtitle = std::string{pspec.title},
+            .icon = pspec.icon,
+            .companion = std::nullopt,
+            .action = [this, page = spec.page, sid = std::string{spec.id}]() { open_settings(page, sid); },
+        },
+        extra);
+  }
+
   if (!query.empty()) {
     auto rank_entry = [query](const PaletteEntry& e) noexcept -> int {
       if (istarts_with(e.title, query)) {
@@ -773,6 +866,9 @@ std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const Ag
 TextEditor* DesktopApp::active_editor_ptr() noexcept {
   if (palette_open_) {
     return &palette_editor_;
+  }
+  if (settings_open_) {
+    return active_editor(settings_state_, active_focus_id_);
   }
   if (active_focus_id_ == 0ULL) {
     return nullptr;
@@ -805,7 +901,6 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
     case NavView::files:
       return active_editor(files_state_, active_focus_id_);
     case NavView::usage:
-    case NavView::settings:
       return nullptr;
   }
   return nullptr;
@@ -869,9 +964,6 @@ void DesktopApp::scroll_active_view_page(float pages) {
     case NavView::files:
       files_state_.preview_scroll.scroll_by(delta_px);
       break;
-    case NavView::settings:
-      settings_state_.scroll.scroll_by(delta_px);
-      break;
   }
 }
 
@@ -926,7 +1018,7 @@ void DesktopApp::on_text_input(std::string_view utf8) {
     return;
   }
   TextEditor* ed = active_editor_ptr();
-  if (ed == nullptr && view_ == NavView::chat) {
+  if (ed == nullptr && !modal_open() && view_ == NavView::chat) {
     active_focus_id_ = kChatComposerFocusId;
     ed = &chat_state_.composer;
   }
@@ -937,7 +1029,7 @@ void DesktopApp::on_text_input(std::string_view utf8) {
 
 void DesktopApp::on_text_editing(std::string_view composition) {
   TextEditor* ed = active_editor_ptr();
-  if (ed == nullptr && view_ == NavView::chat && !composition.empty()) {
+  if (ed == nullptr && !modal_open() && view_ == NavView::chat && !composition.empty()) {
     active_focus_id_ = kChatComposerFocusId;
     ed = &chat_state_.composer;
   }
@@ -951,7 +1043,7 @@ void DesktopApp::on_paste(std::string_view utf8) {
     return;
   }
   TextEditor* ed = active_editor_ptr();
-  if (ed == nullptr && view_ == NavView::chat) {
+  if (ed == nullptr && !modal_open() && view_ == NavView::chat) {
     active_focus_id_ = kChatComposerFocusId;
     ed = &chat_state_.composer;
   }
@@ -963,7 +1055,7 @@ void DesktopApp::on_paste(std::string_view utf8) {
 void DesktopApp::on_key_down(const KeyEvent& ev) {
   shift_down_ = ev.shift;
 
-  // 0. Global Ctrl+K Command Palette toggle and Ctrl+Shift+T theme crossfade
+  // 0. Global Ctrl+K Command Palette, Ctrl+, Settings sheet, Ctrl+Shift+T theme, and Ctrl+=/-/0 zoom
   if (ev.ctrl && !ev.alt && ev.code == KeyCode::character) {
     const char c = ascii_lower(ev.ch);
     if (!ev.shift && c == 'k') {
@@ -971,6 +1063,14 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         close_command_palette();
       } else {
         open_command_palette();
+      }
+      return;
+    }
+    if (!ev.shift && c == ',') {
+      if (settings_open_) {
+        close_settings();
+      } else {
+        open_settings(settings_state_.active_page);
       }
       return;
     }
@@ -1039,6 +1139,25 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       palette_scroll_.scroll_by(180.0F);
       return;
     }
+  } else if (settings_open_) {
+    if (ev.code == KeyCode::escape) {
+      if (settings_state_.model_dropdown_open) {
+        settings_state_.model_dropdown_open = false;
+      } else if (!settings_state_.search_editor.empty()) {
+        settings_state_.search_editor.clear();
+      } else {
+        close_settings();
+      }
+      return;
+    }
+    if (ev.code == KeyCode::page_up) {
+      settings_state_.body_scroll.scroll_by(-240.0F);
+      return;
+    }
+    if (ev.code == KeyCode::page_down) {
+      settings_state_.body_scroll.scroll_by(240.0F);
+      return;
+    }
   } else {
     // 1. Global Navigation & Workspace Shortcuts
     if (ev.ctrl && !ev.alt) {
@@ -1059,10 +1178,6 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
             return;
           case '5':
             set_view(NavView::files);
-            return;
-          case '6':
-          case ',':
-            set_view(NavView::settings);
             return;
           case 'b':
             if (view_ != NavView::chat) {
@@ -1546,10 +1661,8 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
   const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
 
   // Compute active rail slot center Y and spring-glide both the 3px left accent pill & active square
-  const int active_slot = rail_slot_for_view(view_);
-  const float target_active_y = (active_slot >= 0 && active_slot < 5)
-                                    ? primary_rects[static_cast<std::size_t>(active_slot)].center_y()
-                                    : settings_btn.center_y();
+  const int active_slot = std::clamp(rail_slot_for_view(view_), 0, 4);
+  const float target_active_y = primary_rects[static_cast<std::size_t>(active_slot)].center_y();
   if (last_rail_slot_ == active_slot && std::abs(area.h - last_rail_height_) > 0.5F) {
     motion_.snap_spring(kRailActiveYId, target_active_y);
   }
@@ -1579,17 +1692,16 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     }
   }
 
-  const bool settings_active = (view_ == NavView::settings);
+  const bool settings_active = settings_open_;
   const bool settings_hov = ctx.is_hovered(settings_btn);
   const bool settings_prs = settings_hov && ctx.mouse_down;
-  if (settings_active && settings_prs) {
-    active_pressed = true;
-  }
   const float settings_hover_t =
       ctx.smooth(widget_id("rail.hov", 5ULL), (!settings_active && settings_hov) ? 1.0F : 0.0F, 18.0F);
   const float settings_press_t =
       ctx.smooth(widget_id("rail.prs", 5ULL), (!settings_active && settings_prs) ? 1.0F : 0.0F, 28.0F);
-  if (settings_hover_t > 0.005F || settings_press_t > 0.005F) {
+  if (settings_active) {
+    ctx.dl.rect(settings_btn, 9.0F, th.accent_soft, th.accent_line.with_alpha(0.65F), 1.0F);
+  } else if (settings_hover_t > 0.005F || settings_press_t > 0.005F) {
     const Color bg = lerp_color(th.sidebar_hover, th.panel, settings_press_t);
     ctx.dl.rect(settings_btn, 9.0F, bg.with_alpha(std::max(settings_hover_t, settings_press_t)));
   }
@@ -1650,13 +1762,13 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.add_hit(
         theme_btn,
         [this]() {
-          dark_mode_ = !dark_mode_;
+          set_dark_mode(!dark_mode_);
           show_toast(dark_mode_ ? "Dark theme" : "Light theme");
         },
         CursorKind::pointer);
   }
 
-  // Settings rail icon
+  // Settings rail icon (opens centered Settings overlay sheet)
   {
     const float active_t = ctx.smooth(widget_id("rail.act", 5ULL), settings_active ? 1.0F : 0.0F, 20.0F);
     const Color idle_col = lerp_color(th.subtext, th.text, std::max(settings_hover_t, settings_press_t));
@@ -1668,7 +1780,16 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     if (settings_hov) {
       ctx.set_tooltip(settings_btn, "Settings (Ctrl+,)");
     }
-    ctx.add_hit(settings_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
+    ctx.add_hit(
+        settings_btn,
+        [this]() {
+          if (settings_open_) {
+            close_settings();
+          } else {
+            open_settings(settings_state_.active_page);
+          }
+        },
+        CursorKind::pointer);
   }
 
   // Clean compact user avatar circle ("H")
@@ -1693,7 +1814,7 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
   if (user_hov) {
     ctx.set_tooltip(user_btn, "Settings");
   }
-  ctx.add_hit(user_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
+  ctx.add_hit(user_btn, [this]() { open_settings(settings_state_.active_page); }, CursorKind::pointer);
 
   // Right edge crisp 1px hairline separating rail from canvas
   ctx.dl.vdivider(area.x + area.w - 1.0F, area.y, area.h, th.line, 1.0F);
@@ -2797,8 +2918,8 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .dpr = dpr,
       .time_sec = time_sec_,
       .dt_sec = dt_sec_,
-      .mouse_x = palette_open_ ? -1.0F : mouse_x_,
-      .mouse_y = palette_open_ ? -1.0F : mouse_y_,
+      .mouse_x = modal_open() ? -1.0F : mouse_x_,
+      .mouse_y = modal_open() ? -1.0F : mouse_y_,
       .mouse_down = mouse_down_,
       .mouse_pressed = pending_mouse_pressed_,
       .mouse_released = pending_mouse_released_,
@@ -2882,23 +3003,6 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     case NavView::memory:
       render_files_hub(ctx, snap, canvas);
       break;
-    case NavView::settings: {
-      SettingsCallbacks settings_cbs{
-          .on_set_dark_mode = [this](bool dark) { dark_mode_ = dark; },
-          .on_set_animate = [this](bool anim) { animate_companions_ = anim; },
-          .on_set_inspector_visible =
-              [this](bool visible) {
-                inspector_visible_ = visible;
-                chat_state_.inspector_open = visible;
-              },
-          .dark_mode = dark_mode_,
-          .animate_companions = animate_companions_,
-          .inspector_visible = inspector_visible_,
-          .gpu_name = gpu_name_,
-      };
-      render_settings_view(ctx, bridge_, snap, canvas, settings_state_, settings_cbs);
-      break;
-    }
   }
 
   if (animating_view) {
@@ -2906,7 +3010,82 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     ctx.pop_clip();
   }
 
-  // Restore real mouse coordinates for modal Command Palette so only the palette receives hover/clicks/wheel while open
+  // Modal layer 1: Centered Settings Overlay Sheet (Ctrl+,)
+  const float settings_t =
+      std::clamp(motion_.spring(kSettingsOpenId, settings_open_ ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+  if (settings_open_ && !palette_open_) {
+    ctx.mouse_x = mouse_x_;
+    ctx.mouse_y = mouse_y_;
+    ctx.pending_tooltip.reset();
+    ctx.scroll_regions.clear();
+  }
+  if (settings_open_ || settings_t > 0.005F) {
+    const std::vector<float> ft_samples = recent_frame_times_ms();
+    SettingsSheetCallbacks scbs{
+        .on_close = [this]() { close_settings(); },
+        .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+        .on_set_theme_mode = [this](ThemeMode mode) { set_theme_mode(mode); },
+        .on_set_ui_zoom = [this](float z) { set_ui_zoom(z); },
+        .on_set_reduce_motion =
+            [this](bool next) {
+              prefs_.reduce_motion = next;
+              motion_.set_reduced(next);
+              chat_state_.reduce_motion = next;
+              mark_prefs_dirty();
+            },
+        .on_set_animate_companions =
+            [this](bool next) {
+              animate_companions_ = next;
+              prefs_.animate_companions = next;
+              mark_prefs_dirty();
+            },
+        .on_set_send_key =
+            [this](SendKey sk) {
+              prefs_.send_key = sk;
+              mark_prefs_dirty();
+            },
+        .on_set_code_line_numbers =
+            [this](bool next) {
+              prefs_.code_line_numbers = next;
+              mark_prefs_dirty();
+            },
+        .on_set_collapse_long_code =
+            [this](bool next) {
+              prefs_.collapse_long_code = next;
+              mark_prefs_dirty();
+            },
+        .on_set_message_details =
+            [this](MessageDetails mdm) {
+              prefs_.message_details = mdm;
+              mark_prefs_dirty();
+            },
+        .on_set_model_and_effort =
+            [this](std::string model, ReasoningEffort eff) {
+              bridge_.set_model_and_effort(model, eff);
+              prefs_.default_model = std::move(model);
+              prefs_.reasoning_effort = effort_to_string(eff);
+              mark_prefs_dirty();
+            },
+        .on_set_context_budget =
+            [this](std::uint64_t budget) {
+              bridge_.set_context_budget(budget);
+              prefs_.context_budget = budget;
+              mark_prefs_dirty();
+            },
+        .on_open_memory_view =
+            [this]() {
+              close_settings();
+              set_view(NavView::memory);
+            },
+        .prefs = prefs_,
+        .effective_dark = dark_mode_,
+        .renderer_info = renderer_info_,
+        .recent_frame_times_ms = ft_samples,
+    };
+    render_settings_sheet(ctx, bridge_, snap, settings_state_, md_cache_, settings_open_, settings_t, scbs);
+  }
+
+  // Modal layer 2: Command Palette (Ctrl+K)
   if (palette_open_) {
     ctx.mouse_x = mouse_x_;
     ctx.mouse_y = mouse_y_;
@@ -2942,7 +3121,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   }
 
   // Clear read-only Markdown selection if the user clicked outside any selectable document.
-  if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !palette_open_) {
+  if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !modal_open()) {
     text_selection_.clear();
   }
 
@@ -2986,7 +3165,7 @@ int DesktopApp::next_wait_timeout_ms(const FontAtlas& atlas) const noexcept {
   }
   // Idle: wake on OS/bridge events, caret blink (530ms), or relative timestamps (1000ms).
   const bool has_focused_editor = (active_focus_id_ == kChatComposerFocusId || active_focus_id_ == kChatSearchFocusId ||
-                                   palette_open_);
+                                   palette_open_ || settings_open_);
   return has_focused_editor ? 530 : 1000;
 }
 

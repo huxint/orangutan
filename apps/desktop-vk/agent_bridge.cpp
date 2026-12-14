@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <format>
@@ -33,6 +34,7 @@
 #include <oran/async.hpp>
 #include <oran/bootstrap.hpp>
 #include <oran/config.hpp>
+#include <oran/core/enum_names.hpp>
 #include <oran/core/time.hpp>
 #include <oran/core/turn_id.hpp>
 #include <oran/hook.hpp>
@@ -764,6 +766,117 @@ void scan_dir_recursive(const std::filesystem::path& root,
   return cit != candidate.end();
 }
 
+/// Check only whether an environment variable is non-empty; never read/store/log its secret value (C5).
+[[nodiscard]] bool env_var_is_set(const std::string& env_name) noexcept {
+  if (env_name.empty()) {
+    return false;
+  }
+  const char* val = std::getenv(env_name.c_str());
+  return val != nullptr && val[0] != '\0';
+}
+
+[[nodiscard]] std::string format_backup_timestamp() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm tm_buf{};
+  localtime_r(&tt, &tm_buf);
+  return std::format("{:04d}{:02d}{:02d}-{:02d}{:02d}{:02d}",
+                     tm_buf.tm_year + 1900,
+                     tm_buf.tm_mon + 1,
+                     tm_buf.tm_mday,
+                     tm_buf.tm_hour,
+                     tm_buf.tm_min,
+                     tm_buf.tm_sec);
+}
+
+[[nodiscard]] std::vector<StorageFileInfo> collect_storage_files(const std::filesystem::path& state_dir) {
+  struct FileSpec {
+    std::string_view label;
+    std::string_view filename;
+  };
+  constexpr std::array<FileSpec, 5> kSpecs{{
+      {"Audit Log", "audit.db"},
+      {"Sessions", "sessions.db"},
+      {"Long-Term Memory", "memory.db"},
+      {"Personal & Routines", "personal.db"},
+      {"Desktop Preferences", "desktop-preferences.json"},
+  }};
+
+  std::vector<StorageFileInfo> out;
+  out.reserve(kSpecs.size());
+  for (const auto& spec : kSpecs) {
+    const std::filesystem::path p = state_dir / spec.filename;
+    std::error_code ec;
+    const bool exists = std::filesystem::is_regular_file(p, ec) && !ec;
+    std::uint64_t bytes = 0U;
+    if (exists) {
+      bytes = static_cast<std::uint64_t>(std::filesystem::file_size(p, ec));
+      if (ec) {
+        bytes = 0U;
+      }
+    }
+    out.push_back(StorageFileInfo{
+        .label = std::string{spec.label},
+        .filename = std::string{spec.filename},
+        .path = p.string(),
+        .size_bytes = bytes,
+        .exists = exists,
+    });
+  }
+  return out;
+}
+
+void populate_config_settings(const config::Config& cfg,
+                              const provider::Route& active_route,
+                              DesktopSettingsView& dst) {
+  dst.route_chain.clear();
+  if (!active_route.primary.profile.empty()) {
+    dst.route_chain.push_back(active_route.primary.profile);
+  }
+  for (const auto& fb : active_route.fallbacks) {
+    if (!fb.profile.empty()) {
+      dst.route_chain.push_back(fb.profile);
+    }
+  }
+  if (dst.route_chain.empty() && !cfg.routes().empty()) {
+    const auto& r0 = cfg.routes().front();
+    if (!r0.primary_profile.empty()) {
+      dst.route_chain.push_back(r0.primary_profile);
+    }
+    for (const auto& fb : r0.fallback_profiles) {
+      dst.route_chain.push_back(fb);
+    }
+  }
+
+  dst.profiles.clear();
+  for (const auto& p : cfg.profiles()) {
+    dst.profiles.push_back(ProviderProfileInfo{
+        .name = p.name,
+        .provider = p.provider,
+        .protocol = p.protocol.value_or(p.provider),
+        .model = p.model,
+        .base_url = p.base_url,
+        .api_key_env = p.api_key_env,
+        .api_key_set = env_var_is_set(p.api_key_env),
+        .prompt_cache_enabled = !p.cache.has_value() || p.cache->enabled,
+    });
+  }
+
+  dst.permission_rules.clear();
+  for (const auto& rule : cfg.permissions().rules) {
+    dst.permission_rules.push_back(PermissionRuleInfo{
+        .verdict = std::string{core::enum_name(rule.verdict)},
+        .tool_pattern = rule.tool_pattern,
+        .capability = rule.capability.has_value() ? std::string{core::enum_name(*rule.capability)} : std::string{"*"},
+        .input_pattern = rule.input_pattern.value_or("*"),
+    });
+  }
+  dst.extra_read_roots = cfg.permissions().workspace.extra_read_roots;
+  dst.extra_write_roots = cfg.permissions().workspace.extra_write_roots;
+  dst.memory_recall_enabled = cfg.memory().longterm.recall.enabled;
+  dst.memory_recall_limit = cfg.memory().longterm.recall.limit;
+}
+
 }  // namespace
 
 struct AgentBridge::Impl {
@@ -1492,7 +1605,9 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
         .context_budget = 200000U,
         .config_path = opts.config_path,
         .available_models = std::move(avail_models),
+        .storage_files = collect_storage_files(state_dir),
     };
+    populate_config_settings(impl_->cfg, impl_->route, impl_->state.settings);
     impl_->rebuild_usage_locked(start_ts);
   }
 
@@ -2544,6 +2659,45 @@ void AgentBridge::save_preferences(const DesktopPreferences& prefs) const {
   static_cast<void>(dir->write("desktop-preferences.json", serialize_preferences(prefs)));
 }
 
+void AgentBridge::backup_memory() {
+  std::filesystem::path state_dir;
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.settings.memory_backup_in_progress) {
+      return;
+    }
+    state_dir = impl_->state.state_dir;
+    if (state_dir.empty() || !impl_->assembly.has_value() || !impl_->started || !impl_->runtime) {
+      impl_->state.settings.memory_backup_ok = false;
+      impl_->state.settings.memory_backup_status = "Memory store unavailable";
+      ++impl_->state.settings.memory_backup_seq;
+      return;
+    }
+    impl_->state.settings.memory_backup_in_progress = true;
+    impl_->state.settings.memory_backup_status = "Creating SQLite snapshot…";
+  }
+
+  const std::filesystem::path dest = state_dir / "backups" / std::format("memory-{}.db", format_backup_timestamp());
+  asio::co_spawn(
+      *impl_->strand,
+      [this, state_dir, dest]() -> async::Awaitable<void> {
+        auto res = co_await impl_->assembly->backup_longterm_memory(dest);
+        auto files = collect_storage_files(state_dir);
+        Impl::StateWrite lock{*impl_};
+        impl_->state.settings.memory_backup_in_progress = false;
+        impl_->state.settings.storage_files = std::move(files);
+        if (res) {
+          impl_->state.settings.memory_backup_ok = true;
+          impl_->state.settings.memory_backup_status = std::format("Saved {}", dest.filename().string());
+        } else {
+          impl_->state.settings.memory_backup_ok = false;
+          impl_->state.settings.memory_backup_status = std::string{res.error().message()};
+        }
+        ++impl_->state.settings.memory_backup_seq;
+      },
+      asio::detached);
+}
+
 void AgentBridge::refresh_usage() {
   Impl::StateWrite lock{*impl_};
   impl_->rebuild_usage_locked(now_ms());
@@ -2551,28 +2705,38 @@ void AgentBridge::refresh_usage() {
 
 void AgentBridge::refresh_workspace_files() {
   std::filesystem::path root;
+  std::filesystem::path state_dir;
   {
     std::lock_guard lock{impl_->mu};
     root = impl_->state.workspace_path;
+    state_dir = impl_->state.state_dir;
   }
   if (root.empty()) {
     return;
   }
   if (!impl_->started || !impl_->runtime) {
     auto scanned = scan_workspace_entries(root);
+    auto files = state_dir.empty() ? std::vector<StorageFileInfo>{} : collect_storage_files(state_dir);
     Impl::StateWrite lock{*impl_};
     impl_->state.workspace_files = std::move(scanned);
+    if (!files.empty()) {
+      impl_->state.settings.storage_files = std::move(files);
+    }
     return;
   }
   asio::co_spawn(
       *impl_->strand,
-      [this, root = std::move(root)]() -> async::Awaitable<void> {
+      [this, root = std::move(root), state_dir = std::move(state_dir)]() -> async::Awaitable<void> {
         auto scanned = co_await asio::co_spawn(
             impl_->runtime->cpu_executor(),
             [root]() -> async::Awaitable<std::vector<WorkspaceFileEntry>> { co_return scan_workspace_entries(root); },
             asio::use_awaitable);
+        auto files = state_dir.empty() ? std::vector<StorageFileInfo>{} : collect_storage_files(state_dir);
         Impl::StateWrite lock{*impl_};
         impl_->state.workspace_files = std::move(scanned);
+        if (!files.empty()) {
+          impl_->state.settings.storage_files = std::move(files);
+        }
       },
       asio::detached);
 }
@@ -2651,9 +2815,61 @@ void AgentBridge::seed_showcase_state() {
   impl_->state.active_conversation_id = cid;
   impl_->state.model_name = "claude-opus-4-6";
   impl_->state.settings.model_name = "claude-opus-4-6";
-  impl_->state.settings.provider_name = "anthropic-local";
+  impl_->state.settings.provider_name = "anthropic-primary";
   impl_->state.settings.reasoning_effort = ReasoningEffort::xhigh;
   impl_->state.settings.context_budget = 1'000'000U;
+  impl_->state.settings.config_path = "/home/user/.config/orangutan/config.json";
+  impl_->state.settings.route_chain = {"anthropic-primary", "openai-fallback", "local-ollama"};
+  impl_->state.settings.profiles = {
+      ProviderProfileInfo{
+          .name = "anthropic-primary",
+          .provider = "anthropic",
+          .protocol = "anthropic_messages",
+          .model = "claude-opus-4-6",
+          .base_url = "https://api.anthropic.com",
+          .api_key_env = "ANTHROPIC_API_KEY",
+          .api_key_set = true,
+          .prompt_cache_enabled = true,
+      },
+      ProviderProfileInfo{
+          .name = "openai-fallback",
+          .provider = "openai",
+          .protocol = "openai_responses",
+          .model = "gpt-5.4",
+          .base_url = "https://api.openai.com/v1",
+          .api_key_env = "OPENAI_API_KEY",
+          .api_key_set = false,
+          .prompt_cache_enabled = true,
+      },
+      ProviderProfileInfo{
+          .name = "local-ollama",
+          .provider = "ollama",
+          .protocol = "openai_chat_completions",
+          .model = "qwen3-coder-32b",
+          .base_url = "http://127.0.0.1:11434/v1",
+          .api_key_env = "",
+          .api_key_set = false,
+          .prompt_cache_enabled = false,
+      },
+  };
+  impl_->state.settings.permission_rules = {
+      PermissionRuleInfo{.verdict = "allow", .tool_pattern = "FileRead", .capability = "read_file", .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "allow", .tool_pattern = "ListDir", .capability = "list_directory", .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "ask", .tool_pattern = "FileWrite", .capability = "write_file", .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "ask", .tool_pattern = "ShellExec", .capability = "spawn_subprocess", .input_pattern = "git *|xmake *"},
+      PermissionRuleInfo{.verdict = "deny", .tool_pattern = "ShellExec", .capability = "spawn_subprocess", .input_pattern = "rm -rf *"},
+  };
+  impl_->state.settings.extra_read_roots = {"/usr/include/vulkan"};
+  impl_->state.settings.extra_write_roots = {};
+  impl_->state.settings.memory_recall_enabled = true;
+  impl_->state.settings.memory_recall_limit = 20;
+  impl_->state.settings.storage_files = {
+      StorageFileInfo{.label = "Audit Log", .filename = "audit.db", .path = impl_->state.computer.audit_db_path, .size_bytes = 286720U, .exists = true},
+      StorageFileInfo{.label = "Sessions", .filename = "sessions.db", .path = impl_->state.computer.sessions_db_path, .size_bytes = 1482752U, .exists = true},
+      StorageFileInfo{.label = "Long-Term Memory", .filename = "memory.db", .path = impl_->state.computer.memory_db_path, .size_bytes = 94208U, .exists = true},
+      StorageFileInfo{.label = "Personal & Routines", .filename = "personal.db", .path = impl_->state.computer.personal_db_path, .size_bytes = 65536U, .exists = true},
+      StorageFileInfo{.label = "Desktop Preferences", .filename = "desktop-preferences.json", .path = impl_->state.state_dir + "/desktop-preferences.json", .size_bytes = 412U, .exists = true},
+  };
 
   // 1. Multi-agent Conversations: Pinned Rooms, Employee DMs, and Channels
   impl_->state.conversations = {

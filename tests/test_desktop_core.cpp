@@ -21,6 +21,7 @@
 #include "markdown_ast.hpp"
 #include "markdown_layout.hpp"
 #include "motion.hpp"
+#include "settings_registry.hpp"
 #include "text_editor.hpp"
 #include "text_shaping.hpp"
 
@@ -2015,5 +2016,74 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
     REQUIRE(step_ui_zoom(1.25F, +1) == Catch::Approx(1.25F));
     REQUIRE(step_ui_zoom(1.00F, -1) == Catch::Approx(0.90F));
     REQUIRE(step_ui_zoom(0.90F, -1) == Catch::Approx(0.90F));
+  }
+}
+
+TEST_CASE("SettingsRegistry parses all 9 page slugs and ranks cross-page search queries",
+          "[unit][desktop-core][settings]") {
+  using namespace orangutan::vkui;
+
+  SECTION("every page spec slug roundtrips through parse_settings_page and rejects unknown slugs") {
+    REQUIRE(kSettingsPages.size() == 9U);
+    for (const SettingsPageSpec& ps : kSettingsPages) {
+      const auto parsed = parse_settings_page(ps.slug);
+      REQUIRE(parsed.has_value());
+      REQUIRE(*parsed == ps.page);
+      REQUIRE(settings_page_spec(*parsed).slug == ps.slug);
+    }
+    REQUIRE_FALSE(parse_settings_page("notifications").has_value());
+    REQUIRE_FALSE(parse_settings_page("channels").has_value());
+    REQUIRE_FALSE(parse_settings_page("").has_value());
+  }
+
+  SECTION("cross-page search matches by prefix, title, keywords, page, and description with deterministic rank") {
+    // Empty/whitespace query returns all settings in registry order.
+    REQUIRE(search_settings("   ").size() == kSettingSpecs.size());
+
+    // Exact title prefix ranks ahead of substring-in-title and keyword matches:
+    // "code": "Code line numbers" (prefix, rank 0) must precede "Collapse long code blocks" (contains, rank 1).
+    const auto code_hits = search_settings("code");
+    REQUIRE(code_hits.size() >= 2U);
+    REQUIRE(kSettingSpecs[code_hits[0]].id == "code_line_numbers");
+    REQUIRE(kSettingSpecs[code_hits[1]].id == "collapse_long_code");
+
+    // "session": "Session permission policy" (prefix, rank 0) must precede "State databases" (keyword "sessions", rank 2).
+    const auto session_hits = search_settings("session");
+    REQUIRE(session_hits.size() >= 2U);
+    REQUIRE(kSettingSpecs[session_hits.front()].id == "session_policy");
+    const bool has_storage_after = std::ranges::any_of(session_hits | std::views::drop(1), [](std::size_t idx) {
+      return kSettingSpecs[idx].id == "storage_files";
+    });
+    REQUIRE(has_storage_after);
+
+    // Exact title prefix ranks first (e.g. "theme" -> Theme on Appearance).
+    const auto theme_hits = search_settings("theme");
+    REQUIRE_FALSE(theme_hits.empty());
+    REQUIRE(kSettingSpecs[theme_hits.front()].id == "theme");
+    REQUIRE(kSettingSpecs[theme_hits.front()].page == SettingsPage::appearance);
+
+    // Keyword match finds settings across pages (e.g. "sqlite" finds Memory & Storage rows).
+    const auto sqlite_hits = search_settings("SQLite");
+    REQUIRE(sqlite_hits.size() >= 2U);
+    bool saw_memory = false;
+    bool saw_storage = false;
+    for (const std::size_t idx : sqlite_hits) {
+      if (kSettingSpecs[idx].page == SettingsPage::memory) {
+        saw_memory = true;
+      }
+      if (kSettingSpecs[idx].page == SettingsPage::storage) {
+        saw_storage = true;
+      }
+    }
+    REQUIRE(saw_memory);
+    REQUIRE(saw_storage);
+
+    // Keyword match for "vulkan" locates About & Diagnostics.
+    const auto vk_hits = search_settings("vulkan");
+    REQUIRE_FALSE(vk_hits.empty());
+    REQUIRE(kSettingSpecs[vk_hits.front()].page == SettingsPage::about);
+
+    // Unmatched query yields empty results.
+    REQUIRE(search_settings("nonexistent_xyz_setting").empty());
   }
 }

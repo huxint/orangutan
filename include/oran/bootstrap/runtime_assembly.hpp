@@ -2,12 +2,14 @@
 
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
 
 #include <asio/any_io_executor.hpp>
 
+#include <oran/async/awaitable_fwd.hpp>
 #include <oran/core/result.hpp>
 #include <oran/permission/approval_broker.hpp>
 #include <oran/permission/audit.hpp>
@@ -79,6 +81,9 @@ public:
   [[nodiscard]] memory::longterm::Backend* longterm_memory_backend() noexcept;
   [[nodiscard]] bool longterm_memory_enabled() const noexcept;
   [[nodiscard]] std::string_view longterm_memory_path() const noexcept;
+
+  /// Write a consistent snapshot of the long-term memory database to `dest` (must not exist).
+  [[nodiscard]] async::Awaitable<core::Result<void>> backup_longterm_memory(std::filesystem::path dest);
 
 private:
   struct Impl;

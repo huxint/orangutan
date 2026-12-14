@@ -41,6 +41,7 @@ struct LaunchOptions {
   bool demo_mode{true};
   bool showcase{false};
   bool palette_open{false};
+  std::optional<SettingsPage> initial_settings_page{};
   bool validate{false};
   bool help{false};
   float screenshot_time{0.0F};
@@ -62,7 +63,9 @@ void print_help() {
                "  --dark                  Start in dark theme\n"
                "  --theme light|dark      Initial theme\n"
                "  --view <name>           Initial view: "
-               "chat|tasks|routines|agents|usage|files|memory|settings\n"
+               "chat|tasks|routines|agents|usage|files|memory\n"
+               "  --settings <page>       Open Settings overlay sheet on startup "
+               "(appearance|chat|providers|models|permissions|memory|storage|shortcuts|about)\n"
                "  --inspector-tab <tab>   Initial right inspector tab: threads|context|team (or legacy "
                "coding|handbook|computer|members|files|routines)\n"
                "  --no-inspector          Start with the right inspector collapsed\n"
@@ -112,9 +115,6 @@ template <typename T>
   }
   if (v == "files" || v == "workspace") {
     return NavView::files;
-  }
-  if (v == "settings") {
-    return NavView::settings;
   }
   return std::nullopt;
 }
@@ -206,12 +206,21 @@ template <typename T>
       const std::string_view val = argv[++i];
       const auto parsed = parse_view(val);
       if (!parsed) {
-        std::println(stderr,
-                     "Invalid --view '{}': expected chat|agents|usage|tasks|memory|routines|files|settings",
-                     val);
+        std::println(stderr, "Invalid --view '{}': expected chat|agents|usage|tasks|memory|routines|files", val);
         return false;
       }
       opts.initial_view = *parsed;
+    } else if (a == "--settings" && i + 1 < argc) {
+      const std::string_view val = argv[++i];
+      const auto parsed = parse_settings_page(val);
+      if (!parsed) {
+        std::println(stderr,
+                     "Invalid --settings '{}': expected "
+                     "appearance|chat|providers|models|permissions|memory|storage|shortcuts|about",
+                     val);
+        return false;
+      }
+      opts.initial_settings_page = *parsed;
     } else if (a == "--inspector-tab" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_inspector_tab(val);
@@ -279,7 +288,7 @@ template <typename T>
 
 [[nodiscard]] UiConfig build_ui_config(const LaunchOptions& opts,
                                        bool animate,
-                                       std::string gpu_name,
+                                       RendererInfo renderer_info,
                                        bool persist_prefs = false,
                                        DesktopPreferences prefs = {},
                                        bool system_dark = false) {
@@ -304,7 +313,8 @@ template <typename T>
       .initial_usage_range = opts.usage_range,
       .initial_usage_metric = opts.usage_metric,
       .palette_open = opts.palette_open,
-      .gpu_name = std::move(gpu_name),
+      .initial_settings_page = opts.initial_settings_page,
+      .renderer_info = std::move(renderer_info),
   };
 }
 
@@ -577,7 +587,7 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    DesktopApp app{bridge, build_ui_config(opts, opts.screenshot_time > 0.0F, renderer.device_name())};
+    DesktopApp app{bridge, build_ui_config(opts, opts.screenshot_time > 0.0F, renderer.info())};
     DrawList dl;
     const float w = static_cast<float>(opts.width);
     const float h = static_cast<float>(opts.height);
@@ -661,8 +671,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  DesktopApp app{bridge,
-                 build_ui_config(opts, true, renderer.device_name(), persist_prefs, loaded_prefs, system_dark)};
+  DesktopApp app{bridge, build_ui_config(opts, true, renderer.info(), persist_prefs, loaded_prefs, system_dark)};
   bool running = true;
   app.set_window_callbacks([window]() { static_cast<void>(SDL_MinimizeWindow(window)); },
                            [window]() {

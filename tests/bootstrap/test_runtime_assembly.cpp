@@ -577,3 +577,44 @@ TEST_CASE("RuntimeAssembly::build forces trace off when audit is disabled",
   REQUIRE_FALSE(built->trace_enabled());
   REQUIRE(built->trace_repository() == nullptr);
 }
+
+TEST_CASE("RuntimeAssembly::backup_longterm_memory writes a readable snapshot and rejects existing destination",
+          "[unit][bootstrap][runtime_assembly][memory]") {
+  TempDir temp{"oran-assembly-longterm-backup"};
+
+  test::run_async([&temp](asio::io_context& io) -> async::Awaitable<void> {
+    auto built = bootstrap::RuntimeAssembly::build(temp.path().string(), io.get_executor());
+    REQUIRE(built.has_value());
+
+    auto rec1 = make_longterm_record();
+    rec1.key.id = "note-1";
+    rec1.title = "Release checklist";
+    rec1.body = "Verify Vulkan validation and SQLite snapshot backup.";
+    auto rec2 = make_longterm_record();
+    rec2.key.id = "note-2";
+    rec2.title = "Typography token";
+    rec2.body = "Use Inter variable with scoped tnum tabular numerals.";
+
+    auto u1 = co_await built->longterm_memory_backend()->upsert(rec1);
+    auto u2 = co_await built->longterm_memory_backend()->upsert(rec2);
+    REQUIRE(u1.has_value());
+    REQUIRE(u2.has_value());
+
+    const auto dest = temp.path() / "backups" / "memory-snapshot.db";
+    auto backed_up = co_await built->backup_longterm_memory(dest);
+    REQUIRE(backed_up.has_value());
+    REQUIRE(std::filesystem::exists(dest));
+
+    // Reopen snapshot database independently and confirm all notes are intact.
+    auto snap_pool = storage::Pool::open(io.get_executor(), storage::PoolOptions{.path = dest.string()});
+    REQUIRE(snap_pool.has_value());
+    memory::longterm::Fts5Backend snap_backend{*snap_pool};
+    auto listed = co_await snap_backend.list(memory::longterm::IndexRequest{.scope_key = rec1.key.scope_key});
+    REQUIRE(listed.has_value());
+    REQUIRE(listed->size() == 2U);
+
+    // Backing up onto an already-existing file must fail without overwriting.
+    auto dup = co_await built->backup_longterm_memory(dest);
+    REQUIRE_FALSE(dup.has_value());
+  });
+}

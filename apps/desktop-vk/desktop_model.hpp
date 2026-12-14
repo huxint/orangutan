@@ -395,6 +395,35 @@ struct ComputerTelemetry {
   std::vector<ToolExecutionEntry> recent_tools{};
 };
 
+/// Provider profile metadata surfaced in Settings → Providers (never holds secret values).
+struct ProviderProfileInfo {
+  std::string name{};
+  std::string provider{};
+  std::string protocol{};
+  std::string model{};
+  std::string base_url{};
+  std::string api_key_env{};
+  bool api_key_set{false};
+  bool prompt_cache_enabled{true};
+};
+
+/// Read-only permission rule materialized from host JSON config for Settings → Permissions.
+struct PermissionRuleInfo {
+  std::string verdict{};  // "allow" | "deny" | "ask"
+  std::string tool_pattern{};
+  std::string capability{};
+  std::string input_pattern{};
+};
+
+/// Local SQLite / preference file size row for Settings → Workspace & Storage.
+struct StorageFileInfo {
+  std::string label{};
+  std::string filename{};
+  std::string path{};
+  std::uint64_t size_bytes{0U};
+  bool exists{false};
+};
+
 /// Configurable runtime and desktop preferences reflected in Settings.
 struct DesktopSettingsView {
   std::string model_name{"orangutan-local-demo"};
@@ -404,6 +433,20 @@ struct DesktopSettingsView {
   std::uint64_t context_budget{200000};
   std::string config_path{};
   std::vector<std::string> available_models{};
+
+  std::vector<std::string> route_chain{};
+  std::vector<ProviderProfileInfo> profiles{};
+  std::vector<PermissionRuleInfo> permission_rules{};
+  std::vector<std::string> extra_read_roots{};
+  std::vector<std::string> extra_write_roots{};
+  bool memory_recall_enabled{true};
+  std::int64_t memory_recall_limit{20};
+  std::vector<StorageFileInfo> storage_files{};
+
+  std::uint64_t memory_backup_seq{0U};
+  bool memory_backup_in_progress{false};
+  bool memory_backup_ok{false};
+  std::string memory_backup_status{};
 };
 
 /// Immutable point-in-time UI snapshot published by `AgentBridge::snapshot()`.

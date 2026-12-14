@@ -20,8 +20,10 @@
 #include "view_agents_tasks.hpp"
 #include "view_chat.hpp"
 #include "view_inspector.hpp"
+#include "view_settings.hpp"
 #include "view_usage.hpp"
 #include "view_workspace.hpp"
+#include "vk_renderer.hpp"
 #include "widgets.hpp"
 
 namespace orangutan::vkui {
@@ -38,7 +40,6 @@ enum class NavView : std::uint8_t {
   memory,
   routines,
   files,
-  settings,
 };
 
 /// Platform-agnostic logical keyboard codes routed into DesktopApp.
@@ -83,7 +84,8 @@ struct UiConfig {
   UsageRange initial_usage_range{UsageRange::d7};
   UsageMetric initial_usage_metric{UsageMetric::tokens};
   bool palette_open{false};
-  std::string gpu_name{"Vulkan"};
+  std::optional<SettingsPage> initial_settings_page{};
+  RendererInfo renderer_info{};
 };
 
 /// Modular 4-pane flat-minimalist pure-Vulkan desktop application shell.
@@ -111,8 +113,14 @@ public:
     return prefs_;
   }
 
-  void set_gpu_name(std::string name) {
-    gpu_name_ = std::move(name);
+  void open_settings(SettingsPage page = SettingsPage::appearance, std::string_view highlight_id = {});
+  void close_settings() noexcept;
+  [[nodiscard]] bool settings_open() const noexcept {
+    return settings_open_;
+  }
+
+  void set_renderer_info(RendererInfo info) {
+    renderer_info_ = std::move(info);
   }
 
   [[nodiscard]] const Theme& theme() const noexcept {
@@ -172,6 +180,9 @@ private:
     std::function<void()> action{};
   };
 
+  [[nodiscard]] bool modal_open() const noexcept {
+    return palette_open_ || settings_open_;
+  }
   [[nodiscard]] TextEditor* active_editor_ptr() noexcept;
   [[nodiscard]] bool is_window_maximized() const noexcept;
   [[nodiscard]] std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap, std::string_view query);
@@ -206,7 +217,7 @@ private:
   bool system_dark_{false};
   bool dark_mode_{false};
   bool animate_companions_{true};
-  std::string gpu_name_{"Vulkan"};
+  RendererInfo renderer_info_{};
 
   NavView view_{NavView::chat};
   bool sidebar_visible_{true};
@@ -233,7 +244,11 @@ private:
   float palette_last_mouse_x_{-1.0F};
   float palette_last_mouse_y_{-1.0F};
 
-  // Persistent view states across all 5 primary views (+ sub-modes), right inspector, and Markdown cache.
+  // Spring-animated Ctrl+, Settings overlay sheet state.
+  bool settings_open_{false};
+  std::uint64_t settings_prev_focus_id_{kChatComposerFocusId};
+
+  // Persistent view states across all 5 primary views (+ sub-modes), right inspector, Settings sheet, and Markdown cache.
   ChatViewState chat_state_{};
   InspectorViewState inspector_state_{};
   UsageViewState usage_state_{};
@@ -242,7 +257,7 @@ private:
   MemoryViewState memory_state_{};
   RoutinesViewState routines_state_{};
   FilesViewState files_state_{};
-  SettingsViewState settings_state_{};
+  SettingsSheetState settings_state_{};
   md::MarkdownCache md_cache_{};
 
   // Chats sidebar (Pane 2) state.

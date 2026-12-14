@@ -17,7 +17,9 @@ sink and optional session/long-term repositories. Storage paths supplied by the
 host select `audit.db`, `sessions.db` and `memory.db`; defaults are under
 `<workspace>/.orangutan`. The host owns state-directory privacy and exclusion,
 using `io::PrivateDirectory` and its lock when sharing persistent state. Existing
-databases use versioned migrations.
+databases use versioned migrations. `RuntimeAssembly::backup_longterm_memory`
+writes a consistent SQLite snapshot of `memory.db` to a non-existing destination
+path without exposing the concrete `Fts5Backend` type.
 
 `HttpProviderBackend` owns HTTP transport, one provider system and the resolved
 route. It passes owned profile values and an explicit credential lookup to

@@ -352,6 +352,46 @@ void draw_section_header(UiCtx& ctx,
                          bool expanded,
                          std::function<void()> on_toggle = {});
 
+/// Draw right-aligned keyboard keycaps (e.g. `Ctrl` + `Shift` + `T`) centered vertically at `center_y`.
+void draw_keycap_combo(UiCtx& ctx, float right_x, float center_y, std::span<const std::string_view> keys);
+
+/// Draw a standard Settings row with title, optional description, jump-highlight flash, and right-aligned control.
+void draw_settings_row(UiCtx& ctx,
+                       float x,
+                       float& y,
+                       float w,
+                       std::string_view title,
+                       std::string_view description,
+                       float control_w,
+                       const std::function<void(Rect control_rect)>& draw_control,
+                       float highlight_alpha = 0.0F,
+                       bool bottom_divider = true);
+
+/// Draw a logarithmic discrete-stop slider (e.g. context window 16K..2M).
+void draw_log_slider(UiCtx& ctx,
+                     Rect rect,
+                     std::uint64_t id,
+                     std::span<const std::uint64_t> stops,
+                     std::uint64_t current_value,
+                     std::function<void(std::uint64_t)> on_change);
+
+/// Draw a compact select trigger button with current value label and chevron.
+void draw_select_button(UiCtx& ctx,
+                        Rect rect,
+                        std::string_view value_label,
+                        bool open,
+                        std::function<void()> on_toggle,
+                        std::uint64_t id = 0ULL);
+
+/// Draw a floating select popover menu anchored to `anchor` (call outside scroll clip).
+void draw_select_popover(UiCtx& ctx,
+                         Rect anchor,
+                         std::span<const std::string> options,
+                         std::string_view selected,
+                         std::function<void(std::string)> on_select,
+                         std::function<void()> on_close,
+                         std::uint64_t id = 0ULL);
+
 /// Draw the frame's deferred hover tooltip on top of all UI layers.
 void draw_tooltip_overlay(UiCtx& ctx);
 

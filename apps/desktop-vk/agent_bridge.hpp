@@ -80,6 +80,9 @@ public:
   [[nodiscard]] DesktopPreferences load_preferences() const;
   void save_preferences(const DesktopPreferences& prefs) const;
 
+  /// Asynchronously back up the long-term FTS5 memory database to `<state_dir>/backups/memory-<ts>.db`.
+  void backup_memory();
+
   void refresh_usage();
   void refresh_workspace_files();
   [[nodiscard]] std::string read_workspace_file(std::string_view rel_path) const;
