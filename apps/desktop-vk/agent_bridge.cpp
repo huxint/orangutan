@@ -2824,7 +2824,20 @@ void AgentBridge::seed_showcase_state() {
           .time_ago = "2 hours ago",
           .assignee = CompanionId::fern,
           .detail_markdown =
-              "Added diagonal stripe pattern inside `ui.frag` without growing `UiInstance` past 112 bytes.",
+              "Added an analytical diagonal hatch mode directly inside `ui.frag` by reusing the existing "
+              "`params.xy` packing, keeping `UiInstance` locked at **112 bytes** (`std430` aligned) with zero "
+              "extra draw calls or pipeline permutations.\n\n"
+              "### Verification\n\n"
+              "- [x] Analytical `fwidth`-based stripe anti-aliasing verified in Light & Dark themes\n"
+              "- [x] `static_assert(sizeof(UiInstance) == 112)` holds across GCC 16.1 & SPIR-V shaders\n"
+              "- [x] Offscreen 1440×900 capture clean under `VK_LAYER_KHRONOS_validation` (0 warnings)\n"
+              "- [ ] Final visual sign-off on high-DPI 2x scaling before merging to `main`\n\n"
+              "```glsl\n"
+              "float phase = fract((local_pos.x + local_pos.y) / stripe_spacing);\n"
+              "float aa = max(fwidth(phase), 0.02);\n"
+              "float band = smoothstep(ratio - aa, ratio + aa, phase);\n"
+              "base_col = mix(stripe_col, base_col, band);\n"
+              "```",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2837,7 +2850,20 @@ void AgentBridge::seed_showcase_state() {
           .time_ago = "5 hours ago",
           .assignee = CompanionId::oran,
           .detail_markdown =
-              "Subscribes to `provider_response`, `tool_before`, and `tool_after` hooks for real-time telemetry.",
+              "Connected `provider_response`, `tool_before`, and `tool_after` hook sinks directly to "
+              "`AgentBridge` so live context usage, prompt-cache hit ratios, and cost telemetry update on every "
+              "turn. Automated routines now migrate and persist cleanly inside `personal.db`.\n\n"
+              "### Verification\n\n"
+              "- [x] `desktop_routines` WAL migration runs idempotently on `cpu_executor()`\n"
+              "- [x] Toggle & delete mutations commit transactionally via `oran-storage` `Result<T>`\n"
+              "- [x] Prompt-cache hit rate tracked accurately across multi-turn coding threads\n"
+              "- [ ] Confirm `FileWrite(RELEASE_CHECKLIST.md)` approval gate before release tag\n\n"
+              "```cpp\n"
+              "auto writer = co_await personal_pool->acquire_writer();\n"
+              "auto tx = storage::Transaction::begin(writer->connection());\n"
+              "co_await upsert_routine_locked(writer->statement_cache(), item);\n"
+              "co_return tx->commit();\n"
+              "```",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2849,7 +2875,20 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-sonnet-4-6 · high",
           .time_ago = "12 min ago",
           .assignee = CompanionId::scout,
-          .detail_markdown = "Validating incremental streaming AST stability on CJK + unclosed backticks.",
+          .detail_markdown =
+              "Hardened incremental streaming Markdown parsing so partially-arrived code fences, CJK word "
+              "boundaries, and multi-column GFM tables never flicker or drop characters mid-token.\n\n"
+              "### Verification\n\n"
+              "- [x] Unclosed triple-backtick blocks render with live syntax highlighting while streaming\n"
+              "- [x] GFM left/center/right column alignment parsed with zero regex allocations\n"
+              "- [x] UTF-8 boundary tests green for mixed CJK + inline code spans\n"
+              "- [ ] Complete 480-transcript fuzz sweep under ASan + UBSan\n\n"
+              "```cpp\n"
+              "auto doc = md::parse(stream_buffer);\n"
+              "if (!doc.blocks.empty() && doc.blocks.back().is<md::CodeBlock>()) {\n"
+              "  render_streaming_fence(*doc.blocks.back().as<md::CodeBlock>());\n"
+              "}\n"
+              "```",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2861,6 +2900,20 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-opus-4-6 · xhigh",
           .time_ago = "16 hours ago",
           .assignee = CompanionId::fern,
+          .detail_markdown =
+              "Replaced the fixed 16k `UiInstance` storage buffer with geometric power-of-two growth up to "
+              "**65,536 instances** per frame, deferred-destroying retired buffers after in-flight fence "
+              "completion so dense 84-bucket stacked charts stay locked at **1.4 ms**.\n\n"
+              "### Verification\n\n"
+              "- [x] Stress-tested 84 stacked buckets × 6 agents × 2 layers + full Markdown timeline\n"
+              "- [x] Descriptor set rebinds cleanly with zero validation hazards across swapchain resize\n"
+              "- [x] Frame budget stays under 1.5 ms on RTX 3050 (6.9× instance headroom)\n\n"
+              "```cpp\n"
+              "const auto needed = std::bit_ceil(std::max<std::size_t>(count, kMinInstances));\n"
+              "if (needed > capacity_ && needed <= kMaxInstances) {\n"
+              "  grow_instance_ssbo(frame_slot, needed);\n"
+              "}\n"
+              "```",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2872,6 +2925,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-sonnet-4-6 · high",
           .time_ago = "18 hours ago",
           .assignee = CompanionId::fern,
+          .detail_markdown =
+              "Unified FreeType2 rasterization across all 7 `FontStyle` slots with automatic Fontconfig CJK "
+              "fallback and exact cap-height optical centering helpers (`draw_text_centered_y`).",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2883,6 +2939,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-sonnet-4-6 · high",
           .time_ago = "19 hours ago",
           .assignee = CompanionId::oran,
+          .detail_markdown =
+              "Implemented pure value-based UTF-8 editing with word-wise navigation, mouse drag selection, "
+              "128-step undo/redo snapshots, and live SDL3 IME pre-edit underlines.",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2894,6 +2953,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-opus-4-6 · xhigh",
           .time_ago = "yesterday",
           .assignee = CompanionId::scout,
+          .detail_markdown =
+              "Eliminated redundant re-runs between merge-queue checks and post-merge pushes, cutting median "
+              "CI wall time by 40% while keeping every sanitizer and contract gate intact.",
           .conversation_id = "ch-ci-ops",
       },
       CodingThreadView{
@@ -2905,6 +2967,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-sonnet-4-6 · medium",
           .time_ago = "yesterday",
           .assignee = CompanionId::moss,
+          .detail_markdown =
+              "Tuned BM25 + bilingual CJK trigram matching in `memory.db` and filtered stale shadow entries "
+              "before context assembly so handbook retrieval stays deterministic and fast.",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2916,6 +2981,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-opus-4-6 · xhigh",
           .time_ago = "2 days ago",
           .assignee = CompanionId::oran,
+          .detail_markdown =
+              "Pinned the immutable system prompt and tool schema prefix above dynamic session reminders, "
+              "lifting multi-turn cache hit rate from 81% to **99.7%** across agent loops.",
           .conversation_id = cid,
       },
       CodingThreadView{
@@ -2927,6 +2995,9 @@ void AgentBridge::seed_showcase_state() {
           .model_label = "claude-opus-4-6 · xhigh",
           .time_ago = "3 days ago",
           .assignee = CompanionId::pebble,
+          .detail_markdown =
+              "Enforced single-use approval tokens with strict TTL expiry across both lead and delegated "
+              "child agents so external file writes and shell commands cannot outlive user consent.",
           .conversation_id = cid,
       },
   };

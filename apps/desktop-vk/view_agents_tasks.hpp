@@ -14,9 +14,12 @@
 
 namespace orangutan::vkui {
 
-/// Persistent UI state for the Agents Team Studio full-page view.
+/// Persistent UI state for the Agents Team Studio full-page master-detail view.
 struct AgentsViewState {
   ScrollState scroll{};
+  ScrollState list_scroll{};
+  CompanionId selected_agent{CompanionId::oran};
+  float left_width{304.0F};
   std::optional<CompanionId> editing_agent{};
   TextEditor handbook_editor{false};
   int editing_model_idx{0};
@@ -45,7 +48,7 @@ struct TasksViewState {
   bool creating_task{false};
   TextEditor new_task_title{true};
   CompanionId new_task_assignee{CompanionId::scout};
-  float split_ratio{0.48F};
+  float split_ratio{0.44F};
 };
 
 /// Render the split-pane Multi-Agent Tasks & Coding Threads board with approval guard and Markdown detail.

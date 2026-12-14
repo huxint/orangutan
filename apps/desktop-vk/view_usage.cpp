@@ -16,14 +16,14 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kMaxContentWidth = 1040.0F;
-constexpr float kHeaderHeight = 70.0F;
-constexpr float kFilterBarHeight = 48.0F;
-constexpr float kCardPadX = 20.0F;
+constexpr float kMaxContentWidth = 1160.0F;
+constexpr float kHeaderHeight = 54.0F;
+constexpr float kFilterBarHeight = 44.0F;
+constexpr float kCardPadX = 22.0F;
 constexpr float kCardPadY = 16.0F;
-constexpr float kChartPlotHeight = 216.0F;
+constexpr float kChartPlotHeight = 224.0F;
 constexpr float kYAxisWidth = 54.0F;
-constexpr float kAgentRowHeight = 40.0F;
+constexpr float kAgentRowHeight = 42.0F;
 constexpr std::size_t kMaxLegendAgents = 6U;
 
 constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
@@ -70,7 +70,25 @@ constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
   if (usd < 0.01) {
     return "<$0.01";
   }
-  return std::format("${:.2f}", usd);
+  const std::string raw = std::format("{:.2f}", usd);
+  const std::size_t dot = raw.find('.');
+  const std::size_t int_len = (dot == std::string::npos) ? raw.size() : dot;
+  if (int_len <= 3U) {
+    return "$" + raw;
+  }
+  std::string out;
+  out.reserve(raw.size() + 3U);
+  out.push_back('$');
+  for (std::size_t i = 0U; i < int_len; ++i) {
+    if (i > 0U && (int_len - i) % 3U == 0U) {
+      out.push_back(',');
+    }
+    out.push_back(raw[i]);
+  }
+  if (dot != std::string::npos) {
+    out.append(raw.substr(dot));
+  }
+  return out;
 }
 
 [[nodiscard]] std::string format_cost_axis(double usd) {
@@ -393,38 +411,40 @@ void render_usage_view(UiCtx& ctx,
   const Color canvas_bg = th.dark ? th.bg : th.rail;
   ctx.dl.rect(area, 0.0F, canvas_bg);
 
+  // Unified architectural margin grid: Header, Filter bar, and Analytics panels share ONE exact left/right edge.
+  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, 28.0F, 96.0F);
+  const float content_x = std::round(area.x + pad_x);
+  const float content_w = std::max(260.0F, std::round(area.w - pad_x * 2.0F));
+  const float content_right = content_x + content_w;
+
   // -------------------------------------------------------------------------
-  // Pinned Header Strip
+  // Sleek 54px Pinned Header Strip
   // -------------------------------------------------------------------------
   const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
   ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-  const float pad_x = std::clamp(area.w * 0.03F, 20.0F, 32.0F);
-  constexpr float kRefreshW = 98.0F;
-  constexpr float kRefreshH = 34.0F;
-  const float title_max_w = std::max(80.0F, area.w - pad_x * 2.0F - kRefreshW - 16.0F);
+  constexpr float kRefreshW = 96.0F;
+  constexpr float kRefreshH = 30.0F;
+  const float title_max_w = std::max(80.0F, content_w - kRefreshW - 16.0F);
 
   ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 13.0F,
+                               content_x,
+                               area.y + 8.0F,
                                title_max_w,
                                "Token usage",
-                               21.0F,
+                               17.0F,
                                th.text,
-                               FontStyle::bold);
+                               FontStyle::semibold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 42.0F,
+                               content_x,
+                               area.y + 31.5F,
                                title_max_w,
                                "Each agent's model usage by hour, and why it ran.",
-                               12.8F,
+                               12.0F,
                                th.muted,
                                FontStyle::regular);
 
-  const Rect refresh_btn{area.x + area.w - pad_x - kRefreshW,
-                         area.y + (kHeaderHeight - kRefreshH) * 0.5F,
-                         kRefreshW,
-                         kRefreshH};
+  const Rect refresh_btn{content_right - kRefreshW, area.y + (kHeaderHeight - kRefreshH) * 0.5F, kRefreshW, kRefreshH};
   draw_button(
       ctx,
       refresh_btn,
@@ -441,7 +461,7 @@ void render_usage_view(UiCtx& ctx,
   ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
 
   // -------------------------------------------------------------------------
-  // Pinned Filter Pill Bar
+  // Pinned Filter Pill Bar (aligned flush to content_x .. content_right)
   // -------------------------------------------------------------------------
   const Rect filter_rect{area.x, area.y + kHeaderHeight, area.w, kFilterBarHeight};
   ctx.dl.rect(filter_rect, 0.0F, th.surface);
@@ -449,34 +469,33 @@ void render_usage_view(UiCtx& ctx,
   constexpr std::array<std::string_view, 3> kRangeLabels{"24 hours", "7 days", "30 days"};
   constexpr std::array<std::string_view, 2> kMetricLabels{"Cost", "Tokens"};
 
-  constexpr float kPillH = 32.0F;
+  constexpr float kPillH = 30.0F;
   const float pill_y = filter_rect.y + (kFilterBarHeight - kPillH) * 0.5F;
-  const float avail_filter_w = std::max(220.0F, area.w - pad_x * 2.0F);
-  const float range_w = std::min(228.0F, avail_filter_w * 0.62F);
-  const float metric_w = std::min(132.0F, avail_filter_w - range_w - 12.0F);
+  const float range_w = std::min(224.0F, content_w * 0.62F);
+  const float metric_w = std::min(128.0F, content_w - range_w - 10.0F);
 
   draw_segmented_control(
       ctx,
-      Rect{area.x + pad_x, pill_y, range_w, kPillH},
+      Rect{content_x, pill_y, range_w, kPillH},
       kRangeLabels,
       range_to_index(state.range),
       [&state](int idx) {
         state.range = index_to_range(idx);
         state.hovered_bucket = -1;
       },
-      12.5F);
+      12.2F);
 
   draw_segmented_control(
       ctx,
-      Rect{area.x + pad_x + range_w + 12.0F, pill_y, std::max(84.0F, metric_w), kPillH},
+      Rect{content_x + range_w + 10.0F, pill_y, std::max(84.0F, metric_w), kPillH},
       kMetricLabels,
       is_cost ? 0 : 1,
       [&state](int idx) { state.metric = (idx == 0) ? UsageMetric::cost : UsageMetric::tokens; },
-      12.5F);
+      12.2F);
 
-  // Subtle right-aligned aggregate summary when space allows.
-  const float controls_right = area.x + pad_x + range_w + 12.0F + metric_w;
-  const float summary_avail = (area.x + area.w - pad_x) - controls_right - 16.0F;
+  // Subtle right-aligned aggregate summary locked to content_right.
+  const float controls_right = content_x + range_w + 10.0F + metric_w;
+  const float summary_avail = content_right - controls_right - 16.0F;
   if (summary_avail > 140.0F) {
     std::string summary = is_cost ? std::format("Total {} · {}",
                                                 format_cost_row(series.grand_total_cost_usd),
@@ -489,7 +508,7 @@ void render_usage_view(UiCtx& ctx,
     }
     const float sw = std::min(ctx.atlas.measure_text(summary, 12.0F, FontStyle::regular), summary_avail);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   area.x + area.w - pad_x - sw,
+                                   content_right - sw,
                                    filter_rect.y,
                                    kFilterBarHeight,
                                    summary,
@@ -503,7 +522,7 @@ void render_usage_view(UiCtx& ctx,
   ctx.dl.divider(area.x, filter_rect.y + kFilterBarHeight - 1.0F, area.w, th.line, 1.0F);
 
   // -------------------------------------------------------------------------
-  // Scrollable Analytics Canvas
+  // Scrollable Analytics Canvas (aligned flush to content_x .. content_right)
   // -------------------------------------------------------------------------
   const float body_top = area.y + kHeaderHeight + kFilterBarHeight;
   const Rect viewport{area.x, body_top, area.w, std::max(0.0F, area.h - (kHeaderHeight + kFilterBarHeight))};
@@ -512,10 +531,6 @@ void render_usage_view(UiCtx& ctx,
   }
 
   state.scroll.step(ctx.dt_sec);
-
-  const float outer_margin_x = std::clamp(area.w * 0.04F, 20.0F, 48.0F);
-  const float content_w = std::min(kMaxContentWidth, std::max(260.0F, viewport.w - outer_margin_x * 2.0F - 10.0F));
-  const float content_x = viewport.x + (viewport.w - content_w) * 0.5F;
 
   // Sort agents for active metric (descending by cost in Cost mode, tokens in Tokens mode).
   std::vector<const AgentUsageSummary*> sorted_agents;
@@ -774,8 +789,8 @@ void render_usage_view(UiCtx& ctx,
                                    th.muted,
                                    FontStyle::regular);
   } else {
-    const float left_col_w = std::clamp(inner_w * 0.22F, 136.0F, 196.0F);
-    const float right_col_w = std::clamp(inner_w * 0.16F, 110.0F, 140.0F);
+    const float left_col_w = std::clamp(inner_w * 0.18F, 140.0F, 188.0F);
+    const float right_col_w = std::clamp(inner_w * 0.15F, 114.0F, 148.0F);
     const float spark_x = cx + left_col_w + 12.0F;
     const float spark_w = std::max(40.0F, inner_w - left_col_w - right_col_w - 24.0F);
 
