@@ -176,6 +176,7 @@ struct ChatMessage {
   CompanionId speaker{CompanionId::oran};
   std::string text{};
   bool streaming{false};
+  bool stopped{false};
 
   ChatItemKind kind{ChatItemKind::message};
   std::string timestamp_label{};

@@ -102,9 +102,10 @@ namespace {
   return false;
 }
 
-[[nodiscard]] async::Awaitable<void> emit_streaming_text(std::string_view text, provider::EventSink* sink) {
+[[nodiscard]] async::Awaitable<core::Result<void>> emit_streaming_text(std::string_view text,
+                                                                       provider::EventSink* sink) {
   if (sink == nullptr) {
-    co_return;
+    co_return core::Result<void>{};
   }
   const auto ex = co_await asio::this_coro::executor;
   constexpr std::size_t kChunk = 24;
@@ -116,8 +117,11 @@ namespace {
     }
     sink->on_text_delta(text.substr(pos, end - pos));
     pos = end;
-    static_cast<void>(co_await async::sleep_for(ex, std::chrono::milliseconds{18}));
+    if (auto slept = co_await async::sleep_for(ex, std::chrono::milliseconds{18}); !slept) {
+      co_return std::unexpected(std::move(slept).error());
+    }
   }
+  co_return core::Result<void>{};
 }
 
 }  // namespace
@@ -226,7 +230,9 @@ LocalDemoProvider::send(provider::Request request, provider::ModelTarget target,
         prompt);
   }
 
-  co_await emit_streaming_text(answer, sink);
+  if (auto streamed = co_await emit_streaming_text(answer, sink); !streamed) {
+    co_return std::unexpected(std::move(streamed).error());
+  }
 
   provider::Response resp;
   resp.model_used = model_name;

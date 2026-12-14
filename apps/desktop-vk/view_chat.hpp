@@ -61,6 +61,6 @@ void render_chat_view(UiCtx& ctx,
 [[nodiscard]] TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept;
 
 /// Submit the current composer text (with optional quote-reply) and reset input state.
-void submit_chat_composer(AgentBridge& bridge, ChatViewState& state);
+bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state);
 
 }  // namespace orangutan::vkui

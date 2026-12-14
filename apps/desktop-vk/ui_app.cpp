@@ -727,7 +727,8 @@ void DesktopApp::submit_new_channel() {
 }
 
 void DesktopApp::copy_latest_assistant_message() {
-  const AgentSnapshot snap = bridge_.snapshot();
+  const auto snap_ptr = bridge_.snapshot();
+  const AgentSnapshot& snap = *snap_ptr;
   for (const auto& msg : std::views::reverse(snap.messages)) {
     if (!msg.is_user && !msg.text.empty()) {
       if (on_set_clipboard_) {
@@ -882,7 +883,8 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       return;
     }
     if (ev.code == KeyCode::up || ev.code == KeyCode::down || ev.code == KeyCode::enter || ev.code == KeyCode::tab) {
-      const AgentSnapshot snap = bridge_.snapshot();
+      const auto snap_ptr = bridge_.snapshot();
+      const AgentSnapshot& snap = *snap_ptr;
       const std::string q = trim_copy(palette_editor_.text());
       std::vector<PaletteEntry> entries = build_palette_entries(snap, q);
       const int n = static_cast<int>(entries.size());
@@ -1035,7 +1037,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         routines_state_.creating_routine = false;
         return;
       }
-      if (bridge_.snapshot().busy) {
+      if (bridge_.snapshot()->busy) {
         bridge_.stop_active_turn();
         show_toast("Stopping active turn…");
       }
@@ -1165,8 +1167,8 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       if (active_focus_id_ == kChatComposerFocusId) {
         if (ev.shift) {
           ed->insert_newline();
-        } else {
-          submit_chat_composer(bridge_, chat_state_);
+        } else if (!submit_chat_composer(bridge_, chat_state_) && bridge_.snapshot()->busy) {
+          show_toast("Wait for the current response to finish");
         }
       } else if (active_focus_id_ == kSidebarNewChannelFocusId) {
         submit_new_channel();
@@ -2639,7 +2641,8 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   dl.set_cursor(mouse_x_, mouse_y_);
 
   const Theme& th = active_theme_;
-  const AgentSnapshot snap = bridge_.snapshot();
+  const auto snap_ptr = bridge_.snapshot();
+  const AgentSnapshot& snap = *snap_ptr;
 
   UiCtx ctx{
       .dl = dl,

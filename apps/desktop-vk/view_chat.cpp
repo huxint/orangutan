@@ -989,21 +989,23 @@ TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept
   return nullptr;
 }
 
-void submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
+bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
   const std::string trimmed = trim_whitespace(state.composer.text());
   if (trimmed.empty()) {
-    return;
+    return false;
   }
-  if (!state.replying_to_text.empty()) {
-    bridge.send_message_with_reply(trimmed, state.replying_to_sender, state.replying_to_text);
-  } else {
-    bridge.send_message(trimmed);
+  const bool sent = !state.replying_to_text.empty()
+                        ? bridge.send_message_with_reply(trimmed, state.replying_to_sender, state.replying_to_text)
+                        : bridge.send_message(trimmed);
+  if (!sent) {
+    return false;
   }
   state.composer.clear();
   state.replying_to_sender.clear();
   state.replying_to_text.clear();
   state.quick_prompt_menu_open = false;
   state.scroll.scroll_to_bottom(false);
+  return true;
 }
 
 void render_chat_view(UiCtx& ctx,
@@ -1293,6 +1295,8 @@ void render_chat_view(UiCtx& ctx,
           ctx.dl.circle(hx + 4.0F, screen_y + 9.0F, 3.0F, th.accent.with_alpha(pulse));
           ctx.atlas
               .draw_text_baseline(ctx.dl, hx + 11.0F, hdr_baseline, "responding…", type::meta, th.accent, FontStyle::medium);
+        } else if (msg.stopped) {
+          draw_badge(ctx, hx, screen_y + 0.5F, "Stopped", th.panel, th.muted, type::meta, th.line_soft);
         }
 
         const Rect bubble{msg_x, screen_y + 22.0F, item.bubble_w, item.bubble_h};
@@ -2202,7 +2206,14 @@ void render_chat_view(UiCtx& ctx,
       if (ctx.is_hovered(send_btn)) {
         ctx.set_tooltip(send_btn, "Send");
       }
-      ctx.add_hit(send_btn, [&bridge, &state]() { submit_chat_composer(bridge, state); }, CursorKind::pointer);
+      ctx.add_hit(
+          send_btn,
+          [&bridge, &state, show_toast = ctx.on_show_toast]() {
+            if (!submit_chat_composer(bridge, state) && show_toast) {
+              show_toast("Wait for the current response to finish");
+            }
+          },
+          CursorKind::pointer);
     }
   }
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -766,6 +768,26 @@ void scan_dir_recursive(const std::filesystem::path& root,
 struct AgentBridge::Impl {
   mutable std::mutex mu;
   AgentSnapshot state;
+  std::atomic<std::uint64_t> revision{1U};
+  mutable std::shared_ptr<const AgentSnapshot> published;
+  mutable std::uint64_t published_revision{0U};
+  std::function<void()> wake;
+
+  struct StateWrite {
+    Impl& impl;
+    std::unique_lock<std::mutex> lock;
+    explicit StateWrite(Impl& target) : impl{target}, lock{target.mu} {}
+    StateWrite(const StateWrite&) = delete;
+    StateWrite& operator=(const StateWrite&) = delete;
+    ~StateWrite() {
+      impl.revision.fetch_add(1U, std::memory_order_release);
+      std::function<void()> cb = impl.wake;
+      lock.unlock();
+      if (cb) {
+        cb();
+      }
+    }
+  };
 
   std::unique_ptr<async::Runtime> runtime;
   std::optional<asio::strand<asio::any_io_executor>> strand;
@@ -987,7 +1009,7 @@ struct AgentBridge::Impl {
               }
               std::string policy;
               {
-                std::lock_guard lock{mu};
+                StateWrite lock{*this};
                 policy = state.permission_policy;
               }
               if (policy == "allow") {
@@ -1001,7 +1023,7 @@ struct AgentBridge::Impl {
               auto timer = std::make_shared<asio::steady_timer>(*strand);
               timer->expires_at(std::chrono::steady_clock::time_point::max());
               {
-                std::lock_guard lock{mu};
+                StateWrite lock{*this};
                 approval_gates[aid] = ApprovalGate{.timer = timer, .decision = std::nullopt};
                 state.active_mood = CompanionMood::guarding;
                 state.status_line = "石墩正在等你确认关键操作";
@@ -1025,7 +1047,7 @@ struct AgentBridge::Impl {
 
               bool approved = false;
               {
-                std::lock_guard lock{mu};
+                StateWrite lock{*this};
                 if (auto it = approval_gates.find(aid); it != approval_gates.end()) {
                   approved = it->second.decision.value_or(false);
                   approval_gates.erase(it);
@@ -1066,7 +1088,7 @@ struct AgentBridge::Impl {
                 if (const auto* tb = std::get_if<hook::ToolBeforePayload>(payload.get()); tb != nullptr) {
                   const auto target = summarize_target(tb->tool_name, tb->input_json);
                   const auto ts_label = format_clock_12h(now_ms());
-                  std::lock_guard lock{mu};
+                  StateWrite lock{*this};
                   const auto who = companion_from_agent_key(tb->who.agent_key, state.lead_companion);
                   ++state.computer.total_tool_calls;
                   state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
@@ -1100,7 +1122,7 @@ struct AgentBridge::Impl {
                       std::chrono::duration_cast<std::chrono::milliseconds>(ta->duration).count());
                   const auto excerpt =
                       ta->succeeded ? truncate_utf8(ta->output_text, 320U) : truncate_utf8(ta->error_message, 320U);
-                  std::lock_guard lock{mu};
+                  StateWrite lock{*this};
                   const auto who = companion_from_agent_key(ta->who.agent_key, state.lead_companion);
                   auto it = std::ranges::find_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
                     return e.tool_name == ta->tool_name && e.status == "running";
@@ -1190,7 +1212,7 @@ struct AgentBridge::Impl {
                                                         static_cast<double>(pr->usage.cache_read_tokens) * 0.3) /
                                                        1'000'000.0);
 
-                  std::lock_guard lock{mu};
+                  StateWrite lock{*this};
                   ++state.computer.total_turns;
                   const auto who = companion_from_agent_key(pr->who.agent_key, state.lead_companion);
                   if (total_tok > 0U) {
@@ -1298,7 +1320,7 @@ struct AgentBridge::Impl {
       }
     }
 
-    std::lock_guard lock{mu};
+    StateWrite lock{*this};
     if (!showcase_pinned) {
       state.notes = std::move(notes);
       state.reminders = std::move(rems);
@@ -1423,7 +1445,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
   const auto start_ts = now_ms();
 
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     const auto first_id = make_id();
     impl_->state.demo_mode = opts.demo_mode;
     impl_->state.model_name = impl_->route.primary.model;
@@ -1500,6 +1522,10 @@ void AgentBridge::stop() {
   if (!impl_->started) {
     return;
   }
+  {
+    std::lock_guard lock{impl_->mu};
+    impl_->wake = nullptr;
+  }
   stop_active_turn();
   if (impl_->runtime) {
     static_cast<void>(impl_->runtime->stop_and_join());
@@ -1507,13 +1533,28 @@ void AgentBridge::stop() {
   impl_->started = false;
 }
 
-AgentSnapshot AgentBridge::snapshot() const {
+std::shared_ptr<const AgentSnapshot> AgentBridge::snapshot() const {
   std::lock_guard lock{impl_->mu};
-  return impl_->state;
+  const std::uint64_t rev = impl_->revision.load(std::memory_order_acquire);
+  if (impl_->published && impl_->published_revision == rev) {
+    return impl_->published;
+  }
+  impl_->published = std::make_shared<AgentSnapshot>(impl_->state);
+  impl_->published_revision = rev;
+  return impl_->published;
+}
+
+std::uint64_t AgentBridge::revision() const noexcept {
+  return impl_->revision.load(std::memory_order_acquire);
+}
+
+void AgentBridge::set_wake_callback(std::function<void()> cb) {
+  std::lock_guard lock{impl_->mu};
+  impl_->wake = std::move(cb);
 }
 
 void AgentBridge::set_lead_companion(CompanionId id) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.lead_companion = id;
   const auto& p = companion_profile(id);
   impl_->state.status_line = std::format("{}（{}）现在陪在你身边", p.name, p.nickname);
@@ -1523,13 +1564,13 @@ void AgentBridge::set_permission_policy(std::string policy) {
   if (policy != "ask" && policy != "allow" && policy != "deny") {
     return;
   }
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.permission_policy = policy;
   impl_->state.settings.permission_policy = std::move(policy);
 }
 
 void AgentBridge::new_conversation() {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   if (impl_->state.busy) {
     return;
   }
@@ -1557,7 +1598,7 @@ void AgentBridge::new_conversation() {
 }
 
 void AgentBridge::select_conversation(std::string id) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   if (impl_->state.busy) {
     return;
   }
@@ -1586,7 +1627,7 @@ std::string AgentBridge::create_channel(std::string title, std::vector<Companion
   if (members.empty()) {
     members = {CompanionId::oran, CompanionId::fern};
   }
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   const auto id = make_id();
   const auto lead = members.front();
   const auto subtitle = std::format("{} members", members.size());
@@ -1613,7 +1654,7 @@ std::string AgentBridge::create_channel(std::string title, std::vector<Companion
 }
 
 void AgentBridge::select_agent_dm(CompanionId companion) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   if (impl_->state.busy) {
     return;
   }
@@ -1654,7 +1695,7 @@ void AgentBridge::select_agent_dm(CompanionId companion) {
 }
 
 void AgentBridge::mark_conversation_read(std::string id) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   for (auto& c : impl_->state.conversations) {
     if (c.id == id) {
       c.unread_count = 0U;
@@ -1663,13 +1704,13 @@ void AgentBridge::mark_conversation_read(std::string id) {
   }
 }
 
-void AgentBridge::send_message(std::string text) {
-  send_message_with_reply(std::move(text), {}, {});
+bool AgentBridge::send_message(std::string text) {
+  return send_message_with_reply(std::move(text), {}, {});
 }
 
-void AgentBridge::send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text) {
+bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text) {
   if (text.empty() || !impl_->started) {
-    return;
+    return false;
   }
   std::string conv_id;
   const std::string assistant_msg_id = make_id();
@@ -1677,11 +1718,12 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
   CompanionId lead = CompanionId::oran;
   const auto turn_start_ms = now_ms();
   const auto ts_label = format_clock_12h(turn_start_ms);
+  auto cancel = std::make_shared<asio::cancellation_signal>();
 
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->state.busy) {
-      return;
+      return false;
     }
     impl_->state.busy = true;
     impl_->state.active_mood = CompanionMood::thinking;
@@ -1691,6 +1733,7 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
     impl_->active_turn_conv_id = conv_id;
     impl_->active_turn_msg_id = assistant_msg_id;
     impl_->active_turn_recorded_usage = false;
+    impl_->active_cancel = cancel;
 
     for (auto& c : impl_->state.conversations) {
       if (c.id == conv_id) {
@@ -1759,12 +1802,6 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
     impl_->state.status_line = std::format("{} 正在拆解任务并调度小队协作…", companion_profile(lead).nickname);
   }
 
-  auto cancel = std::make_shared<asio::cancellation_signal>();
-  {
-    std::lock_guard lock{impl_->mu};
-    impl_->active_cancel = cancel;
-  }
-
   asio::co_spawn(
       *impl_->strand,
       [this, conv_id, assistant_msg_id, parallel_msg_id, text, lead, turn_start_ms, cancel]()
@@ -1775,17 +1812,25 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
           std::string msg_id;
 
           void on_text_delta(std::string_view delta) override {
-            std::lock_guard lock{self->mu};
+            if (delta.empty()) {
+              return;
+            }
+            Impl::StateWrite lock{*self};
             self->state.active_mood = CompanionMood::working;
             auto& msgs = self->conv_messages[conv_id];
-            for (auto& m : msgs) {
+            for (auto& m : std::views::reverse(msgs)) {
               if (m.id == msg_id) {
                 m.text.append(delta);
                 break;
               }
             }
             if (self->state.active_conversation_id == conv_id) {
-              self->state.messages = msgs;
+              for (auto& m : std::views::reverse(self->state.messages)) {
+                if (m.id == msg_id) {
+                  m.text.append(delta);
+                  break;
+                }
+              }
             }
           }
         };
@@ -1835,6 +1880,7 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
 
         std::string final_text;
         bool ok = false;
+        bool cancelled = false;
         if (!session) {
           final_text = std::format("无法创建会话：{}", session.error().message());
         } else {
@@ -1845,6 +1891,7 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
             ok = true;
             final_text = std::move(res->text);
           } else if (res.error().kind() == core::ErrorKind::cancelled) {
+            cancelled = true;
             final_text = "（已停止当前协作任务）";
           } else {
             final_text = std::format("执行中断：{}", res.error().message());
@@ -1855,13 +1902,18 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         const auto elapsed_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(1, end_ms - turn_start_ms));
 
         {
-          std::lock_guard lock{impl_->mu};
+          Impl::StateWrite lock{*impl_};
           auto& msgs = impl_->conv_messages[conv_id];
           std::string response_preview;
           std::uint64_t turn_tokens = 0U;
           for (auto& m : msgs) {
             if (m.id == assistant_msg_id) {
-              if (m.text.empty() || !ok) {
+              if (cancelled) {
+                m.stopped = true;
+                if (m.text.empty()) {
+                  m.text = final_text;
+                }
+              } else if (m.text.empty() || !ok) {
                 m.text = final_text;
               }
               m.streaming = false;
@@ -1957,13 +2009,14 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         co_await impl_->refresh_memory_and_reminders();
       },
       asio::detached);
+  return true;
 }
 
 void AgentBridge::toggle_reaction(std::string msg_id, std::string reaction_key) {
   if (msg_id.empty() || reaction_key.empty()) {
     return;
   }
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   auto apply_toggle = [&](ChatMessage& m) {
     auto it = std::ranges::find(m.reactions, reaction_key, &MessageReaction::key);
     if (it != m.reactions.end()) {
@@ -2010,7 +2063,7 @@ void AgentBridge::stop_active_turn() {
         std::shared_ptr<asio::cancellation_signal> cancel;
         std::vector<std::shared_ptr<asio::steady_timer>> timers;
         {
-          std::lock_guard lock{impl_->mu};
+          Impl::StateWrite lock{*impl_};
           cancel = impl_->active_cancel;
           for (auto& [_, g] : impl_->approval_gates) {
             g.decision = false;
@@ -2035,7 +2088,7 @@ void AgentBridge::resolve_approval(std::string approval_id, bool approve) {
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     const bool matches_pending =
         impl_->state.pending_approval.has_value() && impl_->state.pending_approval->id == approval_id;
     const bool updated_parallel = impl_->resolve_parallel_runs_locked(approval_id, approve);
@@ -2076,7 +2129,7 @@ void AgentBridge::resolve_approval(std::string approval_id, bool approve) {
       [this, approval_id = std::move(approval_id), approve]() -> async::Awaitable<void> {
         std::shared_ptr<asio::steady_timer> timer;
         {
-          std::lock_guard lock{impl_->mu};
+          Impl::StateWrite lock{*impl_};
           if (auto it = impl_->approval_gates.find(approval_id); it != impl_->approval_gates.end()) {
             it->second.decision = approve;
             timer = it->second.timer;
@@ -2093,7 +2146,7 @@ void AgentBridge::resolve_approval(std::string approval_id, bool approve) {
 void AgentBridge::resolve_approval(bool approve) {
   std::string approval_id;
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->state.pending_approval.has_value()) {
       approval_id = impl_->state.pending_approval->id;
     } else {
@@ -2122,7 +2175,7 @@ void AgentBridge::add_memory_note(std::string title, std::string body, std::stri
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->showcase_pinned) {
       impl_->state.notes.insert(impl_->state.notes.begin(),
                                 MemoryNoteView{.id = make_id(), .scope = scope, .title = title, .body = body});
@@ -2162,7 +2215,7 @@ void AgentBridge::delete_memory_note(std::string id, std::string scope) {
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->showcase_pinned) {
       std::erase_if(impl_->state.notes, [&](const MemoryNoteView& n) { return n.id == id; });
       return;
@@ -2188,7 +2241,7 @@ void AgentBridge::add_reminder(std::string title, std::int64_t due_at_ms) {
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->showcase_pinned) {
       impl_->state.reminders.insert(
           impl_->state.reminders.begin(),
@@ -2220,7 +2273,7 @@ void AgentBridge::toggle_reminder(std::string id, bool completed) {
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->showcase_pinned) {
       for (auto& r : impl_->state.reminders) {
         if (r.id == id) {
@@ -2247,7 +2300,7 @@ void AgentBridge::delete_reminder(std::string id) {
     return;
   }
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     if (impl_->showcase_pinned) {
       std::erase_if(impl_->state.reminders, [&](const ReminderView& r) { return r.id == id; });
       return;
@@ -2269,7 +2322,7 @@ void AgentBridge::toggle_routine(std::string routine_id, bool enabled) {
   }
   bool persist = false;
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     for (auto& r : impl_->state.routines) {
       if (r.id == routine_id) {
         r.enabled = enabled;
@@ -2319,7 +2372,7 @@ void AgentBridge::add_routine(std::string title,
 
   bool persist = false;
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     item.conversation_id = impl_->state.active_conversation_id;
     impl_->state.routines.insert(impl_->state.routines.begin(), item);
     persist = impl_->started && !impl_->showcase_pinned;
@@ -2344,7 +2397,7 @@ void AgentBridge::delete_routine(std::string routine_id) {
   }
   bool persist = false;
   {
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     std::erase_if(impl_->state.routines, [&](const RoutineView& r) { return r.id == routine_id; });
     persist = impl_->started && !impl_->showcase_pinned;
   }
@@ -2363,7 +2416,7 @@ void AgentBridge::delete_routine(std::string routine_id) {
 }
 
 void AgentBridge::settle_coding_thread(std::string thread_id) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   for (auto& t : impl_->state.coding_threads) {
     if (t.id == thread_id) {
       t.status = CodingThreadStatus::settled;
@@ -2382,7 +2435,7 @@ void AgentBridge::add_coding_thread(std::string title, CompanionId assignee, std
   if (title.empty()) {
     return;
   }
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   std::string model = impl_->state.settings.model_name;
   ReasoningEffort effort = impl_->state.settings.reasoning_effort;
   for (const auto& a : impl_->state.agents) {
@@ -2420,7 +2473,7 @@ void AgentBridge::add_coding_thread(std::string title, CompanionId assignee, std
 }
 
 void AgentBridge::update_agent_config(CompanionId id, std::string model, ReasoningEffort effort, std::string handbook) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   for (auto& a : impl_->state.agents) {
     if (a.id == id) {
       if (!model.empty()) {
@@ -2436,7 +2489,7 @@ void AgentBridge::update_agent_config(CompanionId id, std::string model, Reasoni
 }
 
 void AgentBridge::set_model_and_effort(std::string model, ReasoningEffort effort) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   if (!model.empty()) {
     impl_->state.model_name = model;
     impl_->state.settings.model_name = model;
@@ -2449,27 +2502,27 @@ void AgentBridge::set_model_and_effort(std::string model, ReasoningEffort effort
 }
 
 void AgentBridge::set_context_budget(std::uint64_t tokens) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.settings.context_budget = std::clamp<std::uint64_t>(tokens, 16384U, 2'000'000U);
 }
 
 void AgentBridge::set_auto_compact(bool enabled) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.settings.auto_compact = enabled;
 }
 
 void AgentBridge::set_sound_notifications(bool enabled) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.settings.sound_notifications = enabled;
 }
 
 void AgentBridge::set_temperature(double temperature) {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->state.settings.temperature = std::clamp(temperature, 0.0, 2.0);
 }
 
 void AgentBridge::refresh_usage() {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->rebuild_usage_locked(now_ms());
 }
 
@@ -2484,7 +2537,7 @@ void AgentBridge::refresh_workspace_files() {
   }
   if (!impl_->started || !impl_->runtime) {
     auto scanned = scan_workspace_entries(root);
-    std::lock_guard lock{impl_->mu};
+    Impl::StateWrite lock{*impl_};
     impl_->state.workspace_files = std::move(scanned);
     return;
   }
@@ -2495,7 +2548,7 @@ void AgentBridge::refresh_workspace_files() {
             impl_->runtime->cpu_executor(),
             [root]() -> async::Awaitable<std::vector<WorkspaceFileEntry>> { co_return scan_workspace_entries(root); },
             asio::use_awaitable);
-        std::lock_guard lock{impl_->mu};
+        Impl::StateWrite lock{*impl_};
         impl_->state.workspace_files = std::move(scanned);
       },
       asio::detached);
@@ -2567,7 +2620,7 @@ std::string AgentBridge::read_workspace_file(std::string_view rel_path) const {
 }
 
 void AgentBridge::seed_showcase_state() {
-  std::lock_guard lock{impl_->mu};
+  Impl::StateWrite lock{*impl_};
   impl_->showcase_pinned = true;
   const auto ts = now_ms();
   const std::string cid =

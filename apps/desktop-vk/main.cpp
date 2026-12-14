@@ -640,6 +640,15 @@ int main(int argc, char** argv) {
     static_cast<void>(SDL_OpenURL(nul_terminated.c_str()));
   });
 
+  const std::uint32_t wake_event_type = SDL_RegisterEvents(1U);
+  if (wake_event_type != static_cast<std::uint32_t>(-1)) {
+    bridge.set_wake_callback([wake_event_type]() {
+      SDL_Event ev{};
+      ev.type = wake_event_type;
+      static_cast<void>(SDL_PushEvent(&ev));
+    });
+  }
+
   {
     SystemCursors cursors;
     DrawList dl;
@@ -733,6 +742,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  bridge.set_wake_callback(nullptr);
   static_cast<void>(SDL_SetWindowHitTest(window, nullptr, nullptr));
   SDL_StopTextInput(window);
   renderer.shutdown();

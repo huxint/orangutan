@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -33,7 +34,9 @@ public:
   bool start(AgentBridgeOptions opts, std::string& error_out);
   void stop();
 
-  [[nodiscard]] AgentSnapshot snapshot() const;
+  [[nodiscard]] std::shared_ptr<const AgentSnapshot> snapshot() const;
+  [[nodiscard]] std::uint64_t revision() const noexcept;
+  void set_wake_callback(std::function<void()> cb);
 
   void set_lead_companion(CompanionId id);
   void set_permission_policy(std::string policy);
@@ -44,8 +47,8 @@ public:
   void select_agent_dm(CompanionId companion);
   void mark_conversation_read(std::string id);
 
-  void send_message(std::string text);
-  void send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text);
+  bool send_message(std::string text);
+  bool send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text);
   void toggle_reaction(std::string msg_id, std::string reaction_key);
   void stop_active_turn();
   void resolve_approval(std::string approval_id, bool approve);
