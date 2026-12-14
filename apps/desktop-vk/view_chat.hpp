@@ -9,6 +9,7 @@
 
 #include "agent_bridge.hpp"
 #include "desktop_model.hpp"
+#include "desktop_prefs.hpp"
 #include "markdown_render.hpp"
 #include "parallel_run_widget.hpp"
 #include "primitives.hpp"
@@ -58,6 +59,7 @@ struct ChatViewState {
   std::unordered_map<std::string, ParallelRunUiState> parallel_runs{};
   std::unordered_map<std::string, MessageRender> msg_cache{};
   bool quick_prompt_menu_open{false};
+  bool model_menu_open{false};
   bool inspector_open{true};
   bool reduce_motion{false};
   std::string last_conversation_id{};
@@ -69,10 +71,14 @@ struct ChatCallbacks {
   std::function<void()> on_toggle_inspector{};
   std::function<void(CompanionId)> on_open_agent{};
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
+  std::function<void(std::string, ReasoningEffort)> on_set_model_and_effort{};
+  std::function<void(std::string_view highlight_id)> on_open_model_settings{};
   bool inspector_open{true};
   bool animate_companions{true};
   bool code_line_numbers{true};
   bool collapse_long_code{true};
+  SendKey send_key{SendKey::enter};
+  MessageDetails message_details{MessageDetails::hover};
 };
 
 /// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.

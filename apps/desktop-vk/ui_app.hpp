@@ -200,6 +200,7 @@ private:
   void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
+  void render_account_menu(UiCtx& ctx, const AgentSnapshot& snap);
   void render_command_palette(UiCtx& ctx, const AgentSnapshot& snap);
 
   void mark_prefs_dirty() noexcept;
@@ -244,9 +245,11 @@ private:
   float palette_last_mouse_x_{-1.0F};
   float palette_last_mouse_y_{-1.0F};
 
-  // Spring-animated Ctrl+, Settings overlay sheet state.
+  // Spring-animated Ctrl+, Settings overlay sheet & rail account popover state.
   bool settings_open_{false};
   std::uint64_t settings_prev_focus_id_{kChatComposerFocusId};
+  bool account_menu_open_{false};
+  Rect rail_user_btn_rect_{};
 
   // Persistent view states across all 5 primary views (+ sub-modes), right inspector, Settings sheet, and Markdown cache.
   ChatViewState chat_state_{};

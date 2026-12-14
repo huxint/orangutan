@@ -480,6 +480,7 @@ void DesktopApp::flush_preferences() {
 }
 
 void DesktopApp::set_view(NavView v) noexcept {
+  account_menu_open_ = false;
   if (view_ == v) {
     return;
   }
@@ -559,6 +560,7 @@ void DesktopApp::show_toast(std::string text, float duration_sec) {
 }
 
 void DesktopApp::open_command_palette() {
+  account_menu_open_ = false;
   if (settings_open_) {
     close_settings();
   }
@@ -593,6 +595,7 @@ void DesktopApp::close_command_palette() noexcept {
 }
 
 void DesktopApp::open_settings(SettingsPage page, std::string_view highlight_id) {
+  account_menu_open_ = false;
   if (palette_open_) {
     close_command_palette();
   }
@@ -1224,7 +1227,15 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
 
     // 2. Escape: Layered dismissal of transient overlays / search / reply / active turn
     if (ev.code == KeyCode::escape) {
+      if (account_menu_open_) {
+        account_menu_open_ = false;
+        return;
+      }
       if (view_ == NavView::chat) {
+        if (chat_state_.model_menu_open) {
+          chat_state_.model_menu_open = false;
+          return;
+        }
         if (chat_state_.quick_prompt_menu_open) {
           chat_state_.quick_prompt_menu_open = false;
           return;
@@ -1647,17 +1658,15 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     y += kBtnSize + kGapY;
   }
 
-  // Bottom utility controls: theme toggle, settings, user avatar circle
+  // Bottom utility controls: Settings gear (Ctrl+,) + user avatar account popover ("H")
   constexpr float kUserSize = 28.0F;
-  const float user_y = std::max(y + 84.0F, area.y + area.h - 14.0F - kUserSize);
+  const float user_y = std::max(y + 48.0F, area.y + area.h - 14.0F - kUserSize);
   const float settings_y = user_y - 10.0F - kBtnSize;
-  const float theme_y = settings_y - kGapY - kBtnSize;
 
-  if (theme_y > y + 8.0F) {
-    ctx.dl.divider(area.x + 14.0F, theme_y - 10.0F, usable_w - 28.0F, th.line_soft, 1.0F);
+  if (settings_y > y + 8.0F) {
+    ctx.dl.divider(area.x + 14.0F, settings_y - 10.0F, usable_w - 28.0F, th.line_soft, 1.0F);
   }
 
-  const Rect theme_btn{btn_x, theme_y, kBtnSize, kBtnSize};
   const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
 
   // Compute active rail slot center Y and spring-glide both the 3px left accent pill & active square
@@ -1741,33 +1750,6 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.add_hit(btn, [this, next = spec.view]() { set_view(next); }, CursorKind::pointer);
   }
 
-  // Theme toggle (sun in dark mode / moon in light mode)
-  {
-    const bool hovered = ctx.is_hovered(theme_btn);
-    const bool pressed = hovered && ctx.mouse_down;
-    const float hover_t = ctx.smooth(widget_id("rail.hov.theme"), hovered ? 1.0F : 0.0F, 18.0F);
-    const float press_t = ctx.smooth(widget_id("rail.prs.theme"), pressed ? 1.0F : 0.0F, 28.0F);
-    if (hover_t > 0.005F || press_t > 0.005F) {
-      const Color bg = lerp_color(th.sidebar_hover, th.panel, press_t);
-      ctx.dl.rect(theme_btn, 9.0F, bg.with_alpha(std::max(hover_t, press_t)));
-    }
-    ctx.dl.icon(dark_mode_ ? IconKind::sun : IconKind::moon,
-                theme_btn.center_x(),
-                theme_btn.center_y(),
-                17.0F,
-                lerp_color(th.subtext, th.text, std::max(hover_t, press_t)));
-    if (hovered) {
-      ctx.set_tooltip(theme_btn, "Theme (Ctrl+Shift+T)");
-    }
-    ctx.add_hit(
-        theme_btn,
-        [this]() {
-          set_dark_mode(!dark_mode_);
-          show_toast(dark_mode_ ? "Dark theme" : "Light theme");
-        },
-        CursorKind::pointer);
-  }
-
   // Settings rail icon (opens centered Settings overlay sheet)
   {
     const float active_t = ctx.smooth(widget_id("rail.act", 5ULL), settings_active ? 1.0F : 0.0F, 20.0F);
@@ -1792,15 +1774,17 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
         CursorKind::pointer);
   }
 
-  // Clean compact user avatar circle ("H")
+  // Compact user avatar circle ("H") toggling the Account & Theme popover menu
   const Rect user_btn{area.x + std::round((usable_w - kUserSize) * 0.5F), user_y, kUserSize, kUserSize};
+  rail_user_btn_rect_ = user_btn;
   const bool user_hov = ctx.is_hovered(user_btn);
-  const float user_hov_t = ctx.smooth(widget_id("rail.hov.user"), user_hov ? 1.0F : 0.0F, 18.0F);
+  const float user_hov_t =
+      ctx.smooth(widget_id("rail.hov.user"), (user_hov || account_menu_open_) ? 1.0F : 0.0F, 18.0F);
   ctx.dl.circle(user_btn.center_x(),
                 user_btn.center_y(),
                 kUserSize * 0.5F,
-                lerp_color(th.panel, th.hover, user_hov_t),
-                lerp_color(th.line, th.line_strong, user_hov_t),
+                account_menu_open_ ? th.accent_soft : lerp_color(th.panel, th.hover, user_hov_t),
+                account_menu_open_ ? th.accent_line : lerp_color(th.line, th.line_strong, user_hov_t),
                 1.0F);
   const float h_w = ctx.atlas.measure_text("H", type::label, FontStyle::semibold);
   ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1809,12 +1793,12 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
                                  user_btn.h,
                                  "H",
                                  type::label,
-                                 th.text,
+                                 account_menu_open_ ? th.accent : th.text,
                                  FontStyle::semibold);
-  if (user_hov) {
-    ctx.set_tooltip(user_btn, "Settings");
+  if (user_hov && !account_menu_open_) {
+    ctx.set_tooltip(user_btn, "Account & Theme");
   }
-  ctx.add_hit(user_btn, [this]() { open_settings(settings_state_.active_page); }, CursorKind::pointer);
+  ctx.add_hit(user_btn, [this]() { account_menu_open_ = !account_menu_open_; }, CursorKind::pointer);
 
   // Right edge crisp 1px hairline separating rail from canvas
   ctx.dl.vdivider(area.x + area.w - 1.0F, area.y, area.h, th.line, 1.0F);
@@ -2005,9 +1989,14 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
 
     const float av_cx = row.x + 20.0F;
     const float av_cy = row.center_y();
+    const bool conv_streaming =
+        is_selected && (snap.busy || std::ranges::any_of(snap.messages, [](const ChatMessage& m) { return m.streaming; }));
+    if (conv_streaming) {
+      ctx.request_frame(FrameDemand::ambient);
+    }
     if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
-      const AgentOnlineStatus st = status_for_companion(snap, cid);
+      const AgentOnlineStatus st = conv_streaming ? AgentOnlineStatus::working : status_for_companion(snap, cid);
       draw_avatar_companion(ctx,
                             av_cx,
                             av_cy,
@@ -2017,12 +2006,26 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                             animate_companions_,
                             sidebar_pet_bounces_[companion_slot(cid)],
                             false);
-      draw_sidebar_status_dot(ctx, av_cx, av_cy, 28.0F, cid, st, row_bg, animate_companions_);
+      draw_sidebar_status_dot(ctx, av_cx, av_cy, 28.0F, cid, st, row_bg, animate_companions_ || conv_streaming);
     } else if (conv.kind == ConversationKind::pinned && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
-      draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, cid, CompanionMood::idle, animate_companions_, 0.0F, false);
+      draw_avatar_companion(ctx,
+                            av_cx,
+                            av_cy,
+                            28.0F,
+                            cid,
+                            conv_streaming ? CompanionMood::working : CompanionMood::idle,
+                            animate_companions_,
+                            0.0F,
+                            false);
+      if (conv_streaming) {
+        draw_sidebar_status_dot(ctx, av_cx, av_cy, 28.0F, cid, AgentOnlineStatus::working, row_bg, true);
+      }
     } else {
       draw_avatar_channel(ctx, av_cx, av_cy, 28.0F, is_selected);
+      if (conv_streaming) {
+        draw_sidebar_status_dot(ctx, av_cx, av_cy, 28.0F, CompanionId::oran, AgentOnlineStatus::working, row_bg, true);
+      }
     }
 
     const float tx = row.x + 41.0F;
@@ -2064,18 +2067,39 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
     if (conv.unread_count > 0U) {
       unread_w = draw_unread_pill(ctx, right_edge, row.y + 35.0F, static_cast<int>(conv.unread_count));
     }
-    const std::string_view preview = compact_sidebar_preview(conv, display_title);
     const float preview_max_w = std::max(20.0F, avail_w - (unread_w > 0.0F ? unread_w + 10.0F : 0.0F));
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   tx,
-                                   row.y + 26.0F,
-                                   18.0F,
-                                   preview,
-                                   type::label,
-                                   th.muted,
-                                   FontStyle::regular,
-                                   preview_max_w,
-                                   true);
+    if (conv_streaming) {
+      // Subtle animated 3-dot wave + "responding…" indicator in accent
+      for (int di = 0; di < 3; ++di) {
+        const float wave = 0.5F + 0.5F * std::sin(ctx.time_sec * 5.2F - static_cast<float>(di) * 0.9F);
+        ctx.dl.circle(tx + 3.0F + static_cast<float>(di) * 6.0F,
+                      row.y + 35.0F - wave * 1.4F,
+                      1.8F,
+                      th.accent.with_alpha(0.45F + 0.55F * wave));
+      }
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     tx + 22.0F,
+                                     row.y + 26.0F,
+                                     18.0F,
+                                     "responding…",
+                                     type::label,
+                                     th.accent,
+                                     FontStyle::medium,
+                                     std::max(20.0F, preview_max_w - 22.0F),
+                                     true);
+    } else {
+      const std::string_view preview = compact_sidebar_preview(conv, display_title);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     tx,
+                                     row.y + 26.0F,
+                                     18.0F,
+                                     preview,
+                                     type::label,
+                                     th.muted,
+                                     FontStyle::regular,
+                                     preview_max_w,
+                                     true);
+    }
 
     ctx.add_hit(
         row,
@@ -2280,10 +2304,20 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               active_focus_id_ = kChatComposerFocusId;
             },
         .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+        .on_set_model_and_effort =
+            [this](std::string model, ReasoningEffort eff) {
+              bridge_.set_model_and_effort(model, eff);
+              prefs_.default_model = std::move(model);
+              prefs_.reasoning_effort = effort_to_string(eff);
+              mark_prefs_dirty();
+            },
+        .on_open_model_settings = [this](std::string_view highlight_id) { open_settings(SettingsPage::models, highlight_id); },
         .inspector_open = inspector_visible_,
         .animate_companions = animate_companions_,
         .code_line_numbers = prefs_.code_line_numbers,
         .collapse_long_code = prefs_.collapse_long_code,
+        .send_key = prefs_.send_key,
+        .message_details = prefs_.message_details,
     };
     render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }
@@ -2612,6 +2646,83 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
     ctx.dl.set_opacity(prev_op);
     ctx.pop_clip();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Account & Theme Popover Menu anchored to Rail User Avatar ("H")
+// ---------------------------------------------------------------------------
+
+void DesktopApp::render_account_menu(UiCtx& ctx, const AgentSnapshot& snap) {
+  if (!account_menu_open_ || modal_open()) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  // Dismiss on outside click
+  ctx.add_hit(Rect{0.0F, 0.0F, ctx.logical_w, ctx.logical_h}, [this]() { account_menu_open_ = false; }, CursorKind::arrow);
+
+  constexpr float kPopW = 228.0F;
+  constexpr float kPopH = 210.0F;
+  const float px = kShellRailWidth + 8.0F;
+  const float py = std::clamp(rail_user_btn_rect_.y + rail_user_btn_rect_.h - kPopH, 44.0F, std::max(44.0F, ctx.logical_h - kPopH - 10.0F));
+  const Rect box{px, py, kPopW, kPopH};
+
+  ctx.dl.shadow(box, 12.0F, 18.0F, 6.0F, th.shadow_strong.with_alpha(th.dark ? 0.48F : 0.16F));
+  ctx.dl.rect(box, 12.0F, th.raised, th.line_strong, 1.0F);
+  ctx.add_hit(box, {}, CursorKind::arrow);
+
+  // Header: workspace name
+  float y = box.y + 11.0F;
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "WORKSPACE", type::meta, th.muted, FontStyle::semibold);
+  y += 16.0F;
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               box.x + 12.0F,
+                               y,
+                               box.w - 24.0F,
+                               workspace_basename(snap.workspace_path),
+                               type::code,
+                               th.text,
+                               FontStyle::mono);
+  y += 24.0F;
+
+  // Theme segmented control (System | Light | Dark)
+  static constexpr std::array<std::string_view, 3> kThemeLabels{"System", "Light", "Dark"};
+  const int cur_theme = (prefs_.theme == ThemeMode::light) ? 1 : ((prefs_.theme == ThemeMode::dark) ? 2 : 0);
+  draw_segmented_control(
+      ctx,
+      Rect{box.x + 10.0F, y, box.w - 20.0F, 28.0F},
+      kThemeLabels,
+      cur_theme,
+      [this](int idx) {
+        const ThemeMode mode = (idx == 1) ? ThemeMode::light : ((idx == 2) ? ThemeMode::dark : ThemeMode::system);
+        set_theme_mode(mode);
+        show_toast(std::format("Theme: {}", kThemeLabels[static_cast<std::size_t>(std::clamp(idx, 0, 2))]));
+      },
+      type::meta,
+      widget_id("rail.account.theme"));
+  y += 37.0F;
+
+  ctx.dl.divider(box.x + 1.0F, y, box.w - 2.0F, th.line_soft, 1.0F);
+  y += 6.0F;
+
+  auto draw_item = [&ctx, &th, &box, &y](IconKind icon, std::string_view label, std::string_view hint, std::function<void()> on_click) {
+    const Rect row{box.x + 6.0F, y, box.w - 12.0F, 30.0F};
+    const bool hov = ctx.is_hovered(row);
+    if (hov) {
+      ctx.dl.rect(row, 6.0F, th.hover);
+    }
+    ctx.dl.icon(icon, row.x + 15.0F, row.center_y(), 13.5F, hov ? th.accent : th.subtext);
+    ctx.atlas.draw_text_centered_y(ctx.dl, row.x + 30.0F, row.y, row.h, label, type::ui, th.text, FontStyle::medium);
+    if (!hint.empty()) {
+      const float hw = ctx.atlas.measure_text(hint, type::meta, FontStyle::mono);
+      ctx.atlas.draw_text_centered_y(ctx.dl, row.x + row.w - 8.0F - hw, row.y, row.h, hint, type::meta, th.muted, FontStyle::mono);
+    }
+    ctx.add_hit(row, std::move(on_click), CursorKind::pointer);
+    y += 32.0F;
+  };
+
+  draw_item(IconKind::rail_settings, "Settings…", "Ctrl+,", [this]() { open_settings(settings_state_.active_page); });
+  draw_item(IconKind::command, "Keyboard shortcuts", "", [this]() { open_settings(SettingsPage::shortcuts); });
+  draw_item(IconKind::alert_circle, "About & Diagnostics", "", [this]() { open_settings(SettingsPage::about); });
 }
 
 // ---------------------------------------------------------------------------
@@ -2987,7 +3098,8 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
             bridge_.select_agent_dm(cid);
             set_view(NavView::chat);
           },
-          [this](std::uint64_t fid) { set_focus(fid); });
+          [this](std::uint64_t fid) { set_focus(fid); },
+          [this]() { open_settings(SettingsPage::models, "default_model"); });
       break;
     case NavView::usage:
       render_usage_view(ctx, bridge_, snap, canvas, usage_state_, [this](CompanionId cid) {
@@ -3009,6 +3121,9 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     dl.set_opacity(prev_view_op);
     ctx.pop_clip();
   }
+
+  // Account & Theme popover anchored to rail avatar ("H")
+  render_account_menu(ctx, snap);
 
   // Modal layer 1: Centered Settings Overlay Sheet (Ctrl+,)
   const float settings_t =

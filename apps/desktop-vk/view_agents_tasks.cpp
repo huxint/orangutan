@@ -290,7 +290,8 @@ void render_agents_view(UiCtx& ctx,
                         Rect area,
                         AgentsViewState& state,
                         std::function<void(CompanionId)> on_open_agent_dm,
-                        std::function<void(std::uint64_t)> on_set_focus) {
+                        std::function<void(std::uint64_t)> on_set_focus,
+                        std::function<void()> on_open_model_defaults) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -689,8 +690,32 @@ void render_agents_view(UiCtx& ctx,
       const bool is_dirty = (chosen_model != sel.assigned_model) || (state.editing_effort != sel.reasoning_effort) ||
                             (trim_copy(state.handbook_editor.text()) != trim_copy(sel.handbook_excerpt));
 
-      // Model
+      // Model + global defaults inheritance indicator
       ctx.atlas.draw_text(ctx.dl, ix, iy, "Model", type::ui, th.text, FontStyle::semibold);
+      if (on_open_model_defaults) {
+        const bool inherits_defaults =
+            (chosen_model == snap.settings.model_name && state.editing_effort == snap.settings.reasoning_effort);
+        const std::string_view badge_lbl =
+            inherits_defaults ? "Inherited from defaults ↗" : "Custom · Global defaults ↗";
+        const float bw = std::ceil(ctx.atlas.measure_text(badge_lbl, type::meta, FontStyle::medium) + 16.0F);
+        if (bw + 72.0F < content_w) {
+          const Rect link_pill{ix + content_w - bw, iy - 2.0F, bw, 20.0F};
+          const bool lhov = ctx.is_hovered(link_pill);
+          ctx.dl.pill(link_pill,
+                      lhov ? th.accent_soft : th.panel,
+                      lhov ? th.accent_line : th.line_soft,
+                      1.0F);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         link_pill.x + 8.0F,
+                                         link_pill.y,
+                                         link_pill.h,
+                                         badge_lbl,
+                                         type::meta,
+                                         lhov ? th.accent : th.muted,
+                                         FontStyle::medium);
+          ctx.add_hit(link_pill, on_open_model_defaults, CursorKind::pointer);
+        }
+      }
       iy += 24.0F;
 
       const float chips_h = measure_chip_rows_height(ctx.atlas, models, content_w, 28.0F, 6.0F, 6.0F);

@@ -35,7 +35,8 @@ void render_agents_view(UiCtx& ctx,
                         Rect area,
                         AgentsViewState& state,
                         std::function<void(CompanionId)> on_open_agent_dm,
-                        std::function<void(std::uint64_t)> on_set_focus);
+                        std::function<void(std::uint64_t)> on_set_focus,
+                        std::function<void()> on_open_model_defaults = {});
 
 /// Return the active TextEditor matching focus_id in the Agents view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(AgentsViewState& state, std::uint64_t focus_id);

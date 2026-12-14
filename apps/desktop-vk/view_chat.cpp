@@ -1119,6 +1119,161 @@ void draw_quick_prompt_popover(UiCtx& ctx,
   }
 }
 
+[[nodiscard]] int effort_to_idx(ReasoningEffort effort) noexcept {
+  switch (effort) {
+    case ReasoningEffort::low:
+      return 0;
+    case ReasoningEffort::medium:
+      return 1;
+    case ReasoningEffort::high:
+      return 2;
+    case ReasoningEffort::xhigh:
+      return 3;
+  }
+  return 2;
+}
+
+[[nodiscard]] ReasoningEffort idx_to_effort(int idx) noexcept {
+  switch (idx) {
+    case 0:
+      return ReasoningEffort::low;
+    case 1:
+      return ReasoningEffort::medium;
+    case 3:
+      return ReasoningEffort::xhigh;
+    default:
+      return ReasoningEffort::high;
+  }
+}
+
+void draw_composer_model_popover(UiCtx& ctx,
+                                 AgentBridge& bridge,
+                                 const AgentSnapshot& snap,
+                                 ChatViewState& state,
+                                 const ChatCallbacks& cbs,
+                                 Rect chip_rect,
+                                 Rect area) {
+  const Theme& th = ctx.theme;
+  // Click-outside transparent catcher
+  ctx.add_hit(Rect{0.0F, 0.0F, ctx.logical_w, ctx.logical_h}, [&state]() { state.model_menu_open = false; }, CursorKind::arrow);
+
+  std::vector<std::string> models = snap.settings.available_models;
+  if (models.empty()) {
+    models = {"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"};
+  }
+  if (!snap.settings.model_name.empty() && !std::ranges::contains(models, snap.settings.model_name)) {
+    models.insert(models.begin(), snap.settings.model_name);
+  }
+
+  constexpr float kPopW = 264.0F;
+  constexpr float kRowH = 29.0F;
+  constexpr float kEffortBlockH = 62.0F;
+  constexpr float kFooterH = 34.0F;
+  const float list_h = std::min(180.0F, static_cast<float>(models.size()) * kRowH);
+  const float pop_h = 26.0F + list_h + 10.0F + kEffortBlockH + kFooterH;
+  const float px = std::clamp(chip_rect.x + chip_rect.w - kPopW,
+                              area.x + 12.0F,
+                              std::max(area.x + 12.0F, area.x + area.w - kPopW - 12.0F));
+  const float py = std::max(area.y + 12.0F, chip_rect.y - pop_h - 10.0F);
+  const Rect box{px, py, kPopW, pop_h};
+
+  ctx.dl.shadow(box, 12.0F, 18.0F, 6.0F, th.shadow_strong.with_alpha(th.dark ? 0.48F : 0.16F));
+  ctx.dl.rect(box, 12.0F, th.raised, th.line_strong, 1.0F);
+  ctx.add_hit(box, {}, CursorKind::arrow);
+
+  float y = box.y + 8.0F;
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "MODEL", type::meta, th.muted, FontStyle::semibold);
+  y += 18.0F;
+
+  const auto apply_model_effort = [&bridge, cb = cbs.on_set_model_and_effort](std::string model, ReasoningEffort eff) {
+    if (cb) {
+      cb(std::move(model), eff);
+    } else {
+      bridge.set_model_and_effort(std::move(model), eff);
+    }
+  };
+
+  for (std::size_t i = 0U; i < models.size() && y + kRowH <= box.y + 26.0F + list_h + 1.0F; ++i) {
+    const std::string& m = models[i];
+    const Rect row{box.x + 6.0F, y, box.w - 12.0F, kRowH};
+    const bool active = (m == snap.settings.model_name);
+    const bool hov = ctx.is_hovered(row);
+    if (active) {
+      ctx.dl.rect(row, 6.0F, th.accent_soft);
+    } else if (hov) {
+      ctx.dl.rect(row, 6.0F, th.hover);
+    }
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   row.x + 10.0F,
+                                   row.y,
+                                   row.h,
+                                   m,
+                                   type::ui,
+                                   active ? th.accent : th.text,
+                                   active ? FontStyle::semibold : FontStyle::regular,
+                                   std::max(40.0F, row.w - 32.0F),
+                                   true);
+    if (active) {
+      ctx.dl.icon(IconKind::check, row.x + row.w - 13.0F, row.center_y(), 12.0F, th.accent);
+    }
+    ctx.add_hit(
+        row,
+        [apply_model_effort, &state, m, eff = snap.settings.reasoning_effort, toast = ctx.on_show_toast]() {
+          apply_model_effort(m, eff);
+          state.model_menu_open = false;
+          trigger_toast(toast, std::format("Model: {}", m));
+        },
+        CursorKind::pointer);
+    y += kRowH;
+  }
+
+  y += 5.0F;
+  ctx.dl.divider(box.x + 1.0F, y, box.w - 2.0F, th.line_soft, 1.0F);
+  y += 9.0F;
+
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "REASONING EFFORT", type::meta, th.muted, FontStyle::semibold);
+  y += 18.0F;
+
+  static constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Med", "High", "XHigh"};
+  draw_segmented_control(
+      ctx,
+      Rect{box.x + 10.0F, y, box.w - 20.0F, 26.0F},
+      kEffortLabels,
+      effort_to_idx(snap.settings.reasoning_effort),
+      [apply_model_effort, model = snap.settings.model_name, toast = ctx.on_show_toast](int idx) {
+        const ReasoningEffort eff = idx_to_effort(idx);
+        apply_model_effort(model, eff);
+        trigger_toast(toast, std::format("Effort: {}", effort_label(eff)));
+      },
+      type::meta,
+      widget_id("chat.composer.effort"));
+
+  const Rect foot{box.x + 1.0F, box.y + box.h - kFooterH, box.w - 2.0F, kFooterH - 1.0F};
+  ctx.dl.divider(foot.x, foot.y, foot.w, th.line_soft, 1.0F);
+  const bool fhov = ctx.is_hovered(foot);
+  if (fhov) {
+    ctx.dl.rect_radii(foot, 0.0F, 0.0F, 11.0F, 11.0F, th.hover);
+  }
+  ctx.dl.icon(IconKind::sliders, foot.x + 16.0F, foot.center_y(), 12.5F, fhov ? th.accent : th.muted);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 foot.x + 29.0F,
+                                 foot.y,
+                                 foot.h,
+                                 "Model Defaults & Budget…",
+                                 type::label,
+                                 fhov ? th.accent : th.subtext,
+                                 FontStyle::medium);
+  ctx.add_hit(
+      foot,
+      [&state, open_settings = cbs.on_open_model_settings]() {
+        state.model_menu_open = false;
+        if (open_settings) {
+          open_settings("default_model");
+        }
+      },
+      CursorKind::pointer);
+}
+
 }  // namespace
 
 TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept {
@@ -1146,6 +1301,7 @@ bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
   state.replying_to_sender.clear();
   state.replying_to_text.clear();
   state.quick_prompt_menu_open = false;
+  state.model_menu_open = false;
   state.scroll.scroll_to_bottom(false);
   return true;
 }
@@ -1177,6 +1333,7 @@ void render_chat_view(UiCtx& ctx,
     state.msg_cache.clear();
     state.scroll.scroll_to_bottom(true);
     state.quick_prompt_menu_open = false;
+    state.model_menu_open = false;
   }
 
   // Pure minimalist conversation canvas.
@@ -1205,10 +1362,11 @@ void render_chat_view(UiCtx& ctx,
   const bool show_model_chip = col_max_w >= 420.0F;
   const std::string model_chip_text = compact_model_label(snap.settings.model_name);
   const float model_chip_w =
-      show_model_chip ? std::min(120.0F, ctx.atlas.measure_text(model_chip_text, type::meta, FontStyle::medium) + 16.0F)
+      show_model_chip ? std::min(132.0F, ctx.atlas.measure_text(model_chip_text, type::meta, FontStyle::medium) + 26.0F)
                       : 0.0F;
+  const float ctx_ring_reserve = show_model_chip ? 26.0F : 0.0F;
   const float editor_left_pad = 42.0F;
-  const float editor_right_pad = 44.0F + (show_model_chip ? model_chip_w + 8.0F : 0.0F);
+  const float editor_right_pad = 44.0F + (show_model_chip ? model_chip_w + 8.0F + ctx_ring_reserve : 0.0F);
   const float editor_w = std::max(80.0F, col_max_w - editor_left_pad - editor_right_pad);
 
   const std::string composer_display =
@@ -1495,9 +1653,9 @@ void render_chat_view(UiCtx& ctx,
           ctx.pop_clip();
         }
 
-        // Hover zone covers bubble + top floating bar margin + bottom-right copy icon (smooth opacity fade)
+        // Hover zone covers bubble + top floating bar margin + footer telemetry + bottom-right copy icon
         const std::uint64_t msg_hash = widget_id(msg.id);
-        const Rect hover_zone{bubble.x - 4.0F, bubble.y - 22.0F, bubble.w + 38.0F, bubble.h + 26.0F};
+        const Rect hover_zone{bubble.x - 4.0F, bubble.y - 22.0F, bubble.w + 38.0F, bubble.h + 44.0F};
         const float bar_alpha =
             ctx.smooth(widget_id("chat.hover_bar", msg_hash), ctx.is_hovered(hover_zone) ? 1.0F : 0.0F, 18.0F);
         if (bar_alpha > 0.01F) {
@@ -1535,16 +1693,22 @@ void render_chat_view(UiCtx& ctx,
         }
 
         float foot_y = bubble.y + bubble.h + 4.0F;
-        // Whisper-quiet micro-metadata: 457K · 99.7% cache
+        // Whisper-quiet micro-metadata: 457K · 99.7% cache (respects hover vs always preference with zero reflow)
         if (const std::string tel = format_telemetry(msg); !tel.empty()) {
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         msg_x + 2.0F,
-                                         foot_y,
-                                         14.0F,
-                                         tel,
-                                         type::meta,
-                                         faint_text_color(th),
-                                         FontStyle::regular);
+          const float meta_alpha = (cbs.message_details == MessageDetails::always) ? 1.0F : bar_alpha;
+          if (meta_alpha > 0.01F) {
+            const float prev_op = ctx.dl.opacity();
+            ctx.dl.set_opacity(prev_op * meta_alpha);
+            ctx.atlas.draw_text_centered_y(ctx.dl,
+                                           msg_x + 2.0F,
+                                           foot_y,
+                                           14.0F,
+                                           tel,
+                                           type::meta,
+                                           faint_text_color(th),
+                                           FontStyle::regular);
+            ctx.dl.set_opacity(prev_op);
+          }
           foot_y += 16.0F;
         }
 
@@ -2314,35 +2478,108 @@ void render_chat_view(UiCtx& ctx,
       ctx,
       plus_btn,
       IconKind::plus,
-      [&state]() { state.quick_prompt_menu_open = !state.quick_prompt_menu_open; },
+      [&state]() {
+        state.quick_prompt_menu_open = !state.quick_prompt_menu_open;
+        if (state.quick_prompt_menu_open) {
+          state.model_menu_open = false;
+        }
+      },
       "Quick prompts",
       state.quick_prompt_menu_open,
       14.5F,
       14.0F);
 
   const Rect send_btn{composer_rect.x + composer_rect.w - 37.0F, controls_cy - 15.0F, 30.0F, 30.0F};
+  Rect model_chip_rect{};
   if (show_model_chip) {
+    // 1. Clickable Model & Effort Chip
     const Rect chip{send_btn.x - 8.0F - model_chip_w, controls_cy - 11.0F, model_chip_w, 22.0F};
+    model_chip_rect = chip;
     const bool chip_hov = ctx.is_hovered(chip);
-    const float chip_t = ctx.smooth(widget_id("chat.composer.model_chip"), chip_hov ? 1.0F : 0.0F, 18.0F);
-    ctx.dl.pill(chip, lerp_color(th.panel, th.hover, chip_t));
+    const float chip_t =
+        ctx.smooth(widget_id("chat.composer.model_chip"), (chip_hov || state.model_menu_open) ? 1.0F : 0.0F, 18.0F);
+    const Color chip_bg = state.model_menu_open ? th.accent_soft : lerp_color(th.panel, th.hover, chip_t);
+    const Color chip_border = state.model_menu_open ? th.accent_line : Color{0.0F, 0.0F, 0.0F, 0.0F};
+    ctx.dl.pill(chip, chip_bg, chip_border, state.model_menu_open ? 1.0F : 0.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    chip.x + 8.0F,
                                    chip.y,
                                    chip.h,
                                    model_chip_text,
                                    type::meta,
-                                   lerp_color(th.muted, th.subtext, chip_t),
+                                   state.model_menu_open ? th.accent : lerp_color(th.muted, th.text, chip_t),
                                    FontStyle::medium,
-                                   chip.w - 16.0F,
+                                   std::max(24.0F, chip.w - 22.0F),
                                    true);
-    if (chip_hov) {
+    ctx.dl.icon(IconKind::chevron_down,
+                chip.x + chip.w - 9.0F,
+                chip.center_y(),
+                9.5F,
+                state.model_menu_open ? th.accent : lerp_color(th.muted, th.subtext, chip_t));
+    if (chip_hov && !state.model_menu_open) {
       ctx.set_tooltip(chip,
-                      std::format("{} · {} effort · {} ctx",
+                      std::format("{} · {} effort (click to switch)",
                                   snap.settings.model_name,
-                                  effort_label(snap.settings.reasoning_effort),
-                                  format_tokens_compact(snap.settings.context_budget)));
+                                  effort_label(snap.settings.reasoning_effort)));
     }
+    ctx.add_hit(
+        chip,
+        [&state]() {
+          state.model_menu_open = !state.model_menu_open;
+          if (state.model_menu_open) {
+            state.quick_prompt_menu_open = false;
+          }
+        },
+        CursorKind::pointer);
+
+    // 2. Context Usage Progress Ring beside model chip (track latest main conversation message, not sub-run deltas)
+    std::uint64_t ctx_used = 0U;
+    for (const auto& m : std::views::reverse(snap.messages)) {
+      if (m.kind == ChatItemKind::message && m.ctx_used_tokens > 0U) {
+        ctx_used = m.ctx_used_tokens;
+        break;
+      }
+    }
+    if (ctx_used == 0U) {
+      for (const auto& m : std::views::reverse(snap.messages)) {
+        if (m.ctx_used_tokens > 0U) {
+          ctx_used = m.ctx_used_tokens;
+          break;
+        }
+      }
+    }
+    const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
+    const float ctx_ratio = std::clamp(static_cast<float>(static_cast<double>(ctx_used) / static_cast<double>(ctx_budget)),
+                                       0.0F,
+                                       1.0F);
+    const Rect ring_r{chip.x - 24.0F, controls_cy - 10.0F, 20.0F, 20.0F};
+    const bool ring_hov = ctx.is_hovered(ring_r);
+    const Color ring_fg = (ctx_ratio > 0.90F) ? th.red : ((ctx_ratio > 0.70F) ? th.amber : th.accent);
+    if (ring_hov) {
+      ctx.dl.circle(ring_r.center_x(), ring_r.center_y(), 10.0F, th.hover);
+    }
+    ctx.dl.progress_ring(ring_r.center_x(),
+                         ring_r.center_y(),
+                         6.5F,
+                         std::max(ctx_used > 0U ? 0.04F : 0.0F, ctx_ratio),
+                         2.0F,
+                         th.line_strong,
+                         ring_fg);
+    if (ring_hov) {
+      ctx.set_tooltip(ring_r,
+                      std::format("{} / {} tokens ({:.0f}%)",
+                                  format_tokens_compact(ctx_used),
+                                  format_tokens_compact(ctx_budget),
+                                  static_cast<double>(ctx_ratio) * 100.0));
+    }
+    ctx.add_hit(
+        ring_r,
+        [open_settings = cbs.on_open_model_settings]() {
+          if (open_settings) {
+            open_settings("context_budget");
+          }
+        },
+        CursorKind::pointer);
   }
 
   // Borderless auto-growing multi-line TextEditor in center of composer
@@ -2395,7 +2632,7 @@ void render_chat_view(UiCtx& ctx,
     ctx.dl.icon(IconKind::send, send_btn.center_x(), send_btn.center_y(), 13.5F, fg);
     if (has_text) {
       if (ctx.is_hovered(send_btn)) {
-        ctx.set_tooltip(send_btn, "Send");
+        ctx.set_tooltip(send_btn, cbs.send_key == SendKey::ctrl_enter ? "Send (Ctrl+Enter)" : "Send (Enter)");
       }
       ctx.add_hit(
           send_btn,
@@ -2408,9 +2645,12 @@ void render_chat_view(UiCtx& ctx,
     }
   }
 
-  // Quick-Prompt Popover (topmost Z-layer above composer & timeline)
+  // Topmost composer popovers (Quick-Prompt & Model/Effort selector)
   if (state.quick_prompt_menu_open) {
     draw_quick_prompt_popover(ctx, state, cbs, plus_btn, area);
+  }
+  if (state.model_menu_open && model_chip_rect.w > 0.0F) {
+    draw_composer_model_popover(ctx, bridge, snap, state, cbs, model_chip_rect, area);
   }
 }
 
