@@ -69,6 +69,7 @@ struct FilesViewState {
   std::string cached_content{};
   bool cached_truncated{false};
   std::vector<md::CodeLine> cached_code_lines{};
+  float tree_width{272.0F};
 };
 
 /// Render the 2-pane Workspace Files Explorer with live Markdown and syntax-highlighted code preview.

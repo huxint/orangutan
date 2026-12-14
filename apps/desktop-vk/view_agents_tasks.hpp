@@ -45,6 +45,7 @@ struct TasksViewState {
   bool creating_task{false};
   TextEditor new_task_title{true};
   CompanionId new_task_assignee{CompanionId::scout};
+  float split_ratio{0.48F};
 };
 
 /// Render the split-pane Multi-Agent Tasks & Coding Threads board with approval guard and Markdown detail.

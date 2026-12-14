@@ -15,14 +15,14 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kMaxContentWidth = 1060.0F;
-constexpr float kHeaderHeight = 76.0F;
-constexpr float kFilterBarHeight = 52.0F;
-constexpr float kCardPadX = 24.0F;
-constexpr float kCardPadY = 20.0F;
-constexpr float kChartPlotHeight = 224.0F;
-constexpr float kYAxisWidth = 56.0F;
-constexpr float kAgentRowHeight = 46.0F;
+constexpr float kMaxContentWidth = 1040.0F;
+constexpr float kHeaderHeight = 70.0F;
+constexpr float kFilterBarHeight = 48.0F;
+constexpr float kCardPadX = 20.0F;
+constexpr float kCardPadY = 16.0F;
+constexpr float kChartPlotHeight = 216.0F;
+constexpr float kYAxisWidth = 54.0F;
+constexpr float kAgentRowHeight = 40.0F;
 constexpr std::size_t kMaxLegendAgents = 6U;
 
 constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
@@ -276,8 +276,9 @@ void draw_bucket_popover(UiCtx& ctx,
   py = std::max(bounds.y + 10.0F, py);
 
   const Rect box{px, py, kPopW, pop_h};
-  ctx.dl.shadow(box, 10.0F, 18.0F, 4.0F, th.shadow_strong);
-  ctx.dl.rect(box, 10.0F, th.raised, th.line_strong, 1.0F);
+  const Color pop_shadow = th.dark ? hex(0x000000, 0.28F) : hex(0x161922, 0.045F);
+  ctx.dl.shadow(box, 8.0F, 9.0F, 2.0F, pop_shadow);
+  ctx.dl.rect(box, 8.0F, th.raised, th.line, 1.0F);
 
   const std::string total_str =
       is_cost ? format_cost_row(bucket.total_cost_usd) : format_tokens_row(bucket.total_tokens);
@@ -404,18 +405,18 @@ void render_usage_view(UiCtx& ctx,
 
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                area.x + pad_x,
-                               area.y + 16.0F,
+                               area.y + 13.0F,
                                title_max_w,
                                "Token usage",
-                               22.0F,
+                               21.0F,
                                th.text,
                                FontStyle::bold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                area.x + pad_x,
-                               area.y + 46.0F,
+                               area.y + 42.0F,
                                title_max_w,
                                "Each agent's model usage by hour, and why it ran.",
-                               13.0F,
+                               12.8F,
                                th.muted,
                                FontStyle::regular);
 
@@ -533,31 +534,31 @@ void render_usage_view(UiCtx& ctx,
 
   ctx.push_clip(viewport);
 
-  float cursor_y = viewport.y + 22.0F - state.scroll.scroll_y;
+  float cursor_y = viewport.y + 16.0F - state.scroll.scroll_y;
   const float start_y = cursor_y;
 
   // -------------------------------------------------------------------------
-  // Card 1: "All agents" Stacked Vertical Bar Chart
+  // Panel 1: "All agents" Stacked Vertical Bar Chart (flat hairline panel)
   // -------------------------------------------------------------------------
-  constexpr float kCardHeaderH = 44.0F;
-  constexpr float kXAxisH = 24.0F;
+  constexpr float kCardHeaderH = 40.0F;
+  constexpr float kXAxisH = 22.0F;
   const float chart_card_h =
-      kCardPadY + kCardHeaderH + 16.0F + kChartPlotHeight + kXAxisH + 12.0F + legend_h + kCardPadY;
+      kCardPadY + kCardHeaderH + 12.0F + kChartPlotHeight + kXAxisH + 10.0F + legend_h + kCardPadY;
   const Rect chart_card{content_x, cursor_y, content_w, chart_card_h};
-  draw_card(ctx, chart_card, 12.0F, false);
+  draw_card(ctx, chart_card, 10.0F, false);
 
   const float cx = chart_card.x + kCardPadX;
   float cy = chart_card.y + kCardPadY;
-  ctx.atlas.draw_text(ctx.dl, cx, cy, "All agents", 15.5F, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, cx, cy, "All agents", 15.0F, th.text, FontStyle::semibold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                cx,
-                               cy + 22.0F,
+                               cy + 20.0F,
                                inner_w,
                                "Stacked by agent. Hover or tap a bar for the breakdown.",
-                               12.5F,
+                               12.2F,
                                th.muted,
                                FontStyle::regular);
-  cy += kCardHeaderH + 16.0F;
+  cy += kCardHeaderH + 12.0F;
 
   const Rect plot_rect{cx + kYAxisWidth + 4.0F, cy, std::max(60.0F, inner_w - kYAxisWidth - 4.0F), kChartPlotHeight};
   const double raw_max = is_cost ? series.max_bucket_cost_usd : static_cast<double>(series.max_bucket_tokens);
@@ -706,7 +707,7 @@ void render_usage_view(UiCtx& ctx,
 
   // Wrapping legend row
   float lx = cx;
-  float ly = plot_rect.y + plot_rect.h + kXAxisH + 12.0F;
+  float ly = plot_rect.y + plot_rect.h + kXAxisH + 10.0F;
   constexpr float kLegendGapX = 16.0F;
   constexpr float kLegendRowH = 20.0F;
   for (const auto& item : legend_items) {
@@ -725,27 +726,27 @@ void render_usage_view(UiCtx& ctx,
     lx += item.width + kLegendGapX;
   }
 
-  cursor_y += chart_card_h + 18.0F;
+  cursor_y += chart_card_h + 14.0F;
 
   // -------------------------------------------------------------------------
-  // Card 2: "Agents" Shared-Scale Sparkline Rows
+  // Panel 2: "Agents" Shared-Scale Sparkline Rows (flat hairline panel)
   // -------------------------------------------------------------------------
-  const float rows_h = series.agents.empty() ? 56.0F : static_cast<float>(series.agents.size()) * kAgentRowHeight;
-  const float agents_card_h = kCardPadY + kCardHeaderH + 12.0F + rows_h + kCardPadY;
+  const float rows_h = series.agents.empty() ? 48.0F : static_cast<float>(series.agents.size()) * kAgentRowHeight;
+  const float agents_card_h = kCardPadY + kCardHeaderH + 8.0F + rows_h + kCardPadY;
   const Rect agents_card{content_x, cursor_y, content_w, agents_card_h};
-  draw_card(ctx, agents_card, 12.0F, false);
+  draw_card(ctx, agents_card, 10.0F, false);
 
   float ay = agents_card.y + kCardPadY;
-  ctx.atlas.draw_text(ctx.dl, cx, ay, "Agents", 15.5F, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, cx, ay, "Agents", 15.0F, th.text, FontStyle::semibold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                cx,
-                               ay + 22.0F,
+                               ay + 20.0F,
                                inner_w,
                                "Every row uses the same scale. Open an agent to see why it ran.",
-                               12.5F,
+                               12.2F,
                                th.muted,
                                FontStyle::regular);
-  ay += kCardHeaderH + 12.0F;
+  ay += kCardHeaderH + 8.0F;
 
   if (series.agents.empty()) {
     ctx.atlas.draw_text_centered_y(ctx.dl,
