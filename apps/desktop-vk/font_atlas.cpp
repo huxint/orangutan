@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <list>
 #include <span>
 #include <string>
 #include <utility>
@@ -13,23 +14,33 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
+#include FT_OUTLINE_H
+#include <hb-ft.h>
+#include <hb.h>
 
 #include "embedded_fonts.hpp"
 
 namespace orangutan::vkui {
 namespace {
 
+constexpr std::uint8_t kNoFace = 0x7FU;
+constexpr std::uint8_t kSyntheticItalicMask = 0x80U;
+constexpr std::size_t kShapedCacheCapacity = 4096U;
+
 struct FontMatch {
   std::string path;
   long face_index{0};
 };
 
-[[nodiscard]] std::uint64_t make_glyph_key(FontStyle style, std::uint32_t px, char32_t cp) noexcept {
-  return (static_cast<std::uint64_t>(style) << 56U) | ((static_cast<std::uint64_t>(px) & 0xFFFFULL) << 32U) |
-         static_cast<std::uint64_t>(cp);
+[[nodiscard]] constexpr std::uint64_t
+make_glyph_key(std::uint8_t face_key, std::uint8_t subpx_bin, std::uint32_t px, std::uint32_t glyph_id) noexcept {
+  return (static_cast<std::uint64_t>(face_key) << 56U) |
+         ((static_cast<std::uint64_t>(subpx_bin) & 0x3ULL) << 54U) |
+         ((static_cast<std::uint64_t>(px) & 0x3FFFULL) << 40U) |
+         static_cast<std::uint64_t>(glyph_id);
 }
 
-[[nodiscard]] std::uint64_t make_metrics_key(FontStyle style, std::uint32_t px) noexcept {
+[[nodiscard]] constexpr std::uint64_t make_metrics_key(FontStyle style, std::uint32_t px) noexcept {
   return (static_cast<std::uint64_t>(style) << 32U) | static_cast<std::uint64_t>(px);
 }
 
@@ -37,40 +48,44 @@ struct FontMatch {
   return static_cast<std::uint32_t>(std::max(8.0F, std::round(size_pt * dpr)));
 }
 
-[[nodiscard]] std::size_t decode_utf8(std::string_view s, std::size_t pos, char32_t& out) noexcept {
-  const auto b0 = static_cast<std::uint8_t>(s[pos]);
-  if (b0 < 0x80U) {
-    out = b0;
-    return 1;
+[[nodiscard]] std::uint64_t fnv1a_64(std::string_view s) noexcept {
+  std::uint64_t h = 14695981039346656037ULL;
+  for (const char ch : s) {
+    h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
+    h *= 1099511628211ULL;
   }
-  if ((b0 & 0xE0U) == 0xC0U && pos + 1 < s.size()) {
-    out = ((b0 & 0x1FU) << 6U) | (static_cast<std::uint8_t>(s[pos + 1]) & 0x3FU);
-    return 2;
-  }
-  if ((b0 & 0xF0U) == 0xE0U && pos + 2 < s.size()) {
-    out = ((b0 & 0x0FU) << 12U) | ((static_cast<std::uint8_t>(s[pos + 1]) & 0x3FU) << 6U) |
-          (static_cast<std::uint8_t>(s[pos + 2]) & 0x3FU);
-    return 3;
-  }
-  if ((b0 & 0xF8U) == 0xF0U && pos + 3 < s.size()) {
-    out = ((b0 & 0x07U) << 18U) | ((static_cast<std::uint8_t>(s[pos + 1]) & 0x3FU) << 12U) |
-          ((static_cast<std::uint8_t>(s[pos + 2]) & 0x3FU) << 6U) | (static_cast<std::uint8_t>(s[pos + 3]) & 0x3FU);
-    return 4;
-  }
-  out = U'?';
-  return 1;
+  return h;
 }
 
-[[nodiscard]] bool is_cjk_or_wide(char32_t cp) noexcept {
-  return (cp >= 0x1100U && cp <= 0x11FFU) ||  // Hangul Jamo
-         (cp >= 0x2E80U && cp <= 0x303FU) ||  // CJK radicals & punctuation
-         (cp >= 0x3040U && cp <= 0x30FFU) ||  // Hiragana & Katakana
-         (cp >= 0x3130U && cp <= 0x318FU) ||  // Hangul Compatibility Jamo
-         (cp >= 0x3400U && cp <= 0x9FFFU) ||  // CJK Unified Ideographs + Ext A
-         (cp >= 0xAC00U && cp <= 0xD7AFU) ||  // Hangul Syllables
-         (cp >= 0xF900U && cp <= 0xFAFFU) ||  // CJK Compatibility Ideographs
-         (cp >= 0xFF00U && cp <= 0xFFEFU);    // Fullwidth forms
+[[nodiscard]] std::uint64_t fnv1a_salted_64(std::string_view s) noexcept {
+  std::uint64_t h = 0x9E3779B97F4A7C15ULL ^ 14695981039346656037ULL;
+  for (std::size_t i = s.size(); i > 0U; --i) {
+    h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(s[i - 1U]));
+    h *= 1099511628211ULL;
+  }
+  return h;
 }
+
+struct ShapedKey {
+  std::uint64_t h1{0};
+  std::uint64_t h2{0};
+  std::uint32_t len{0};
+  std::uint16_t px{0};
+  std::uint8_t style{0};
+
+  bool operator==(const ShapedKey&) const noexcept = default;
+};
+
+struct ShapedKeyHash {
+  [[nodiscard]] std::size_t operator()(const ShapedKey& k) const noexcept {
+    std::uint64_t h = k.h1 ^ (k.h2 * 0x9E3779B97F4A7C15ULL);
+    h ^= (static_cast<std::uint64_t>(k.len) << 24U) | (static_cast<std::uint64_t>(k.px) << 8U) | k.style;
+    h ^= h >> 33U;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33U;
+    return static_cast<std::size_t>(h);
+  }
+};
 
 [[nodiscard]] float text_gamma_for(Color color) noexcept {
   const float lum = 0.2126F * color.r + 0.7152F * color.g + 0.0722F * color.b;
@@ -145,43 +160,81 @@ void apply_var_axes(FT_Library ft, FT_Face face, float weight, float opsz) {
   return 400.0F;
 }
 
+struct FaceSlot {
+  FT_Face ft{nullptr};
+  hb_font_t* hb{nullptr};
+  bool is_inter{false};
+  bool is_mono{false};
+  std::uint32_t current_px{0U};
+};
+
 }  // namespace
 
 struct FontAtlas::Impl {
   FT_Library ft{nullptr};
+  hb_buffer_t* hb_buf{nullptr};
 
-  // Primary embedded faces per FontStyle (Inter text opsz=14, plus JetBrains Mono).
-  std::array<FT_Face, 7> primary{};
-  // Lazy-created Inter display optical-size faces (opsz=32) used when px >= 20.
-  std::array<FT_Face, 6> primary_display{};
-  // Matching CJK fallback faces per FontStyle (system Noto Sans CJK SC via Fontconfig).
-  std::array<FT_Face, 7> cjk_fallback{};
-  // Extra Unicode symbol fallback (arrows, checkmarks, technical symbols) via Fontconfig.
-  FT_Face symbol_fallback{nullptr};
+  // All loaded faces indexed by 0..N-1 (fits in 7 bits; bit 7 is synthetic italic flag).
+  std::vector<FaceSlot> faces;
 
-  // Deduped ownership list so shared faces are only released once.
-  std::vector<FT_Face> owned_faces;
+  // Primary embedded face IDs per FontStyle (Inter text opsz=14, plus JetBrains Mono).
+  std::array<std::uint8_t, 7> primary{};
+  // Lazy-created Inter display optical-size face IDs (opsz=32) used when px >= 20.
+  std::array<std::uint8_t, 6> primary_display{};
+  // Matching system CJK fallback face IDs per FontStyle.
+  std::array<std::uint8_t, 7> cjk_fallback{};
+  // Extra Unicode symbol fallback face ID via Fontconfig.
+  std::uint8_t symbol_fallback{kNoFace};
 
-  FT_Face load_face(const FontMatch& match) {
+  // LRU cache of HarfBuzz-shaped lines.
+  struct ShapedEntry {
+    ShapedKey key{};
+    ShapedLine line{};
+  };
+  std::list<ShapedEntry> shaped_lru;
+  std::unordered_map<ShapedKey, std::list<ShapedEntry>::iterator, ShapedKeyHash> shaped_index;
+
+  Impl() {
+    primary.fill(kNoFace);
+    primary_display.fill(kNoFace);
+    cjk_fallback.fill(kNoFace);
+  }
+
+  std::uint8_t register_face(FT_Face face, bool is_inter, bool is_mono) {
+    if (face == nullptr || faces.size() >= kNoFace) {
+      if (face != nullptr) {
+        FT_Done_Face(face);
+      }
+      return kNoFace;
+    }
+    hb_font_t* hb = hb_ft_font_create_referenced(face);
+    if (hb != nullptr) {
+      hb_ft_font_set_load_flags(hb, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
+    }
+    const auto id = static_cast<std::uint8_t>(faces.size());
+    faces.push_back(FaceSlot{.ft = face, .hb = hb, .is_inter = is_inter, .is_mono = is_mono, .current_px = 0U});
+    return id;
+  }
+
+  std::uint8_t load_face(const FontMatch& match) {
     if (match.path.empty() || ft == nullptr) {
-      return nullptr;
+      return kNoFace;
     }
     FT_Face face = nullptr;
     if (FT_New_Face(ft, match.path.c_str(), match.face_index, &face) != 0) {
       if (match.face_index != 0 && FT_New_Face(ft, match.path.c_str(), 0, &face) != 0) {
-        return nullptr;
+        return kNoFace;
       }
       if (face == nullptr) {
-        return nullptr;
+        return kNoFace;
       }
     }
-    owned_faces.push_back(face);
-    return face;
+    return register_face(face, false, false);
   }
 
-  FT_Face load_memory_face(std::span<const std::byte> data, float weight, float opsz) {
+  std::uint8_t load_memory_face(std::span<const std::byte> data, float weight, float opsz, bool is_inter, bool is_mono) {
     if (data.empty() || ft == nullptr) {
-      return nullptr;
+      return kNoFace;
     }
     FT_Face face = nullptr;
     if (FT_New_Memory_Face(ft,
@@ -190,42 +243,69 @@ struct FontAtlas::Impl {
                            0,
                            &face) != 0 ||
         face == nullptr) {
-      return nullptr;
+      return kNoFace;
     }
     apply_var_axes(ft, face, weight, opsz);
-    owned_faces.push_back(face);
-    return face;
+    return register_face(face, is_inter, is_mono);
   }
 
-  FT_Face primary_for(FontStyle style, std::uint32_t px) {
+  std::uint8_t primary_id_for(FontStyle style, std::uint32_t px) {
     const auto idx = static_cast<std::size_t>(style);
     if (idx >= primary.size()) {
-      return nullptr;
+      return kNoFace;
     }
     if (px >= 20U && idx < primary_display.size()) {
-      if (primary_display[idx] == nullptr) {
+      if (primary_display[idx] == kNoFace) {
         const bool is_italic = (style == FontStyle::italic || style == FontStyle::bold_italic);
         const auto data = is_italic ? embedded_fonts::inter_variable_italic() : embedded_fonts::inter_variable();
-        primary_display[idx] = load_memory_face(data, weight_for_style(style), 32.0F);
+        primary_display[idx] = load_memory_face(data, weight_for_style(style), 32.0F, true, false);
       }
-      if (primary_display[idx] != nullptr) {
+      if (primary_display[idx] != kNoFace) {
         return primary_display[idx];
       }
     }
     return primary[idx];
   }
 
+  FaceSlot* face_slot(std::uint8_t face_id) noexcept {
+    const std::uint8_t slot_idx = static_cast<std::uint8_t>(face_id & 0x7FU);
+    return slot_idx < faces.size() ? &faces[slot_idx] : nullptr;
+  }
+
+  void ensure_face_px(FaceSlot& slot, std::uint32_t px) noexcept {
+    if (slot.current_px != px && slot.ft != nullptr) {
+      FT_Set_Pixel_Sizes(slot.ft, 0U, px);
+      if (slot.hb != nullptr) {
+        hb_ft_font_changed(slot.hb);
+      }
+      slot.current_px = px;
+    }
+  }
+
+  void clear_shaping_cache() {
+    shaped_index.clear();
+    shaped_lru.clear();
+  }
+
   void shutdown() {
-    for (FT_Face f : owned_faces) {
-      if (f != nullptr) {
-        FT_Done_Face(f);
+    clear_shaping_cache();
+    if (hb_buf != nullptr) {
+      hb_buffer_destroy(hb_buf);
+      hb_buf = nullptr;
+    }
+    for (auto& slot : faces) {
+      if (slot.hb != nullptr) {
+        hb_font_destroy(slot.hb);
+      }
+      if (slot.ft != nullptr) {
+        FT_Done_Face(slot.ft);
       }
     }
-    owned_faces.clear();
-    primary.fill(nullptr);
-    primary_display.fill(nullptr);
-    cjk_fallback.fill(nullptr);
-    symbol_fallback = nullptr;
+    faces.clear();
+    primary.fill(kNoFace);
+    primary_display.fill(kNoFace);
+    cjk_fallback.fill(kNoFace);
+    symbol_fallback = kNoFace;
     if (ft != nullptr) {
       FT_Done_FreeType(ft);
       ft = nullptr;
@@ -247,6 +327,9 @@ void FontAtlas::reset_atlas() {
   pen_x_ = 2U;
   pen_y_ = 2U;
   row_h_ = 0U;
+  dirty_y0_ = 0U;
+  dirty_y1_ = atlas_h_;
+  atlas_overflowed_ = false;
   ++generation_;
   dirty_ = true;
 }
@@ -262,6 +345,9 @@ bool FontAtlas::init(float dpr, std::uint32_t max_texture_dim) {
   pen_x_ = 2U;
   pen_y_ = 2U;
   row_h_ = 0U;
+  dirty_y0_ = 0U;
+  dirty_y1_ = atlas_h_;
+  atlas_overflowed_ = false;
   dirty_ = true;
 
   if (impl_->ft != nullptr) {
@@ -270,54 +356,53 @@ bool FontAtlas::init(float dpr, std::uint32_t max_texture_dim) {
   if (FT_Init_FreeType(&impl_->ft) != 0) {
     return false;
   }
+  impl_->hb_buf = hb_buffer_create();
 
   // Load embedded Inter 4.1 variable faces (text opsz=14) and JetBrains Mono 2.304 variable face.
   const auto inter_up = embedded_fonts::inter_variable();
   const auto inter_it = embedded_fonts::inter_variable_italic();
   const auto jbm = embedded_fonts::jetbrains_mono_variable();
 
-  FT_Face sans_reg = impl_->load_memory_face(inter_up, 400.0F, 14.0F);
-  FT_Face sans_med = impl_->load_memory_face(inter_up, 500.0F, 14.0F);
-  FT_Face sans_semi = impl_->load_memory_face(inter_up, 600.0F, 14.0F);
-  FT_Face sans_bold = impl_->load_memory_face(inter_up, 700.0F, 14.0F);
-  FT_Face sans_italic = impl_->load_memory_face(inter_it, 400.0F, 14.0F);
-  FT_Face sans_bold_italic = impl_->load_memory_face(inter_it, 700.0F, 14.0F);
-  FT_Face mono = impl_->load_memory_face(jbm, 400.0F, 0.0F);
+  const std::uint8_t sans_reg = impl_->load_memory_face(inter_up, 400.0F, 14.0F, true, false);
+  const std::uint8_t sans_med = impl_->load_memory_face(inter_up, 500.0F, 14.0F, true, false);
+  const std::uint8_t sans_semi = impl_->load_memory_face(inter_up, 600.0F, 14.0F, true, false);
+  const std::uint8_t sans_bold = impl_->load_memory_face(inter_up, 700.0F, 14.0F, true, false);
+  const std::uint8_t sans_italic = impl_->load_memory_face(inter_it, 400.0F, 14.0F, true, false);
+  const std::uint8_t sans_bold_italic = impl_->load_memory_face(inter_it, 700.0F, 14.0F, true, false);
+  const std::uint8_t mono = impl_->load_memory_face(jbm, 400.0F, 0.0F, false, true);
 
   // Weight-matched system CJK fallback faces via Fontconfig (TTC subface index resolved automatically).
-  FT_Face cjk_reg = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=regular"));
-  FT_Face cjk_med = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=medium"));
-  FT_Face cjk_bold = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=bold"));
+  const std::uint8_t cjk_reg = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=regular"));
+  const std::uint8_t cjk_med = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=medium"));
+  const std::uint8_t cjk_bold = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=bold"));
 
   // System Unicode symbol fallback for symbols outside the embedded Latin/symbol subset.
   impl_->symbol_fallback = impl_->load_face(query_fontconfig("Noto Sans Symbols 2:weight=regular"));
-  if (impl_->symbol_fallback == nullptr) {
+  if (impl_->symbol_fallback == kNoFace) {
     impl_->symbol_fallback = impl_->load_face(query_fontconfig("Noto Sans Symbols:weight=regular"));
   }
 
-  if (sans_reg == nullptr) {
-    sans_reg = cjk_reg;
-  }
-  if (sans_reg == nullptr) {
+  const std::uint8_t base_reg = (sans_reg != kNoFace) ? sans_reg : cjk_reg;
+  if (base_reg == kNoFace) {
     return false;
   }
 
-  auto fallback_to = [](FT_Face f, FT_Face fb) noexcept {
-    return f != nullptr ? f : fb;
+  auto fb = [](std::uint8_t f, std::uint8_t fallback) noexcept {
+    return f != kNoFace ? f : fallback;
   };
 
-  const FT_Face eff_med = fallback_to(sans_med, sans_reg);
-  const FT_Face eff_semi = fallback_to(sans_semi, eff_med);
-  const FT_Face eff_bold = fallback_to(sans_bold, eff_semi);
-  const FT_Face eff_ital = fallback_to(sans_italic, sans_reg);
-  const FT_Face eff_bital = fallback_to(sans_bold_italic, eff_bold);
-  const FT_Face eff_mono = fallback_to(mono, sans_reg);
+  const std::uint8_t eff_med = fb(sans_med, base_reg);
+  const std::uint8_t eff_semi = fb(sans_semi, eff_med);
+  const std::uint8_t eff_bold = fb(sans_bold, eff_semi);
+  const std::uint8_t eff_ital = fb(sans_italic, base_reg);
+  const std::uint8_t eff_bital = fb(sans_bold_italic, eff_bold);
+  const std::uint8_t eff_mono = fb(mono, base_reg);
 
-  const FT_Face eff_cjk_reg = fallback_to(cjk_reg, sans_reg);
-  const FT_Face eff_cjk_med = fallback_to(cjk_med, eff_cjk_reg);
-  const FT_Face eff_cjk_bold = fallback_to(cjk_bold, eff_cjk_med);
+  const std::uint8_t eff_cjk_reg = fb(cjk_reg, base_reg);
+  const std::uint8_t eff_cjk_med = fb(cjk_med, eff_cjk_reg);
+  const std::uint8_t eff_cjk_bold = fb(cjk_bold, eff_cjk_med);
 
-  impl_->primary[static_cast<std::size_t>(FontStyle::regular)] = sans_reg;
+  impl_->primary[static_cast<std::size_t>(FontStyle::regular)] = base_reg;
   impl_->primary[static_cast<std::size_t>(FontStyle::medium)] = eff_med;
   impl_->primary[static_cast<std::size_t>(FontStyle::semibold)] = eff_semi;
   impl_->primary[static_cast<std::size_t>(FontStyle::bold)] = eff_bold;
@@ -338,18 +423,21 @@ bool FontAtlas::init(float dpr, std::uint32_t max_texture_dim) {
 
 void FontAtlas::set_dpr(float dpr) {
   const float clamped = std::max(dpr, 0.5F);
-  if (std::abs(clamped - dpr_) < 0.05F) {
+  if (std::abs(clamped - dpr_) < 0.02F) {
     return;
   }
   dpr_ = clamped;
   metrics_cache_.clear();
+  if (impl_) {
+    impl_->clear_shaping_cache();
+  }
   reset_atlas();
 }
 
 void FontAtlas::begin_frame() {
-  // Proactively recycle between frames if shelf packing approaches capacity,
-  // avoiding mid-frame invalidation of already-emitted glyph UVs.
-  if (pen_y_ + row_h_ + 96U >= atlas_h_) {
+  // Recycle between frames if the atlas overflowed mid-frame or shelf packing approaches capacity,
+  // guaranteeing already-emitted glyph UVs are never invalidated mid-frame.
+  if (atlas_overflowed_ || pen_y_ + row_h_ + 96U >= atlas_h_) {
     reset_atlas();
   }
 }
@@ -368,9 +456,10 @@ FontMetrics FontAtlas::metrics(float size_pt, FontStyle style) {
   m.x_height = size_pt * 0.53F;
   m.line_height = size_pt * 1.48F;
 
-  FT_Face face = impl_ ? impl_->primary_for(style, px) : nullptr;
-  if (face != nullptr) {
-    FT_Set_Pixel_Sizes(face, 0U, px);
+  const std::uint8_t fid = impl_ ? impl_->primary_id_for(style, px) : kNoFace;
+  if (FaceSlot* slot = impl_ ? impl_->face_slot(fid) : nullptr; slot != nullptr && slot->ft != nullptr) {
+    impl_->ensure_face_px(*slot, px);
+    FT_Face face = slot->ft;
     const float asc = static_cast<float>(face->size->metrics.ascender) / 64.0F / dpr_;
     const float desc = static_cast<float>(-face->size->metrics.descender) / 64.0F / dpr_;
     const float fh = static_cast<float>(face->size->metrics.height) / 64.0F / dpr_;
@@ -406,65 +495,224 @@ float FontAtlas::line_height(float size_pt, FontStyle style) {
   return metrics(size_pt, style).line_height;
 }
 
-const GlyphEntry* FontAtlas::get_glyph(FontStyle style, std::uint32_t px_size, char32_t cp) {
-  const std::uint64_t key = make_glyph_key(style, px_size, cp);
+const ShapedLine& FontAtlas::shape_line(std::string_view utf8, float size_pt, FontStyle style) {
+  static const ShapedLine kEmpty{};
+  if (utf8.empty() || !impl_ || impl_->hb_buf == nullptr) {
+    return kEmpty;
+  }
+
+  const std::uint32_t px = pt_to_px(size_pt, dpr_);
+  const ShapedKey key{
+      .h1 = fnv1a_64(utf8),
+      .h2 = fnv1a_salted_64(utf8),
+      .len = static_cast<std::uint32_t>(utf8.size()),
+      .px = static_cast<std::uint16_t>(std::min<std::uint32_t>(px, 0xFFFFU)),
+      .style = static_cast<std::uint8_t>(style),
+  };
+
+  if (const auto it = impl_->shaped_index.find(key); it != impl_->shaped_index.end()) {
+    impl_->shaped_lru.splice(impl_->shaped_lru.begin(), impl_->shaped_lru, it->second);
+    return it->second->line;
+  }
+
+  ShapedLine result{};
+  const auto style_idx = static_cast<std::size_t>(style);
+  const std::uint8_t primary_id = impl_->primary_id_for(style, px);
+  const std::uint8_t cjk_id = style_idx < impl_->cjk_fallback.size() ? impl_->cjk_fallback[style_idx] : kNoFace;
+  const std::uint8_t sym_id = impl_->symbol_fallback;
+  const bool wants_italic = (style == FontStyle::italic || style == FontStyle::bold_italic);
+
+  auto pick_face_key = [&](char32_t cp) -> std::uint8_t {
+    std::uint8_t chosen = primary_id;
+    if (FaceSlot* ps = impl_->face_slot(primary_id);
+        ps == nullptr || ps->ft == nullptr || FT_Get_Char_Index(ps->ft, static_cast<FT_ULong>(cp)) == 0U) {
+      if (FaceSlot* cs = impl_->face_slot(cjk_id);
+          cs != nullptr && cs->ft != nullptr && FT_Get_Char_Index(cs->ft, static_cast<FT_ULong>(cp)) != 0U) {
+        chosen = cjk_id;
+      } else if (FaceSlot* ss = impl_->face_slot(sym_id);
+                 ss != nullptr && ss->ft != nullptr && FT_Get_Char_Index(ss->ft, static_cast<FT_ULong>(cp)) != 0U) {
+        chosen = sym_id;
+      }
+    }
+    if (chosen == kNoFace) {
+      return kNoFace;
+    }
+    if (wants_italic) {
+      if (FaceSlot* s = impl_->face_slot(chosen); s != nullptr && s->ft != nullptr &&
+                                                  (s->ft->style_flags & FT_STYLE_FLAG_ITALIC) == 0) {
+        chosen = static_cast<std::uint8_t>(chosen | kSyntheticItalicMask);
+      }
+    }
+    return chosen;
+  };
+
+  // Segment UTF-8 into runs of identical face_key, skipping CR/LF.
+  struct Run {
+    std::size_t start{0};
+    std::size_t end{0};
+    std::uint8_t face_key{kNoFace};
+  };
+  std::vector<Run> runs;
+  std::size_t pos = 0;
+  while (pos < utf8.size()) {
+    char32_t cp = 0;
+    const std::size_t len = decode_utf8_codepoint(utf8, pos, cp);
+    if (len == 0U) {
+      break;
+    }
+    if (cp == U'\n' || cp == U'\r') {
+      pos += len;
+      continue;
+    }
+    const std::uint8_t fk = pick_face_key(cp);
+    if (fk != kNoFace) {
+      if (!runs.empty() && runs.back().face_key == fk && runs.back().end == pos) {
+        runs.back().end = pos + len;
+      } else {
+        runs.push_back(Run{.start = pos, .end = pos + len, .face_key = fk});
+      }
+    }
+    pos += len;
+  }
+
+  // OpenType feature sets: Inter disables calt globally and enables tnum on numeric spans (digits,
+  // 03:47, 99.5, -4.2) so prose spaces & identifier hyphens (`file-write`) stay proportional;
+  // Mono disables ligatures.
+  static constexpr std::array<hb_feature_t, 2> kMonoFeatures = {{
+      hb_feature_t{HB_TAG('c', 'a', 'l', 't'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END},
+      hb_feature_t{HB_TAG('l', 'i', 'g', 'a'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END},
+  }};
+
+  const std::vector<ByteSpan> tnum_ranges = numeric_tnum_ranges(utf8);
+  std::vector<hb_feature_t> inter_features;
+  inter_features.reserve(1U + tnum_ranges.size());
+  inter_features.push_back(hb_feature_t{HB_TAG('c', 'a', 'l', 't'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END});
+  for (const ByteSpan& span : tnum_ranges) {
+    inter_features.push_back(hb_feature_t{HB_TAG('t', 'n', 'u', 'm'), 1U, span.start, span.end});
+  }
+
+  const std::vector<std::uint32_t> gaps = cjk_latin_gaps(utf8);
+  std::size_t next_gap_idx = 0U;
+  const float gap_logical = 0.20F * size_pt;
+  const float tracking_logical = inter_tracking_em(size_pt) * size_pt;
+  const float inv_64_dpr = 1.0F / (64.0F * dpr_);
+
+  float pen_x = 0.0F;
+  for (std::size_t r = 0U; r < runs.size(); ++r) {
+    const Run& run = runs[r];
+    FaceSlot* slot = impl_->face_slot(run.face_key);
+    if (slot == nullptr || slot->hb == nullptr) {
+      continue;
+    }
+    impl_->ensure_face_px(*slot, px);
+
+    hb_buffer_t* buf = impl_->hb_buf;
+    hb_buffer_reset(buf);
+    hb_buffer_add_utf8(buf,
+                       utf8.data(),
+                       static_cast<int>(utf8.size()),
+                       static_cast<unsigned int>(run.start),
+                       static_cast<int>(run.end - run.start));
+    hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
+    hb_buffer_guess_segment_properties(buf);
+
+    if (slot->is_inter) {
+      hb_shape(slot->hb, buf, inter_features.data(), static_cast<unsigned int>(inter_features.size()));
+    } else if (slot->is_mono) {
+      hb_shape(slot->hb, buf, kMonoFeatures.data(), static_cast<unsigned int>(kMonoFeatures.size()));
+    } else {
+      hb_shape(slot->hb, buf, nullptr, 0U);
+    }
+
+    unsigned int count = 0U;
+    const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buf, &count);
+    const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buf, &count);
+    result.glyphs.reserve(result.glyphs.size() + count);
+
+    for (unsigned int i = 0U; i < count; ++i) {
+      const std::uint32_t cluster = infos[i].cluster;
+      while (next_gap_idx < gaps.size() && gaps[next_gap_idx] < cluster) {
+        ++next_gap_idx;
+      }
+      if (next_gap_idx < gaps.size() && gaps[next_gap_idx] == cluster) {
+        pen_x += gap_logical;
+        ++next_gap_idx;
+      }
+
+      float adv = static_cast<float>(positions[i].x_advance) * inv_64_dpr;
+      // Apply Inter dynamic tracking between glyphs within an Inter run (not after the final glyph of the line).
+      const bool has_next_glyph = (i + 1U < count) || (r + 1U < runs.size());
+      if (slot->is_inter && has_next_glyph && adv > 0.0F) {
+        adv = std::max(0.0F, adv + tracking_logical);
+      }
+
+      result.glyphs.push_back(ShapedGlyph{
+          .glyph = infos[i].codepoint,
+          .face = run.face_key,
+          .x = pen_x,
+          .x_offset = static_cast<float>(positions[i].x_offset) * inv_64_dpr,
+          .y_offset = -static_cast<float>(positions[i].y_offset) * inv_64_dpr,
+          .advance = adv,
+          .cluster = cluster,
+      });
+      pen_x += adv;
+    }
+  }
+  result.width = pen_x;
+
+  if (impl_->shaped_lru.size() >= kShapedCacheCapacity) {
+    const ShapedKey evict_key = impl_->shaped_lru.back().key;
+    impl_->shaped_index.erase(evict_key);
+    impl_->shaped_lru.pop_back();
+  }
+  impl_->shaped_lru.push_front(Impl::ShapedEntry{.key = key, .line = std::move(result)});
+  impl_->shaped_index[key] = impl_->shaped_lru.begin();
+  return impl_->shaped_lru.front().line;
+}
+
+const GlyphEntry*
+FontAtlas::get_glyph_by_id(std::uint8_t face_key, std::uint32_t glyph_id, std::uint32_t px_size, std::uint8_t subpx_bin) {
+  const std::uint64_t key = make_glyph_key(face_key, subpx_bin, px_size, glyph_id);
   if (const auto it = cache_.find(key); it != cache_.end()) {
     return &it->second;
   }
 
-  const auto idx = static_cast<std::size_t>(style);
-  FT_Face primary = impl_ ? impl_->primary_for(style, px_size) : nullptr;
-  FT_Face cjk = (impl_ && idx < impl_->cjk_fallback.size()) ? impl_->cjk_fallback[idx] : nullptr;
-
-  FT_Face chosen = primary;
-  FT_UInt glyph_index = (chosen != nullptr) ? FT_Get_Char_Index(chosen, static_cast<FT_ULong>(cp)) : 0U;
-
-  if (glyph_index == 0U && cjk != nullptr && cjk != chosen) {
-    const FT_UInt fb_index = FT_Get_Char_Index(cjk, static_cast<FT_ULong>(cp));
-    if (fb_index != 0U) {
-      chosen = cjk;
-      glyph_index = fb_index;
-    }
+  FaceSlot* slot = impl_ ? impl_->face_slot(face_key) : nullptr;
+  if (slot == nullptr || slot->ft == nullptr) {
+    return nullptr;
   }
-  if (glyph_index == 0U && impl_->symbol_fallback != nullptr && impl_->symbol_fallback != chosen) {
-    const FT_UInt sym_index = FT_Get_Char_Index(impl_->symbol_fallback, static_cast<FT_ULong>(cp));
-    if (sym_index != 0U) {
-      chosen = impl_->symbol_fallback;
-      glyph_index = sym_index;
+  impl_->ensure_face_px(*slot, px_size);
+  FT_Face face = slot->ft;
+
+  const bool synthetic_italic = (face_key & kSyntheticItalicMask) != 0U;
+  FT_Error err = FT_Load_Glyph(face, glyph_id, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT);
+  if (err == 0 && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+    if (synthetic_italic) {
+      FT_Matrix slant{0x10000L, 0x03666L, 0L, 0x10000L};
+      FT_Outline_Transform(&face->glyph->outline, &slant);
     }
+    if (subpx_bin != 0U) {
+      // Shift outline by subpx_bin / 4 physical pixels (16 units in 26.6 fixed point).
+      FT_Outline_Translate(&face->glyph->outline, static_cast<FT_Pos>(subpx_bin) * 16L, 0L);
+    }
+    err = FT_Render_Glyph(face->glyph, FT_RENDER_MODE_LIGHT);
+  } else {
+    err = FT_Load_Glyph(face, glyph_id, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT);
   }
-  if (chosen == nullptr) {
+  if (err != 0) {
     return nullptr;
   }
 
-  // Synthesize crisp 12-degree italic slant when falling back to a non-italic CJK/symbol face.
-  const bool wants_italic = (style == FontStyle::italic || style == FontStyle::bold_italic);
-  const bool synthetic_italic = wants_italic && ((chosen->style_flags & FT_STYLE_FLAG_ITALIC) == 0);
-  if (synthetic_italic) {
-    FT_Matrix slant{0x10000L, 0x03666L, 0L, 0x10000L};
-    FT_Set_Transform(chosen, &slant, nullptr);
-  }
-
-  FT_Set_Pixel_Sizes(chosen, 0U, px_size);
-  const FT_Error load_err = FT_Load_Glyph(chosen, glyph_index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT);
-  if (synthetic_italic) {
-    FT_Set_Transform(chosen, nullptr, nullptr);
-  }
-  if (load_err != 0) {
-    return nullptr;
-  }
-
-  const FT_GlyphSlot slot = chosen->glyph;
-  const FT_Bitmap& bmp = slot->bitmap;
+  const FT_GlyphSlot gslot = face->glyph;
+  const FT_Bitmap& bmp = gslot->bitmap;
   const std::uint32_t gw = bmp.width;
   const std::uint32_t gh = bmp.rows;
 
   GlyphEntry entry{};
-  entry.bearing_x = static_cast<float>(slot->bitmap_left) / dpr_;
-  entry.bearing_y = static_cast<float>(slot->bitmap_top) / dpr_;
-  entry.width = static_cast<float>(gw) / dpr_;
-  entry.height = static_cast<float>(gh) / dpr_;
-  entry.advance = static_cast<float>(slot->advance.x >> 6) / dpr_;
+  entry.bitmap_left_px = gslot->bitmap_left;
+  entry.bitmap_top_px = gslot->bitmap_top;
+  entry.bitmap_w_px = gw;
+  entry.bitmap_h_px = gh;
 
   if (gw > 0U && gh > 0U && gw + 4U < atlas_w_ && gh + 4U < atlas_h_) {
     if (pen_x_ + gw + 2U >= atlas_w_) {
@@ -473,7 +721,9 @@ const GlyphEntry* FontAtlas::get_glyph(FontStyle style, std::uint32_t px_size, c
       row_h_ = 0U;
     }
     if (pen_y_ + gh + 2U >= atlas_h_) {
-      reset_atlas();
+      // Never reset mid-frame (would invalidate already-emitted glyph UVs); defer to next begin_frame().
+      atlas_overflowed_ = true;
+      return nullptr;
     }
 
     const std::ptrdiff_t pitch = bmp.pitch;
@@ -492,6 +742,8 @@ const GlyphEntry* FontAtlas::get_glyph(FontStyle style, std::uint32_t px_size, c
     entry.u1 = static_cast<float>(pen_x_ + gw) * inv_w;
     entry.v1 = static_cast<float>(pen_y_ + gh) * inv_h;
 
+    dirty_y0_ = std::min(dirty_y0_, pen_y_);
+    dirty_y1_ = std::max(dirty_y1_, pen_y_ + gh);
     pen_x_ += gw + 2U;
     row_h_ = std::max(row_h_, gh);
     dirty_ = true;
@@ -501,21 +753,38 @@ const GlyphEntry* FontAtlas::get_glyph(FontStyle style, std::uint32_t px_size, c
   return &it->second;
 }
 
-float FontAtlas::measure_text(std::string_view utf8, float size_pt, FontStyle style) {
-  const std::uint32_t px = pt_to_px(size_pt, dpr_);
-  float w = 0.0F;
-  std::size_t pos = 0;
-  while (pos < utf8.size()) {
-    char32_t cp = 0;
-    pos += decode_utf8(utf8, pos, cp);
-    if (cp == U'\n' || cp == U'\r') {
-      continue;
-    }
-    if (const auto* g = get_glyph(style, px, cp)) {
-      w += g->advance;
-    }
+void FontAtlas::emit_shaped_glyph(DrawList& dl,
+                                  const ShapedGlyph& g,
+                                  float origin_x,
+                                  float baseline_y,
+                                  std::uint32_t px_size,
+                                  Color color,
+                                  float gamma) {
+  const float phys_x = (origin_x + g.x + g.x_offset) * dpr_;
+  const float phys_y = (baseline_y + g.y_offset) * dpr_;
+
+  const float q = std::floor(phys_x * 4.0F + 0.5F);
+  const int int_phys_x = static_cast<int>(std::floor(q * 0.25F));
+  const auto subpx_bin = static_cast<std::uint8_t>(static_cast<int>(q) - int_phys_x * 4);
+  const int int_phys_y = static_cast<int>(std::round(phys_y));
+
+  const GlyphEntry* entry = get_glyph_by_id(g.face, g.glyph, px_size, subpx_bin);
+  if (entry == nullptr || entry->bitmap_w_px == 0U || entry->bitmap_h_px == 0U) {
+    return;
   }
-  return w;
+
+  const float inv_dpr = 1.0F / dpr_;
+  const Rect r{
+      static_cast<float>(int_phys_x + entry->bitmap_left_px) * inv_dpr,
+      static_cast<float>(int_phys_y - entry->bitmap_top_px) * inv_dpr,
+      static_cast<float>(entry->bitmap_w_px) * inv_dpr,
+      static_cast<float>(entry->bitmap_h_px) * inv_dpr,
+  };
+  dl.glyph(r, entry->u0, entry->v0, entry->u1, entry->v1, color, gamma);
+}
+
+float FontAtlas::measure_text(std::string_view utf8, float size_pt, FontStyle style) {
+  return shape_line(utf8, size_pt, style).width;
 }
 
 float FontAtlas::draw_text_baseline(DrawList& dl,
@@ -532,63 +801,50 @@ float FontAtlas::draw_text_baseline(DrawList& dl,
   }
   const std::uint32_t px = pt_to_px(size_pt, dpr_);
   const float gamma = text_gamma_for(color);
+  const ShapedLine& shaped = shape_line(utf8, size_pt, style);
 
-  bool truncate_with_ellipsis = false;
-  float ellipsis_w = 0.0F;
-  if (max_width > 0.0F && ellipsis) {
-    const float full_w = measure_text(utf8, size_pt, style);
-    if (full_w > max_width + 0.25F) {
-      truncate_with_ellipsis = true;
-      ellipsis_w = measure_text("…", size_pt, style);
+  if (max_width <= 0.0F || shaped.width <= max_width + 0.25F) {
+    for (const auto& g : shaped.glyphs) {
+      emit_shaped_glyph(dl, g, x, baseline_y, px, color, gamma);
     }
+    return shaped.width;
   }
 
-  float cursor_x = x;
-  std::size_t pos = 0;
-  while (pos < utf8.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8(utf8, pos, cp);
-    pos += len;
-    if (cp == U'\n' || cp == U'\r') {
-      continue;
+  const ShapedLine* ellipsis_line = ellipsis ? &shape_line("…", size_pt, style) : nullptr;
+  const float ellipsis_w = ellipsis_line != nullptr ? ellipsis_line->width : 0.0F;
+  const float limit = std::max(0.0F, max_width - ellipsis_w);
+
+  // Copy shaped glyphs only if ellipsis shaping could have evicted `shaped` (cannot happen at capacity 4096,
+  // but re-fetching or capturing the cutoff index first is clean and zero-risk).
+  const ShapedLine& active = shape_line(utf8, size_pt, style);
+  float drawn_w = 0.0F;
+  std::size_t i = 0U;
+  while (i < active.glyphs.size()) {
+    const std::uint32_t cluster = active.glyphs[i].cluster;
+    std::size_t j = i;
+    float cluster_end_x = active.glyphs[i].x;
+    while (j < active.glyphs.size() && active.glyphs[j].cluster == cluster) {
+      cluster_end_x = active.glyphs[j].x + active.glyphs[j].advance;
+      ++j;
     }
-    const auto* g = get_glyph(style, px, cp);
-    if (g == nullptr) {
-      continue;
-    }
-    const float limit = truncate_with_ellipsis ? std::max(0.0F, max_width - ellipsis_w) : max_width;
-    if (max_width > 0.0F && (cursor_x - x) + g->advance > limit + 0.01F) {
-      if (truncate_with_ellipsis) {
-        if (const auto* eg = get_glyph(style, px, U'\u2026')) {
-          if (eg->width > 0.0F && eg->height > 0.0F) {
-            dl.glyph(Rect{std::round(cursor_x + eg->bearing_x),
-                          std::round(baseline_y - eg->bearing_y),
-                          eg->width,
-                          eg->height},
-                     eg->u0,
-                     eg->v0,
-                     eg->u1,
-                     eg->v1,
-                     color,
-                     gamma);
-          }
-          cursor_x += eg->advance;
-        }
-      }
+    if (cluster_end_x > limit + 0.01F) {
       break;
     }
-    if (g->width > 0.0F && g->height > 0.0F) {
-      dl.glyph(Rect{std::round(cursor_x + g->bearing_x), std::round(baseline_y - g->bearing_y), g->width, g->height},
-               g->u0,
-               g->v0,
-               g->u1,
-               g->v1,
-               color,
-               gamma);
+    for (std::size_t k = i; k < j; ++k) {
+      emit_shaped_glyph(dl, active.glyphs[k], x, baseline_y, px, color, gamma);
     }
-    cursor_x += g->advance;
+    drawn_w = cluster_end_x;
+    i = j;
   }
-  return cursor_x - x;
+
+  if (ellipsis_line != nullptr) {
+    const ShapedLine& ell = shape_line("…", size_pt, style);
+    for (const auto& g : ell.glyphs) {
+      emit_shaped_glyph(dl, g, x + drawn_w, baseline_y, px, color, gamma);
+    }
+    drawn_w += ell.width;
+  }
+  return drawn_w;
 }
 
 float FontAtlas::draw_text(DrawList& dl,
@@ -643,70 +899,113 @@ std::vector<WrappedLine> FontAtlas::wrap_text(std::string_view utf8, float size_
     return lines;
   }
 
-  const std::uint32_t px = pt_to_px(size_pt, dpr_);
   const float limit = max_width > 20.0F ? max_width : 100000.0F;
 
-  std::string current;
-  std::size_t line_start = 0;
-  float cur_w = 0.0F;
-  std::size_t pos = 0;
-
-  while (pos < utf8.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8(utf8, pos, cp);
-    if (cp == U'\r') {
-      pos += len;
-      continue;
-    }
-    if (cp == U'\n') {
-      lines.push_back(
-          WrappedLine{.text = std::move(current), .byte_start = line_start, .byte_end = pos, .width = cur_w});
-      current.clear();
-      cur_w = 0.0F;
-      pos += len;
-      line_start = pos;
-      continue;
+  // Split by explicit hard newlines first, then wrap each hard line using its HarfBuzz-shaped cluster widths.
+  std::size_t seg_start = 0U;
+  while (seg_start <= utf8.size()) {
+    const std::size_t nl = utf8.find('\n', seg_start);
+    const std::size_t raw_end = (nl == std::string_view::npos) ? utf8.size() : nl;
+    std::size_t seg_end = raw_end;
+    if (seg_end > seg_start && utf8[seg_end - 1U] == '\r') {
+      --seg_end;
     }
 
-    const auto* g = get_glyph(style, px, cp);
-    const float adv = g != nullptr ? g->advance : size_pt * 0.5F;
-
-    if (!current.empty() && cur_w + adv > limit) {
-      if (!is_cjk_or_wide(cp)) {
-        const auto sp = current.rfind(' ');
-        if (sp != std::string::npos && sp > current.size() / 3U) {
-          std::string head = current.substr(0, sp);
-          std::string tail = current.substr(sp + 1);
-          const float head_w = measure_text(head, size_pt, style);
-          const std::size_t split_byte = line_start + sp;
-          lines.push_back(
-              WrappedLine{.text = std::move(head), .byte_start = line_start, .byte_end = split_byte, .width = head_w});
-          line_start = split_byte + 1;
-          current = std::move(tail);
-          cur_w = measure_text(current, size_pt, style);
-        } else {
-          lines.push_back(
-              WrappedLine{.text = std::move(current), .byte_start = line_start, .byte_end = pos, .width = cur_w});
-          current.clear();
-          cur_w = 0.0F;
-          line_start = pos;
-        }
+    const std::string_view hard_line = utf8.substr(seg_start, seg_end - seg_start);
+    if (hard_line.empty()) {
+      lines.push_back(WrappedLine{.text = {}, .byte_start = seg_start, .byte_end = seg_start, .width = 0.0F});
+    } else {
+      const ShapedLine& full_shaped = shape_line(hard_line, size_pt, style);
+      if (full_shaped.width <= limit) {
+        lines.push_back(WrappedLine{
+            .text = std::string{hard_line},
+            .byte_start = seg_start,
+            .byte_end = seg_end,
+            .width = full_shaped.width,
+        });
       } else {
-        lines.push_back(
-            WrappedLine{.text = std::move(current), .byte_start = line_start, .byte_end = pos, .width = cur_w});
-        current.clear();
-        cur_w = 0.0F;
-        line_start = pos;
+        // Extract cluster spans once for this hard line.
+        struct ClusterSpan {
+          std::size_t byte_start{0};
+          std::size_t byte_end{0};
+          float x0{0.0F};
+          float x1{0.0F};
+          char32_t cp{0};
+        };
+        std::vector<ClusterSpan> clusters;
+        clusters.reserve(full_shaped.glyphs.size());
+        std::size_t gi = 0U;
+        while (gi < full_shaped.glyphs.size()) {
+          const std::uint32_t c_start = full_shaped.glyphs[gi].cluster;
+          const float cx0 = full_shaped.glyphs[gi].x;
+          while (gi < full_shaped.glyphs.size() && full_shaped.glyphs[gi].cluster == c_start) {
+            ++gi;
+          }
+          const std::size_t c_end =
+              (gi < full_shaped.glyphs.size()) ? static_cast<std::size_t>(full_shaped.glyphs[gi].cluster) : hard_line.size();
+          const float cx1 = (gi < full_shaped.glyphs.size()) ? full_shaped.glyphs[gi].x : full_shaped.width;
+          char32_t cp = 0;
+          static_cast<void>(decode_utf8_codepoint(hard_line, c_start, cp));
+          clusters.push_back(ClusterSpan{.byte_start = c_start, .byte_end = c_end, .x0 = cx0, .x1 = cx1, .cp = cp});
+        }
+
+        std::size_t line_ci = 0U;
+        while (line_ci < clusters.size()) {
+          const float base_x = clusters[line_ci].x0;
+          std::size_t end_ci = line_ci;
+          std::size_t last_space_ci = std::string_view::npos;
+          while (end_ci < clusters.size()) {
+            const float w = clusters[end_ci].x1 - base_x;
+            if (end_ci > line_ci && w > limit) {
+              break;
+            }
+            if (clusters[end_ci].cp == U' ') {
+              last_space_ci = end_ci;
+            }
+            ++end_ci;
+          }
+
+          if (end_ci == clusters.size()) {
+            const std::size_t b0 = clusters[line_ci].byte_start;
+            const std::string_view slice = hard_line.substr(b0);
+            lines.push_back(WrappedLine{
+                .text = std::string{slice},
+                .byte_start = seg_start + b0,
+                .byte_end = seg_end,
+                .width = measure_text(slice, size_pt, style),
+            });
+            break;
+          }
+
+          // Prefer breaking at the last space past 1/3 of the current line for non-CJK overflow.
+          const bool overflow_cjk = is_cjk_or_wide(clusters[end_ci].cp);
+          std::size_t emit_end_byte = clusters[end_ci].byte_start;
+          std::size_t next_ci = end_ci;
+          if (!overflow_cjk && last_space_ci != std::string_view::npos &&
+              (last_space_ci - line_ci) > (end_ci - line_ci) / 3U) {
+            emit_end_byte = clusters[last_space_ci].byte_start;
+            next_ci = last_space_ci + 1U;
+          }
+
+          const std::size_t b0 = clusters[line_ci].byte_start;
+          const std::string_view slice = hard_line.substr(b0, emit_end_byte - b0);
+          lines.push_back(WrappedLine{
+              .text = std::string{slice},
+              .byte_start = seg_start + b0,
+              .byte_end = seg_start + emit_end_byte,
+              .width = measure_text(slice, size_pt, style),
+          });
+          line_ci = next_ci;
+        }
       }
     }
 
-    current.append(utf8.substr(pos, len));
-    cur_w += adv;
-    pos += len;
+    if (nl == std::string_view::npos) {
+      break;
+    }
+    seg_start = nl + 1U;
   }
 
-  lines.push_back(
-      WrappedLine{.text = std::move(current), .byte_start = line_start, .byte_end = utf8.size(), .width = cur_w});
   return lines;
 }
 
@@ -750,27 +1049,10 @@ TextBlockMetrics FontAtlas::draw_wrapped(DrawList& dl,
 
 std::size_t FontAtlas::hit_test_x(std::string_view utf8, float size_pt, FontStyle style, float local_x) {
   if (local_x <= 0.0F || utf8.empty()) {
-    return 0;
+    return 0U;
   }
-  const std::uint32_t px = pt_to_px(size_pt, dpr_);
-  float cursor = 0.0F;
-  std::size_t pos = 0;
-  while (pos < utf8.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8(utf8, pos, cp);
-    if (cp == U'\n' || cp == U'\r') {
-      pos += len;
-      continue;
-    }
-    const auto* g = get_glyph(style, px, cp);
-    const float adv = g != nullptr ? g->advance : 0.0F;
-    if (local_x < cursor + adv * 0.5F) {
-      return pos;
-    }
-    cursor += adv;
-    pos += len;
-  }
-  return utf8.size();
+  const ShapedLine& shaped = shape_line(utf8, size_pt, style);
+  return shaped_hit_test_x(shaped, utf8, local_x);
 }
 
 std::size_t FontAtlas::hit_test_x(std::string_view utf8, float size_pt, float local_x) {
@@ -778,8 +1060,11 @@ std::size_t FontAtlas::hit_test_x(std::string_view utf8, float size_pt, float lo
 }
 
 float FontAtlas::caret_x_for_offset(std::string_view utf8, std::size_t byte_offset, float size_pt, FontStyle style) {
-  const std::size_t clamped = std::min(byte_offset, utf8.size());
-  return measure_text(utf8.substr(0, clamped), size_pt, style);
+  if (byte_offset == 0U || utf8.empty()) {
+    return 0.0F;
+  }
+  const ShapedLine& shaped = shape_line(utf8, size_pt, style);
+  return shaped_caret_x(shaped, utf8, byte_offset);
 }
 
 }  // namespace orangutan::vkui

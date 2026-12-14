@@ -1,7 +1,7 @@
 # Build System
 
 Supported toolchain: **Linux**, **GCC 16.1+** (C++26 reflection), **xmake 3.1.1+**, system `libcurl` dev headers and `pkg-config`.
-The pure-Vulkan native desktop (`orangutan-desktop`) additionally requires system `SDL3`, `FreeType2`, `Fontconfig`, `libpng16`, and a Vulkan driver (`libvulkan`).
+The pure-Vulkan native desktop (`orangutan-desktop`) additionally requires system `SDL3`, `FreeType2`, `HarfBuzz`, `Fontconfig`, `libpng16`, and a Vulkan driver (`libvulkan`).
 
 ## Common Commands
 
@@ -19,7 +19,7 @@ xmake f -y -m debug --sanitizers=y
 xmake build -j4 && xmake test -j4
 
 # Opt-in pure-Vulkan native desktop, channel hosts & evaluations
-xmake build -j4 orangutan-desktop # requires system SDL3, FreeType2, Fontconfig, libpng16, libvulkan
+xmake build -j4 orangutan-desktop # requires system SDL3, FreeType2, HarfBuzz, Fontconfig, libpng16, libvulkan
 xmake build -j4 oran-telegram
 xmake build -j4 oran-qq-login     # requires system libqrencode 4.1.1
 xmake build -j4 eval-context eval-qq

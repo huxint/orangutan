@@ -20,6 +20,7 @@
 #include "markdown_ast.hpp"
 #include "motion.hpp"
 #include "text_editor.hpp"
+#include "text_shaping.hpp"
 
 namespace md = orangutan::vkui::md;
 using orangutan::vkui::ByteRange;
@@ -1530,4 +1531,81 @@ TEST_CASE("lerp_theme interpolates all Theme colors, syntax tokens, and chart_co
     REQUIRE(rev0.dark);
     REQUIRE_FALSE(rev1.dark);
   }
+}
+
+TEST_CASE("numeric_tnum_ranges scopes tnum to digits and numeric separators without touching prose",
+          "[unit][desktop-core][shaping]") {
+  using namespace orangutan::vkui;
+
+  REQUIRE(numeric_tnum_ranges("file-write permission").empty());
+  REQUIRE(numeric_tnum_ranges("03:47 PM") == std::vector<ByteSpan>{{0U, 5U}});
+  // '·' (U+00B7) is 2 UTF-8 bytes: "483K " (5) + "·" (2) + " " (1) = 8
+  REQUIRE(numeric_tnum_ranges("483K · 99.5% cache") == std::vector<ByteSpan>{{0U, 3U}, {8U, 12U}});
+  REQUIRE(numeric_tnum_ranges("delta -4.2 (+12%)") == std::vector<ByteSpan>{{6U, 10U}, {12U, 15U}});
+  // Identifier hyphens stay proportional; only the digits get tnum.
+  REQUIRE(numeric_tnum_ranges("opus-4-6") == std::vector<ByteSpan>{{5U, 6U}, {7U, 8U}});
+}
+
+TEST_CASE("cjk_latin_gaps locates CJK-Latin boundaries without false positives on spaces, punctuation, or emoji",
+          "[unit][desktop-core][shaping]") {
+  using namespace orangutan::vkui;
+
+  SECTION("inserts gaps at direct CJK-Latin and CJK-digit transitions") {
+    // "已接入" = 9 UTF-8 bytes
+    REQUIRE(cjk_latin_gaps("已接入desktop") == std::vector<std::uint32_t>{9U});
+    // "共" = 3 bytes, "3" = 1 byte
+    REQUIRE(cjk_latin_gaps("共3个") == std::vector<std::uint32_t>{3U, 4U});
+    REQUIRE(cjk_latin_gaps("Git仓库") == std::vector<std::uint32_t>{3U});
+  }
+
+  SECTION("ignores existing whitespace, CJK punctuation, and emoji") {
+    REQUIRE(cjk_latin_gaps("已接入 desktop").empty());
+    REQUIRE(cjk_latin_gaps("「Hello」").empty());
+    REQUIRE(cjk_latin_gaps("Hello。世界").empty());
+    REQUIRE(cjk_latin_gaps("16/16 suites").empty());
+    // "🚀" = 4 bytes, "Hello" = 5 bytes -> boundary before "世" is byte 9
+    REQUIRE(cjk_latin_gaps("🚀Hello世界") == std::vector<std::uint32_t>{9U});
+  }
+}
+
+TEST_CASE("inter_tracking_em matches Inter official dynamic metrics curve", "[unit][desktop-core][shaping]") {
+  using namespace orangutan::vkui;
+
+  // Values independently derived from Inter dynamic metrics table (rsms.me/inter/dynmetrics).
+  REQUIRE(inter_tracking_em(11.0F) == Catch::Approx(0.0048F).margin(0.001F));
+  REQUIRE(inter_tracking_em(14.0F) == Catch::Approx(-0.0062F).margin(0.001F));
+  REQUIRE(inter_tracking_em(16.0F) == Catch::Approx(-0.0110F).margin(0.001F));
+  REQUIRE(inter_tracking_em(20.0F) == Catch::Approx(-0.0167F).margin(0.001F));
+  REQUIRE(inter_tracking_em(24.0F) == Catch::Approx(-0.0195F).margin(0.001F));
+
+  REQUIRE(inter_tracking_em(11.0F) > inter_tracking_em(14.0F));
+  REQUIRE(inter_tracking_em(14.0F) > inter_tracking_em(20.0F));
+  REQUIRE(inter_tracking_em(20.0F) > inter_tracking_em(24.0F));
+}
+
+TEST_CASE("shaped_caret_x and shaped_hit_test_x respect UTF-8 clusters and gaps", "[unit][desktop-core][shaping]") {
+  using namespace orangutan::vkui;
+
+  // "共3个": cluster 0 (x=0, adv=14), gap +2.8, cluster 3 (x=16.8, adv=8), gap +2.8, cluster 4 (x=27.6, adv=14)
+  const std::string text = "共3个";
+  ShapedLine line{};
+  line.glyphs = {
+      ShapedGlyph{.glyph = 1, .face = 1, .x = 0.0F, .advance = 14.0F, .cluster = 0U},
+      ShapedGlyph{.glyph = 2, .face = 0, .x = 16.8F, .advance = 8.0F, .cluster = 3U},
+      ShapedGlyph{.glyph = 3, .face = 1, .x = 27.6F, .advance = 14.0F, .cluster = 4U},
+  };
+  line.width = 41.6F;
+
+  REQUIRE(shaped_caret_x(line, text, 0U) == Catch::Approx(0.0F));
+  REQUIRE(shaped_caret_x(line, text, 3U) == Catch::Approx(16.8F));
+  REQUIRE(shaped_caret_x(line, text, 4U) == Catch::Approx(27.6F));
+  REQUIRE(shaped_caret_x(line, text, text.size()) == Catch::Approx(41.6F));
+
+  REQUIRE(shaped_hit_test_x(line, text, -5.0F) == 0U);
+  REQUIRE(shaped_hit_test_x(line, text, 5.0F) == 0U);
+  REQUIRE(shaped_hit_test_x(line, text, 10.0F) == 3U);
+  REQUIRE(shaped_hit_test_x(line, text, 19.0F) == 3U);
+  REQUIRE(shaped_hit_test_x(line, text, 23.0F) == 4U);
+  REQUIRE(shaped_hit_test_x(line, text, 36.0F) == text.size());
+  REQUIRE(shaped_hit_test_x(line, text, 99.0F) == text.size());
 }

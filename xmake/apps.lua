@@ -13,13 +13,13 @@ target("orangutan")
 target_end()
 
 -- Opt-in pure C++26 + Vulkan native Personal Agent desktop application.
--- Uses system SDL3, FreeType2, Fontconfig, libpng16, and dynamically loaded libvulkan.
+-- Uses system SDL3, FreeType2, HarfBuzz, Fontconfig, libpng16, and dynamically loaded libvulkan.
 target("orangutan-desktop")
     set_kind("binary")
     set_group("oran-apps")
     set_default(false)
     add_includedirs(path.join(root, "include"), path.join(root, "apps/personal"))
-    add_sysincludedirs("/usr/include/freetype2", "/usr/include/libpng16")
+    add_sysincludedirs("/usr/include/freetype2", "/usr/include/harfbuzz", "/usr/include/libpng16")
     add_cxxflags("--embed-dir=" .. path.join(root, "apps/desktop-vk/fonts"), { force = true })
     add_files(
         path.join(root, "apps/desktop-vk/*.cpp"),
@@ -28,7 +28,7 @@ target("orangutan-desktop")
     )
     add_deps("oran-bootstrap")
     add_packages("nlohmann_json", "libsodium")
-    add_syslinks("SDL3", "freetype", "fontconfig", "png16", "dl")
+    add_syslinks("SDL3", "freetype", "harfbuzz", "fontconfig", "png16", "dl")
     set_pcxxheader(path.join(root, "include/oran/_pch.hpp"))
 target_end()
 

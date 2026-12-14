@@ -29,5 +29,6 @@ review as an initial dependency. `make ci` checks manifest/document agreement.
 | --- | --- | --- |
 | `libvulkan` (dynamically loaded) | Pure Vulkan 1.0 UI SDF & real-time 3D PBR raymarched companion rendering | Apache-2.0 |
 | `SDL3` | Native Wayland/X11 windowing, Vulkan surface creation, HiDPI, clipboard & CJK IME | Zlib |
-| `FreeType2` & `Fontconfig` | CJK/Latin/Mono glyph rasterization & system font discovery | FTL / MIT |
+| `FreeType2` & `Fontconfig` | CJK/Latin/Mono glyph rasterization & system CJK/symbol font discovery | FTL / MIT |
+| `HarfBuzz` | OpenType text shaping (`tnum` tabular numerals, GPOS kerning, cluster carets); private to `font_atlas.cpp`, estimated under 0.1 s/TU | Old MIT |
 | `libpng16` | Headless `--screenshot` PNG export for visual verification | libpng |

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "primitives.hpp"
+#include "text_shaping.hpp"
 
 namespace orangutan::vkui {
 
@@ -45,11 +46,10 @@ struct GlyphEntry {
   float v0{0.0F};
   float u1{0.0F};
   float v1{0.0F};
-  float bearing_x{0.0F};
-  float bearing_y{0.0F};
-  float width{0.0F};
-  float height{0.0F};
-  float advance{0.0F};
+  std::int32_t bitmap_left_px{0};
+  std::int32_t bitmap_top_px{0};
+  std::uint32_t bitmap_w_px{0};
+  std::uint32_t bitmap_h_px{0};
 };
 
 struct TextBlockMetrics {
@@ -88,7 +88,7 @@ public:
   }
   [[nodiscard]] float line_height(float size_pt, FontStyle style);
 
-  // Primary multi-style text measurement, rendering, wrapping, and caret hit-testing.
+  // Primary HarfBuzz-shaped multi-style text measurement, rendering, wrapping, and caret hit-testing.
   [[nodiscard]] float measure_text(std::string_view utf8, float size_pt, FontStyle style = FontStyle::regular);
   float draw_text(DrawList& dl,
                   float x,
@@ -149,8 +149,28 @@ public:
   [[nodiscard]] bool dirty() const noexcept {
     return dirty_;
   }
+  [[nodiscard]] std::uint32_t dirty_row_start() const noexcept {
+    return dirty_y0_;
+  }
+  [[nodiscard]] std::uint32_t dirty_row_end() const noexcept {
+    return dirty_y1_;
+  }
   void clear_dirty() noexcept {
     dirty_ = false;
+    dirty_y0_ = atlas_h_;
+    dirty_y1_ = 0U;
+  }
+  [[nodiscard]] bool atlas_overflowed() const noexcept {
+    return atlas_overflowed_;
+  }
+  [[nodiscard]] std::size_t glyph_count() const noexcept {
+    return cache_.size();
+  }
+  [[nodiscard]] float atlas_utilization() const noexcept {
+    if (atlas_h_ == 0U) {
+      return 0.0F;
+    }
+    return std::min(1.0F, static_cast<float>(pen_y_ + row_h_) / static_cast<float>(atlas_h_));
   }
   [[nodiscard]] const std::vector<std::uint8_t>& pixels() const noexcept {
     return pixels_;
@@ -173,7 +193,16 @@ private:
   std::unique_ptr<Impl> impl_;
 
   void reset_atlas();
-  [[nodiscard]] const GlyphEntry* get_glyph(FontStyle style, std::uint32_t px_size, char32_t cp);
+  [[nodiscard]] const ShapedLine& shape_line(std::string_view utf8, float size_pt, FontStyle style);
+  [[nodiscard]] const GlyphEntry*
+  get_glyph_by_id(std::uint8_t face_key, std::uint32_t glyph_id, std::uint32_t px_size, std::uint8_t subpx_bin);
+  void emit_shaped_glyph(DrawList& dl,
+                         const ShapedGlyph& g,
+                         float origin_x,
+                         float baseline_y,
+                         std::uint32_t px_size,
+                         Color color,
+                         float gamma);
 
   float dpr_{1.0F};
   std::uint32_t atlas_w_{kDefaultAtlasWidth};
@@ -181,8 +210,11 @@ private:
   std::uint32_t pen_x_{2U};
   std::uint32_t pen_y_{2U};
   std::uint32_t row_h_{0U};
+  std::uint32_t dirty_y0_{0U};
+  std::uint32_t dirty_y1_{kDefaultAtlasHeight};
   std::uint64_t generation_{1U};
   bool dirty_{true};
+  bool atlas_overflowed_{false};
   std::vector<std::uint8_t> pixels_;
   std::unordered_map<std::uint64_t, GlyphEntry> cache_;
   std::unordered_map<std::uint64_t, FontMetrics> metrics_cache_;

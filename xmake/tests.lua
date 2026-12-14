@@ -62,7 +62,8 @@ target("test-desktop-core")
     add_files(
         path.join(root, "tests/test_desktop_core.cpp"),
         path.join(root, "apps/desktop-vk/markdown_ast.cpp"),
-        path.join(root, "apps/desktop-vk/text_editor.cpp")
+        path.join(root, "apps/desktop-vk/text_editor.cpp"),
+        path.join(root, "apps/desktop-vk/text_shaping.cpp")
     )
     add_packages("catch2")
     add_tests("default", { runargs = { "--reporter=console", "--verbosity=normal" } })

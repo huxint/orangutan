@@ -1187,8 +1187,25 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
     return true;
   }
   const auto& px = atlas.pixels();
-  const std::size_t copy_bytes = std::min<std::size_t>(px.size(), static_cast<std::size_t>(atlas_staging_bytes_));
-  std::memcpy(atlas_staging_mapped_, px.data(), copy_bytes);
+  const std::uint32_t y0 = atlas_initialized_ ? std::min(atlas.dirty_row_start(), atlas_height_) : 0U;
+  const std::uint32_t y1 = atlas_initialized_ ? std::min(atlas.dirty_row_end(), atlas_height_) : atlas_height_;
+  if (atlas_initialized_ && y1 <= y0) {
+    atlas.clear_dirty();
+    return true;
+  }
+
+  const std::size_t row_offset = static_cast<std::size_t>(y0) * static_cast<std::size_t>(atlas_width_);
+  const std::size_t row_bytes = static_cast<std::size_t>(y1 - y0) * static_cast<std::size_t>(atlas_width_);
+  const std::size_t avail_src = row_offset < px.size() ? (px.size() - row_offset) : 0U;
+  const std::size_t avail_dst = row_offset < static_cast<std::size_t>(atlas_staging_bytes_)
+                                    ? (static_cast<std::size_t>(atlas_staging_bytes_) - row_offset)
+                                    : 0U;
+  const std::size_t copy_bytes = std::min({row_bytes, avail_src, avail_dst});
+  if (copy_bytes == 0U) {
+    atlas.clear_dirty();
+    return true;
+  }
+  std::memcpy(static_cast<std::uint8_t*>(atlas_staging_mapped_) + row_offset, px.data() + row_offset, copy_bytes);
 
   VkImageMemoryBarrier to_dst{};
   to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1214,8 +1231,10 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
                            &to_dst);
 
   VkBufferImageCopy region{};
+  region.bufferOffset = static_cast<VkDeviceSize>(row_offset);
   region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.imageExtent = VkExtent3D{atlas_width_, atlas_height_, 1U};
+  region.imageOffset = VkOffset3D{0, static_cast<std::int32_t>(y0), 0};
+  region.imageExtent = VkExtent3D{atlas_width_, y1 - y0, 1U};
   vk_.cmd_copy_buffer_to_image(cmd, atlas_staging_buf_, atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
   VkImageMemoryBarrier to_read{};
