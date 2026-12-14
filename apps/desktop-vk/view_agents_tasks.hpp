@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 
 #include "agent_bridge.hpp"
 #include "desktop_model.hpp"
@@ -49,6 +50,7 @@ struct TasksViewState {
   TextEditor new_task_title{true};
   CompanionId new_task_assignee{CompanionId::scout};
   float split_ratio{0.38F};
+  std::unordered_map<std::string, bool> trace_expanded{};
 };
 
 /// Render the split-pane Multi-Agent Tasks & Coding Threads board with approval guard and Markdown detail.
