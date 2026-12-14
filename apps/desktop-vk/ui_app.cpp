@@ -2793,6 +2793,15 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   drag_initial_scroll_ = ctx.drag_initial_scroll;
   desired_cursor_ = ctx.desired_cursor;
 
+  if (motion_.has_active_motion() || toast_timer_ > 0.0F || active_drag_id_ != 0ULL || atlas.atlas_overflowed()) {
+    ctx.request_frame(FrameDemand::active);
+  }
+  if (snap.busy) {
+    ctx.request_frame(FrameDemand::ambient);
+  }
+  last_frame_demand_ = ctx.frame_demand;
+  last_rendered_revision_ = bridge_.revision();
+
   if (active_drag_id_ != 0ULL) {
     drag_started_during_press_ = true;
   }
@@ -2836,6 +2845,42 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
             th.line_strong.with_alpha(0.75F),
             1.0F);
   }
+}
+
+int DesktopApp::next_wait_timeout_ms(const FontAtlas& atlas) const noexcept {
+  if (last_frame_demand_ == FrameDemand::active || atlas.atlas_overflowed() ||
+      bridge_.revision() != last_rendered_revision_) {
+    return 0;
+  }
+  if (last_frame_demand_ == FrameDemand::ambient) {
+    return 33;  // ~30fps cap for subtle ambient mascot / pulse motion
+  }
+  // Idle: wake on OS/bridge events, caret blink (530ms), or relative timestamps (1000ms).
+  const bool has_focused_editor = (active_focus_id_ == kChatComposerFocusId || active_focus_id_ == kChatSearchFocusId ||
+                                   palette_open_);
+  return has_focused_editor ? 530 : 1000;
+}
+
+void DesktopApp::record_frame_time_ms(float ms) noexcept {
+  if (!std::isfinite(ms) || ms < 0.0F) {
+    return;
+  }
+  frame_times_ms_[frame_time_cursor_] = ms;
+  frame_time_cursor_ = (frame_time_cursor_ + 1U) % frame_times_ms_.size();
+  if (frame_time_count_ < frame_times_ms_.size()) {
+    ++frame_time_count_;
+  }
+}
+
+std::vector<float> DesktopApp::recent_frame_times_ms() const {
+  std::vector<float> out;
+  out.reserve(frame_time_count_);
+  const std::size_t start =
+      frame_time_count_ < frame_times_ms_.size() ? 0U : frame_time_cursor_;
+  for (std::size_t i = 0U; i < frame_time_count_; ++i) {
+    out.push_back(frame_times_ms_[(start + i) % frame_times_ms_.size()]);
+  }
+  return out;
 }
 
 }  // namespace orangutan::vkui

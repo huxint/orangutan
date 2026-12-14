@@ -1471,6 +1471,14 @@ TEST_CASE("MotionStore handles first-frame snap, same-frame idempotency, active 
     REQUIRE(store.spring_count() == 1U);
     REQUIRE(store.smooth_count() == 1U);
   }
+
+  SECTION("set_reduced(true) snaps springs and smoothers immediately with zero active motion") {
+    store.set_reduced(true);
+    store.begin_frame(1.0F / 60.0F);
+    REQUIRE(store.spring(500ULL, 100.0F, kSpringGentle, false) == Catch::Approx(100.0F));
+    REQUIRE(store.smooth(501ULL, 1.0F, 8.0F, false) == Catch::Approx(1.0F));
+    REQUIRE_FALSE(store.has_active_motion());
+  }
 }
 
 TEST_CASE("lerp_theme interpolates all Theme colors, syntax tokens, and chart_colors across endpoints and midpoint",

@@ -229,6 +229,9 @@ void UiCtx::register_scroll_region(Rect viewport, ScrollState* state) {
   if (state == nullptr) {
     return;
   }
+  if (state->is_animating()) {
+    request_frame(FrameDemand::active);
+  }
   const Rect clipped = intersect_rect(viewport, current_clip());
   if (clipped.w <= 0.0F || clipped.h <= 0.0F) {
     return;
@@ -989,6 +992,9 @@ void draw_avatar_companion(UiCtx& ctx,
                            AgentOnlineStatus status) {
   if (size <= 0.0F) {
     return;
+  }
+  if (animate || bounce > 0.01F) {
+    ctx.request_frame(bounce > 0.01F ? FrameDemand::active : FrameDemand::ambient);
   }
   const float radius = size * 0.5F;
   const bool hovered = ctx.is_hovered(Rect{cx - radius, cy - radius, size, size});

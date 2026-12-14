@@ -139,6 +139,15 @@ public:
   void tick(float dt_sec);
   void render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr);
 
+  /// Event-driven wait timeout in milliseconds based on active animations, scrolls, streaming, and bridge revision.
+  [[nodiscard]] int next_wait_timeout_ms(const FontAtlas& atlas) const noexcept;
+
+  /// Record a rendered frame's wall duration (ms) into the rolling diagnostics ring buffer.
+  void record_frame_time_ms(float ms) noexcept;
+
+  /// Rolling frame time samples (most recent up to 120 rendered frames) for About & Diagnostics.
+  [[nodiscard]] std::vector<float> recent_frame_times_ms() const;
+
 private:
   struct PaletteEntry {
     std::string id{};
@@ -249,6 +258,11 @@ private:
   float drag_anchor_y_{0.0F};
   float drag_initial_scroll_{0.0F};
   CursorKind desired_cursor_{CursorKind::arrow};
+  FrameDemand last_frame_demand_{FrameDemand::active};
+  std::uint64_t last_rendered_revision_{0U};
+  std::array<float, 120> frame_times_ms_{};
+  std::size_t frame_time_count_{0U};
+  std::size_t frame_time_cursor_{0U};
   TextSelection text_selection_{};
 
   std::string toast_text_{};

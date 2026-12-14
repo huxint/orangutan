@@ -341,6 +341,14 @@ bool VkRenderer::pick_device_and_create(bool require_present, std::string& err) 
       physical_device_ = pd;
       graphics_family_ = found_family;
       device_name_ = props.deviceName;
+      api_version_ = std::format("{}.{}.{}",
+                                 (props.apiVersion >> 22U) & 0x7FU,
+                                 (props.apiVersion >> 12U) & 0x3FFU,
+                                 props.apiVersion & 0xFFFU);
+      driver_version_ = std::format("{}.{}.{}",
+                                    (props.driverVersion >> 22U) & 0x3FFU,
+                                    (props.driverVersion >> 14U) & 0xFFU,
+                                    props.driverVersion & 0x3FFFU);
       max_image_dim_2d_ = extract_max_image_dim_2d(props);
     }
   }
@@ -919,13 +927,10 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
   vk_.get_physical_device_surface_present_modes_khr(physical_device_, surface_, &pm_count, nullptr);
   std::vector<VkPresentModeKHR> modes(pm_count);
   vk_.get_physical_device_surface_present_modes_khr(physical_device_, surface_, &pm_count, modes.data());
-  VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
-  for (auto m : modes) {
-    if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
-      present_mode = m;
-      break;
-    }
-  }
+  // Prefer VK_PRESENT_MODE_FIFO_KHR (always supported, tear-free, vsync-paced; avoids idle MAILBOX spin).
+  const VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+  present_mode_name_ = "FIFO";
+  static_cast<void>(modes);
 
   if (caps.currentExtent.width != std::numeric_limits<std::uint32_t>::max()) {
     extent_ = caps.currentExtent;

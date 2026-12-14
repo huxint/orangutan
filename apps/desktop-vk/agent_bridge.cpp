@@ -3409,4 +3409,35 @@ void AgentBridge::seed_showcase_state() {
   impl_->state.status_line = "小队并行推进中 · 等待确认写入";
 }
 
+void AgentBridge::apply_showcase_stream_cut(float fraction) {
+  const float clamped = std::clamp(fraction, 0.05F, 1.0F);
+  Impl::StateWrite lock{*impl_};
+  auto cut_list = [clamped](std::vector<ChatMessage>& msgs) -> bool {
+    const auto it = std::ranges::find_if(msgs, [](const ChatMessage& m) { return m.id == "m-fern-1"; });
+    if (it == msgs.end()) {
+      return false;
+    }
+    ChatMessage target = std::move(*it);
+    msgs.erase(it);
+    std::size_t cut_pos = static_cast<std::size_t>(std::floor(static_cast<float>(target.text.size()) * clamped));
+    cut_pos = std::min(cut_pos, target.text.size());
+    while (cut_pos < target.text.size() && (static_cast<unsigned char>(target.text[cut_pos]) & 0xC0U) == 0x80U) {
+      ++cut_pos;
+    }
+    target.text.resize(cut_pos);
+    target.streaming = true;
+    target.reactions.clear();
+    target.ctx_used_tokens = 0U;
+    msgs.push_back(std::move(target));
+    return true;
+  };
+
+  if (cut_list(impl_->state.messages)) {
+    impl_->conv_messages[impl_->state.active_conversation_id] = impl_->state.messages;
+    impl_->state.busy = true;
+    impl_->state.active_mood = CompanionMood::working;
+    impl_->state.status_line = "Fern 正在流式输出技术方案…";
+  }
+}
+
 }  // namespace orangutan::vkui

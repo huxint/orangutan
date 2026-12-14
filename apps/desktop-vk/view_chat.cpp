@@ -1245,11 +1245,20 @@ void render_chat_view(UiCtx& ctx,
 
   // Advance any active Parallel Run replay clocks before measuring so layout and draw agree exactly.
   for (const auto& msg : snap.messages) {
+    if (msg.streaming) {
+      ctx.request_frame(FrameDemand::active);
+    }
     if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
       if (const auto it = state.parallel_runs.find(msg.id); it != state.parallel_runs.end()) {
         step_parallel_run_ui(it->second, *msg.parallel_run, ctx.dt_sec);
+        if (it->second.replay_active) {
+          ctx.request_frame(FrameDemand::active);
+        }
       }
     }
+  }
+  if (snap.busy) {
+    ctx.request_frame(FrameDemand::ambient);
   }
 
   // -------------------------------------------------------------------------
@@ -1342,6 +1351,9 @@ void render_chat_view(UiCtx& ctx,
         }
 
         if (item.cached_md != nullptr) {
+          if (!state.reduce_motion && !item.cached_md->reveal.empty()) {
+            ctx.request_frame(FrameDemand::active);
+          }
           const auto paint_opts = build_message_paint_options(
               state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
           md::paint_markdown(ctx, item.cached_md->layout, user_md_style, bubble.x + 15.0F, body_y, paint_opts);
@@ -1470,6 +1482,9 @@ void render_chat_view(UiCtx& ctx,
         }
 
         if (item.cached_md != nullptr) {
+          if (!state.reduce_motion && !item.cached_md->reveal.empty()) {
+            ctx.request_frame(FrameDemand::active);
+          }
           const auto paint_opts = build_message_paint_options(
               state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
           ctx.push_clip(bubble);

@@ -99,11 +99,24 @@ public:
     }
   }
 
+  /// Enable or disable reduced motion (when enabled, springs & smoothers snap immediately).
+  void set_reduced(bool reduced) noexcept {
+    reduced_ = reduced;
+  }
+  [[nodiscard]] bool reduced() const noexcept {
+    return reduced_;
+  }
+
   /// Step or initialize a keyed 1D spring once per frame generation.
   [[nodiscard]] float
   spring(std::uint64_t id, float target, SpringPreset preset = kSpringSnappy, bool snap_if_new = true) {
     auto [it, inserted] = springs_.try_emplace(id);
     SpringEntry& entry = it->second;
+    if (reduced_) {
+      entry.spring.snap(target);
+      entry.last_gen = frame_gen_;
+      return entry.spring.value;
+    }
     if (inserted) {
       if (snap_if_new) {
         entry.spring.snap(target);
@@ -128,6 +141,12 @@ public:
   [[nodiscard]] float smooth(std::uint64_t id, float target, float speed = 16.0F, bool snap_if_new = true) {
     auto [it, inserted] = smooths_.try_emplace(id);
     SmoothEntry& entry = it->second;
+    if (reduced_) {
+      entry.value = target;
+      entry.target = target;
+      entry.last_gen = frame_gen_;
+      return entry.value;
+    }
     if (inserted) {
       entry.target = target;
       if (snap_if_new) {
@@ -253,6 +272,7 @@ private:
   std::unordered_map<std::uint64_t, SmoothEntry> smooths_{};
   float dt_sec_{0.016F};
   std::uint64_t frame_gen_{0};
+  bool reduced_{false};
 };
 
 /// Smoothly interpolate every color token in SyntaxPalette between a and b.

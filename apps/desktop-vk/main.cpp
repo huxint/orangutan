@@ -43,6 +43,7 @@ struct LaunchOptions {
   bool validate{false};
   bool help{false};
   float screenshot_time{0.0F};
+  float stream_cut{-1.0F};
 };
 
 void print_help() {
@@ -70,6 +71,7 @@ void print_help() {
                "  --height <px>           Window/offscreen height (default: 900)\n"
                "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
                "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
+               "  --stream-cut <0..1>     Truncate showcase Markdown message at fraction and mark streaming\n"
                "  --showcase              Populate realistic multi-agent workspace showcase state\n"
                "  --palette               Open the Ctrl+K Command Palette on startup\n"
                "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
@@ -242,6 +244,13 @@ template <typename T>
         return false;
       }
       opts.screenshot_time = std::max(0.0F, *parsed);
+    } else if (a == "--stream-cut" && i + 1 < argc) {
+      const auto parsed = parse_number<float>(argv[++i]);
+      if (!parsed || *parsed <= 0.0F || *parsed > 1.0F) {
+        std::println(stderr, "Invalid --stream-cut value: expected (0, 1]");
+        return false;
+      }
+      opts.stream_cut = *parsed;
     } else if (a == "--width" && i + 1 < argc) {
       const auto parsed = parse_number<int>(argv[++i]);
       if (!parsed) {
@@ -517,6 +526,9 @@ int main(int argc, char** argv) {
   }
   if (opts.showcase) {
     bridge.seed_showcase_state();
+    if (opts.stream_cut > 0.0F) {
+      bridge.apply_showcase_stream_cut(opts.stream_cut);
+    }
   }
 
   // Headless pure Vulkan offscreen PNG capture path (zero display server required)
@@ -537,15 +549,23 @@ int main(int argc, char** argv) {
     }
 
     DesktopApp app{bridge, build_ui_config(opts, opts.screenshot_time > 0.0F, renderer.device_name())};
+    DrawList dl;
+    const float w = static_cast<float>(opts.width);
+    const float h = static_cast<float>(opts.height);
     if (opts.screenshot_time > 0.0F) {
-      app.tick(opts.screenshot_time);
+      // Step deterministic 1/60s frames so springs, scrolls, and fade-in clocks converge accurately at --time T.
+      constexpr float kStep = 1.0F / 60.0F;
+      float elapsed = 0.0F;
+      while (elapsed + 1e-4F < opts.screenshot_time) {
+        const float dt = std::min(kStep, opts.screenshot_time - elapsed);
+        app.tick(dt);
+        app.render(dl, atlas, w, h, 1.0F);
+        elapsed += dt;
+      }
     }
 
     // Two-pass render: warm-up frame stabilizes bottom-pinned scroll bounds and glyph atlas,
     // followed by the final capture frame.
-    DrawList dl;
-    const float w = static_cast<float>(opts.width);
-    const float h = static_cast<float>(opts.height);
     app.render(dl, atlas, w, h, 1.0F);
     app.render(dl, atlas, w, h, 1.0F);
 
@@ -655,8 +675,7 @@ int main(int argc, char** argv) {
     auto last_tick = std::chrono::steady_clock::now();
 
     while (running) {
-      SDL_Event ev{};
-      while (SDL_PollEvent(&ev)) {
+      auto handle_event = [&](const SDL_Event& ev) {
         switch (ev.type) {
           case SDL_EVENT_QUIT:
           case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -717,16 +736,32 @@ int main(int argc, char** argv) {
           default:
             break;
         }
-      }
+      };
 
-      const auto now = std::chrono::steady_clock::now();
-      const float dt = std::min(0.05F, std::chrono::duration<float>(now - last_tick).count());
-      last_tick = now;
+      const bool minimized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
+      const int wait_ms = minimized ? 250 : app.next_wait_timeout_ms(atlas);
+      SDL_Event ev{};
+      if (wait_ms > 0) {
+        if (SDL_WaitEventTimeout(&ev, wait_ms)) {
+          handle_event(ev);
+        }
+        // Reset tick clock after sleeping so animations do not jump on wakeup.
+        last_tick = std::chrono::steady_clock::now();
+      }
+      while (SDL_PollEvent(&ev)) {
+        handle_event(ev);
+      }
+      if (!running) {
+        break;
+      }
 
       if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
-        SDL_Delay(16);
         continue;
       }
+
+      const auto frame_start = std::chrono::steady_clock::now();
+      const float dt = std::clamp(std::chrono::duration<float>(frame_start - last_tick).count(), 0.0001F, 0.05F);
+      last_tick = frame_start;
 
       app.tick(dt);
 
@@ -739,6 +774,9 @@ int main(int argc, char** argv) {
       app.render(dl, atlas, static_cast<float>(lw), static_cast<float>(lh), dpr);
       cursors.apply(app.desired_cursor());
       renderer.render_frame(dl, atlas, app.theme().bg);
+      const float frame_ms =
+          std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
+      app.record_frame_time_ms(frame_ms);
     }
   }
 

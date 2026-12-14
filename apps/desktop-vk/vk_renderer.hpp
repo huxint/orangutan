@@ -13,6 +13,14 @@ struct SDL_Window;
 
 namespace orangutan::vkui {
 
+struct RendererInfo {
+  std::string device_name{};
+  std::string driver_version{};
+  std::string api_version{};
+  std::string present_mode{"FIFO"};
+  bool validation{false};
+};
+
 class VkRenderer {
 public:
   VkRenderer() = default;
@@ -45,6 +53,15 @@ public:
   }
   [[nodiscard]] const std::string& device_name() const noexcept {
     return device_name_;
+  }
+  [[nodiscard]] RendererInfo info() const {
+    return RendererInfo{
+        .device_name = device_name_,
+        .driver_version = driver_version_,
+        .api_version = api_version_,
+        .present_mode = present_mode_name_,
+        .validation = validation_active_,
+    };
   }
   [[nodiscard]] bool validation_enabled() const noexcept {
     return validation_active_;
@@ -92,6 +109,9 @@ private:
   bool swapchain_dirty_{false};
   std::uint32_t max_image_dim_2d_{4096U};
   std::string device_name_;
+  std::string driver_version_;
+  std::string api_version_;
+  std::string present_mode_name_{"FIFO"};
 
   VkInstance instance_{VK_NULL_HANDLE};
   VkSurfaceKHR surface_{VK_NULL_HANDLE};

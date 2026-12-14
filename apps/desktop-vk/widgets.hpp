@@ -86,6 +86,13 @@ struct ScrollState {
   }
 };
 
+/// Frame scheduling demand reported by views & widgets during a render pass.
+enum class FrameDemand : std::uint8_t {
+  idle = 0,     ///< No active animations; sleep until OS event, wake callback, or caret blink.
+  ambient = 1,  ///< Subtle background motion (mascots, status pulses); pace at ~30fps.
+  active = 2,   ///< Springs, scrolls, drags, or live text streaming; render at full swapchain pace.
+};
+
 /// App-wide read-only text selection over laid-out Markdown documents.
 struct TextSelection {
   std::uint64_t doc_key{0ULL};
@@ -167,6 +174,7 @@ struct UiCtx {
   float drag_initial_scroll{0.0F};
 
   CursorKind desired_cursor{CursorKind::arrow};
+  FrameDemand frame_demand{FrameDemand::idle};
   TextSelection* text_selection{nullptr};
   bool selection_hit_this_frame{false};
   std::optional<TooltipRequest> pending_tooltip{};
@@ -223,6 +231,13 @@ struct UiCtx {
 
   /// Open an external URL via the host callback if connected.
   void open_url(std::string_view url);
+
+  /// Escalate frame scheduling demand for the current frame.
+  void request_frame(FrameDemand demand) noexcept {
+    if (static_cast<std::uint8_t>(demand) > static_cast<std::uint8_t>(frame_demand)) {
+      frame_demand = demand;
+    }
+  }
 
   /// Evaluate a keyed spring-damper animation, returning target when motion is unbound.
   [[nodiscard]] float

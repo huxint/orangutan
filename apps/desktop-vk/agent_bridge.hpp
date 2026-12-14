@@ -85,6 +85,9 @@ public:
   /// Populates a realistic multi-agent engineering showcase matching all desktop workflows.
   void seed_showcase_state();
 
+  /// Deterministically truncates the showcase Markdown message to `fraction` (0..1) and marks it streaming.
+  void apply_showcase_stream_cut(float fraction);
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

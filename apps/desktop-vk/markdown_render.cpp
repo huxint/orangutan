@@ -518,6 +518,7 @@ float paint_markdown(UiCtx& ctx,
 
     // Streaming unclosed code block pulse indicator in header
     if (blk.is_streaming_code && !blk.runs.empty()) {
+      ctx.request_frame(FrameDemand::ambient);
       const float pulse = 0.42F + 0.58F * std::abs(std::sin(ctx.time_sec * 4.0F));
       const float dot_x = x + blk.runs[0].box.x + blk.runs[0].box.w + 10.0F;
       const float dot_y = by + 15.0F;
