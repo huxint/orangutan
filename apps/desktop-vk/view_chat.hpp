@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "agent_bridge.hpp"
 #include "desktop_model.hpp"
 #include "markdown_render.hpp"
+#include "parallel_run_widget.hpp"
 #include "primitives.hpp"
 #include "text_editor.hpp"
 #include "widgets.hpp"
@@ -30,6 +32,7 @@ struct ChatViewState {
   std::string replying_to_sender{};
   std::string replying_to_text{};
   std::unordered_set<std::string> expanded_exchanges{};
+  std::unordered_map<std::string, ParallelRunUiState> parallel_runs{};
   bool quick_prompt_menu_open{false};
   bool inspector_open{true};
   std::string last_conversation_id{};

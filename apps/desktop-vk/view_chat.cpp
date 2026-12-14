@@ -292,6 +292,45 @@ void draw_header_icon_button(UiCtx& ctx,
       return true;
     }
   }
+  if (msg.parallel_run.has_value()) {
+    const ParallelRunView& pr = *msg.parallel_run;
+    if (icontains(pr.title, query) || icontains(pr.query, query) || icontains(pr.answer_lead, query)) {
+      return true;
+    }
+    for (const auto& pt : pr.answer_points) {
+      if (icontains(pt, query)) {
+        return true;
+      }
+    }
+    for (const auto& br : pr.branches) {
+      if (icontains(br.title, query) || icontains(br.summary, query) ||
+          icontains(companion_profile(br.agent).name, query)) {
+        return true;
+      }
+      for (const auto& st : br.steps) {
+        if (icontains(st.label, query)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+[[nodiscard]] bool has_inline_parallel_approval(const AgentSnapshot& snap, std::string_view approval_id) noexcept {
+  if (approval_id.empty()) {
+    return false;
+  }
+  for (const auto& msg : snap.messages) {
+    if (msg.kind != ChatItemKind::parallel_run || !msg.parallel_run.has_value()) {
+      continue;
+    }
+    for (const auto& br : msg.parallel_run->branches) {
+      if (br.inline_approval.has_value() && br.inline_approval->id == approval_id) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 
@@ -510,6 +549,16 @@ struct PendingHoverBar {
       total += 8.0F + item.card_h;
     }
     item.content_h = total + 12.0F;
+    return item;
+  }
+
+  if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
+    item.card_w = std::min(col_w, 740.0F);
+    const ParallelRunUiState empty_ui{};
+    const auto it = state.parallel_runs.find(msg.id);
+    const ParallelRunUiState& ui = (it != state.parallel_runs.end()) ? it->second : empty_ui;
+    item.card_h = measure_parallel_run_card(atlas, *msg.parallel_run, ui, item.card_w);
+    item.content_h = item.card_h + 14.0F;
     return item;
   }
 
@@ -996,8 +1045,11 @@ void render_chat_view(UiCtx& ctx,
   const Rect composer_rect{col_x, area.y + area.h - kBottomPad - composer_h, col_max_w, composer_h};
 
   float bottom_stack_top = composer_rect.y;
+  const bool approval_inlined =
+      snap.pending_approval.has_value() && has_inline_parallel_approval(snap, snap.pending_approval->id);
+  const bool show_bottom_approval = snap.pending_approval.has_value() && !approval_inlined;
   std::optional<Rect> approval_rect{};
-  if (snap.pending_approval.has_value()) {
+  if (show_bottom_approval) {
     approval_rect = Rect{col_x, composer_rect.y - 8.0F - kApprovalBarHeight, col_max_w, kApprovalBarHeight};
     bottom_stack_top = approval_rect->y;
   }
@@ -1008,6 +1060,15 @@ void render_chat_view(UiCtx& ctx,
   const float timeline_top = area.y + kChatHeaderHeight + (state.search_open ? kSearchStripHeight : 0.0F);
   const Rect timeline_rect{area.x, timeline_top, area.w, std::max(60.0F, bottom_stack_top - timeline_top - 8.0F)};
   ctx.register_scroll_region(timeline_rect, &state.scroll);
+
+  // Advance any active Parallel Run replay clocks before measuring so layout and draw agree exactly.
+  for (const auto& msg : snap.messages) {
+    if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
+      if (const auto it = state.parallel_runs.find(msg.id); it != state.parallel_runs.end()) {
+        step_parallel_run_ui(it->second, *msg.parallel_run, ctx.dt_sec);
+      }
+    }
+  }
 
   // -------------------------------------------------------------------------
   // 2. Filter & Measure Timeline Items (exact bounds before first draw!)
@@ -1524,6 +1585,14 @@ void render_chat_view(UiCtx& ctx,
                 .draw_wrapped(ctx.dl, card.x + 14.0F, cy, msg.text, 12.0F, th.subtext, inner_w, FontStyle::regular);
           }
         }
+        continue;
+      }
+
+      // ---- Parallel Run Living Execution Tree Card ----
+      if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
+        auto& ui = state.parallel_runs[msg.id];
+        const Rect card{col_x + (col_max_w - item.card_w) * 0.5F, screen_y, item.card_w, item.card_h};
+        render_parallel_run_card(ctx, bridge, *msg.parallel_run, ui, card, cbs.animate_companions);
         continue;
       }
 

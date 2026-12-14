@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "parallel_run_widget.hpp"
+
 namespace orangutan::vkui {
 namespace {
 
@@ -1562,6 +1564,18 @@ void render_tasks_view(UiCtx& ctx,
 
       float my = detail_vp.y + 20.0F - state.detail_scroll.scroll_y;
       const float md_start_y = my;
+
+      if (!sel.trace_steps.empty()) {
+        auto [it, inserted] = state.trace_expanded.try_emplace(sel.id, true);
+        static_cast<void>(inserted);
+        const float trace_h = render_trace_steps_tree(ctx,
+                                                      Rect{dx, my, dw, std::max(0.0F, detail_vp.y + detail_vp.h - my)},
+                                                      sel.trace_steps,
+                                                      sel.elapsed_sec,
+                                                      sel.status,
+                                                      it->second);
+        my += trace_h + 18.0F;
+      }
 
       if (!sel.summary.empty()) {
         const auto sum_m =
