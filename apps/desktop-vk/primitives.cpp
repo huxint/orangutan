@@ -641,14 +641,14 @@ void DrawList::icon(IconKind kind, float cx, float cy, float size, Color color, 
 
     case IconKind::settings:
     case IconKind::rail_settings:
-      ring(cx, cy, r * 0.38F, s, color);
-      for (int i = 0; i < 6; ++i) {
-        const float a = static_cast<float>(i) * (kPi / 3.0F);
-        line(cx + std::cos(a) * r * 0.48F,
-             cy + std::sin(a) * r * 0.48F,
-             cx + std::cos(a) * r * 0.78F,
-             cy + std::sin(a) * r * 0.78F,
-             s,
+      ring(cx, cy, r * 0.62F, s, color);
+      for (int i = 0; i < 8; ++i) {
+        const float a = static_cast<float>(i) * (kPi / 4.0F);
+        line(cx + std::cos(a) * r * 0.56F,
+             cy + std::sin(a) * r * 0.56F,
+             cx + std::cos(a) * r * 0.74F,
+             cy + std::sin(a) * r * 0.74F,
+             s * 1.15F,
              color);
       }
       break;
