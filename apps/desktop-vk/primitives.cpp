@@ -192,6 +192,14 @@ void fill_rgba(float (&dst)[4], Color c) noexcept {
       return 45;
     case IconKind::pause:
       return 46;
+    case IconKind::window_min:
+      return 47;
+    case IconKind::window_max:
+      return 48;
+    case IconKind::window_restore:
+      return 49;
+    case IconKind::command:
+      return 50;
   }
   return 0;
 }

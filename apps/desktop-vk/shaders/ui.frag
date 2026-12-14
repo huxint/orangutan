@@ -681,6 +681,28 @@ vec4 shadeIconSDF() {
       d = sdRoundedBox(vec2(abs(p.x) - 3.6, p.y), vec2(1.9, 6.4), vec4(1.4));
       break;
     }
+    case 47: {  // window_min (centered rounded horizontal dash)
+      d = sdSegment(p, vec2(-5.5, 0.5), vec2(5.5, 0.5)) - halfS;
+      break;
+    }
+    case 48: {  // window_max (rounded hollow square)
+      d = abs(sdRoundedBox(p, vec2(5.25, 5.25), vec4(2.0))) - halfS;
+      break;
+    }
+    case 49: {  // window_restore (layered dual rounded squares)
+      float dFrontFill = sdRoundedBox(p - vec2(-1.7, 1.7), vec2(4.5, 4.5), vec4(1.8));
+      float dBackFill = sdRoundedBox(p - vec2(1.7, -1.7), vec2(4.5, 4.5), vec4(1.8));
+      float dBack = max(abs(dBackFill) - halfS, -dFrontFill);
+      d = min(abs(dFrontFill) - halfS, dBack);
+      break;
+    }
+    case 50: {  // command (rounded ⌘ looped square)
+      vec2 q = abs(p);
+      float dCenter = abs(sdRoundedBox(p, vec2(2.8, 2.8), vec4(0.0))) - halfS;
+      float dLoop = abs(sdRoundedBox(q - vec2(5.6, 5.6), vec2(2.8, 2.8), vec4(0.0, 2.8, 2.8, 2.8))) - halfS;
+      d = min(dCenter, dLoop);
+      break;
+    }
     default:
       discard;
   }

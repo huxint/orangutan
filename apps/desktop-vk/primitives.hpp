@@ -119,6 +119,12 @@ enum class IconKind : std::uint8_t {
   alert_circle,
   play,
   pause,
+
+  // Native borderless titlebar & command palette icons
+  window_min,
+  window_max,
+  window_restore,
+  command,
 };
 
 struct CompanionProfile {
