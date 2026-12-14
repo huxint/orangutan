@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,11 +17,12 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kHeaderHeight = 70.0F;
-constexpr float kToolbarHeight = 50.0F;
+constexpr float kBarHeight = kTopBarHeight;  // 52px architectural top chrome across all workspace views.
 
 // Globally unique widget IDs across workspace views.
 constexpr std::uint64_t kMemScrollId = widget_id("view.memory.scroll");
+constexpr std::uint64_t kMemListScrollId = widget_id("view.memory.list_scroll");
+constexpr std::uint64_t kMemSplitterId = widget_id("view.memory.splitter");
 constexpr std::uint64_t kMemSearchEditorId = widget_id("view.memory.search");
 constexpr std::uint64_t kMemTitleEditorId = widget_id("view.memory.new_title");
 constexpr std::uint64_t kMemBodyEditorId = widget_id("view.memory.new_body");
@@ -67,6 +69,33 @@ constexpr std::uint64_t kSettingsScrollId = widget_id("view.settings.scroll");
     --end;
   }
   return std::string{sv.substr(start, end - start)};
+}
+
+[[nodiscard]] std::string flatten_preview(std::string_view body) {
+  std::string out;
+  out.reserve(std::min<std::size_t>(body.size(), 160U));
+  bool prev_space = true;
+  for (const char ch : body) {
+    if (out.size() >= 156U) {
+      break;
+    }
+    if (ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ') {
+      if (!prev_space) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    if (out.empty() && (ch == '#' || ch == '-' || ch == '*' || ch == '>')) {
+      continue;
+    }
+    out.push_back(ch);
+    prev_space = false;
+  }
+  while (!out.empty() && out.back() == ' ') {
+    out.pop_back();
+  }
+  return out;
 }
 
 [[nodiscard]] std::int64_t current_epoch_ms() noexcept {
@@ -294,10 +323,374 @@ struct FileLangInfo {
   }
 }
 
+/// Analytical miniature desktop preview tile for Light / Dark theme switching.
+void draw_theme_preview_tile(UiCtx& ctx,
+                             Rect tile,
+                             bool preview_dark,
+                             bool selected,
+                             std::string_view label,
+                             std::function<void()> on_click) {
+  const Theme& th = ctx.theme;
+  const Theme pt = preview_dark ? dark_theme() : light_theme();
+  const bool hovered = ctx.is_hovered(tile);
+
+  if (selected) {
+    ctx.dl.rect(tile.expanded(2.5F, 2.5F), 11.0F, th.accent.with_alpha(th.dark ? 0.24F : 0.13F));
+  }
+  const Color tile_bg = selected ? th.surface : (hovered ? th.hover.with_alpha(0.6F) : th.surface);
+  const Color tile_border = selected ? th.accent : (hovered ? th.line_strong : th.line);
+  ctx.dl.rect(tile, 9.0F, tile_bg, tile_border, selected ? 1.8F : 1.0F);
+
+  // Miniature window canvas (rail + sidebar + chat stream with bubbles + composer).
+  const Rect win{tile.x + 6.0F, tile.y + 6.0F, tile.w - 12.0F, tile.h - 34.0F};
+  ctx.dl.rect(win, 5.0F, pt.bg, pt.line, 1.0F);
+
+  ctx.push_clip(win.inset(1.0F, 1.0F));
+  const float rail_w = 13.0F;
+  const float sb_w = 34.0F;
+  ctx.dl.rect(Rect{win.x, win.y, rail_w, win.h}, 0.0F, pt.rail);
+  ctx.dl.vdivider(win.x + rail_w, win.y, win.h, pt.line, 1.0F);
+
+  // Mini logo mark + 3 rail dots
+  ctx.dl.rect(Rect{win.x + 3.5F, win.y + 4.5F, 6.0F, 6.0F}, 2.0F, pt.accent);
+  ctx.dl.rect(Rect{win.x + 4.5F, win.y + 15.0F, 4.0F, 3.0F}, 1.5F, pt.accent.with_alpha(0.75F));
+  ctx.dl.rect(Rect{win.x + 4.5F, win.y + 22.0F, 4.0F, 3.0F}, 1.5F, pt.muted.with_alpha(0.55F));
+  ctx.dl.rect(Rect{win.x + 4.5F, win.y + 29.0F, 4.0F, 3.0F}, 1.5F, pt.muted.with_alpha(0.55F));
+
+  // Mini conversation sidebar
+  const float sb_x = win.x + rail_w + 1.0F;
+  ctx.dl.rect(Rect{sb_x, win.y, sb_w, win.h}, 0.0F, pt.sidebar);
+  ctx.dl.vdivider(sb_x + sb_w, win.y, win.h, pt.line, 1.0F);
+  ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 7.0F, sb_w - 8.0F, 9.0F}, 3.0F, pt.selected);
+  ctx.dl.rect(Rect{sb_x + 7.0F, win.y + 10.5F, 16.0F, 2.2F}, 1.0F, pt.accent);
+  ctx.dl.rect(Rect{sb_x + 6.0F, win.y + 21.0F, 20.0F, 2.2F}, 1.0F, pt.line_strong);
+  ctx.dl.rect(Rect{sb_x + 6.0F, win.y + 28.0F, 15.0F, 2.2F}, 1.0F, pt.line_strong);
+  ctx.dl.rect(Rect{sb_x + 6.0F, win.y + 35.0F, 18.0F, 2.2F}, 1.0F, pt.line_strong);
+
+  // Mini chat stream
+  const float chat_x = sb_x + sb_w + 1.0F;
+  const float chat_w = std::max(10.0F, win.x + win.w - chat_x);
+  ctx.dl.divider(chat_x, win.y + 10.0F, chat_w, pt.line_soft, 1.0F);
+  ctx.dl.rect(Rect{chat_x + 5.0F, win.y + 4.0F, 22.0F, 2.5F}, 1.0F, pt.subtext.with_alpha(0.65F));
+
+  // Agent bubble, user indigo bubble, reply bubble, bottom composer
+  ctx.dl.rect(Rect{chat_x + 6.0F, win.y + 15.0F, std::min(42.0F, chat_w - 18.0F), 9.0F}, 4.0F, pt.bubble_agent);
+  const float user_w = std::min(34.0F, chat_w - 18.0F);
+  ctx.dl.rect(Rect{chat_x + chat_w - user_w - 6.0F, win.y + 27.0F, user_w, 9.0F}, 4.0F, pt.bubble_user);
+  ctx.dl.rect(Rect{chat_x + 6.0F, win.y + 39.0F, std::min(48.0F, chat_w - 14.0F), 7.5F}, 3.5F, pt.bubble_agent);
+  ctx.dl.rect(Rect{chat_x + 6.0F, win.y + win.h - 10.0F, std::max(8.0F, chat_w - 12.0F), 6.0F},
+              3.0F,
+              pt.panel,
+              pt.line,
+              1.0F);
+  ctx.pop_clip();
+
+  // Footer strip: icon + label + active radio check
+  const Rect foot{tile.x + 8.0F, win.y + win.h + 2.0F, tile.w - 16.0F, tile.y + tile.h - (win.y + win.h + 2.0F)};
+  ctx.dl.icon(preview_dark ? IconKind::moon : IconKind::sun,
+              foot.x + 6.5F,
+              foot.center_y(),
+              12.0F,
+              selected ? th.accent : th.muted);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 foot.x + 17.0F,
+                                 foot.y,
+                                 foot.h,
+                                 label,
+                                 12.0F,
+                                 selected ? th.text : th.subtext,
+                                 selected ? FontStyle::semibold : FontStyle::medium);
+
+  const float check_cx = foot.x + foot.w - 7.0F;
+  const float check_cy = foot.center_y();
+  if (selected) {
+    ctx.dl.circle(check_cx, check_cy, 6.5F, th.accent);
+    ctx.dl.icon(IconKind::check, check_cx, check_cy, 8.5F, th.on_accent);
+  } else {
+    ctx.dl.circle(check_cx, check_cy, 6.0F, th.bg, hovered ? th.line_strong : th.line, 1.2F);
+  }
+
+  ctx.add_hit(tile, std::move(on_click), CursorKind::pointer);
+}
+
+/// Draw crisp individual keyboard keycaps right-aligned to right_x, centered vertically at center_y.
+void draw_keycap_combo(UiCtx& ctx, float right_x, float center_y, std::span<const std::string_view> keys) {
+  const Theme& th = ctx.theme;
+  constexpr float kCapH = 24.0F;
+  constexpr float kFontPt = 11.0F;
+  constexpr float kPlusW = 14.0F;
+
+  float cursor_right = right_x;
+  for (std::size_t rev = keys.size(); rev > 0U; --rev) {
+    const std::string_view key = keys[rev - 1U];
+    const float tw = ctx.atlas.measure_text(key, kFontPt, FontStyle::mono);
+    const float cap_w = std::max(26.0F, std::ceil(tw + 14.0F));
+    const Rect cap{cursor_right - cap_w, center_y - kCapH * 0.5F, cap_w, kCapH};
+
+    ctx.dl.rect(cap, 5.5F, th.panel, th.line_strong, 1.0F);
+    ctx.dl.divider(cap.x + 3.0F, cap.y + cap.h - 2.0F, cap.w - 6.0F, th.line_strong.with_alpha(0.45F), 1.0F);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   cap.x + (cap.w - tw) * 0.5F,
+                                   cap.y - 0.5F,
+                                   cap.h,
+                                   key,
+                                   kFontPt,
+                                   th.text,
+                                   FontStyle::mono);
+
+    cursor_right -= cap_w;
+    if (rev > 1U) {
+      const float plus_tw = ctx.atlas.measure_text("+", 11.0F, FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     cursor_right - kPlusW + (kPlusW - plus_tw) * 0.5F,
+                                     center_y - kCapH * 0.5F,
+                                     kCapH,
+                                     "+",
+                                     11.0F,
+                                     th.muted,
+                                     FontStyle::regular);
+      cursor_right -= kPlusW;
+    }
+  }
+}
+
+void draw_settings_page_header(UiCtx& ctx,
+                               float x,
+                               float& y,
+                               float w,
+                               std::string_view title,
+                               std::string_view desc,
+                               std::string_view badge_text = {},
+                               Color badge_bg = {},
+                               Color badge_fg = {}) {
+  const Theme& th = ctx.theme;
+  float badge_w = 0.0F;
+  if (!badge_text.empty()) {
+    badge_w = ctx.atlas.measure_text(badge_text, 10.6F, FontStyle::medium) + 16.0F;
+  }
+  const bool show_badge = !badge_text.empty() && w > badge_w + 180.0F;
+
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y,
+                               show_badge ? std::max(80.0F, w - badge_w - 12.0F) : w,
+                               title,
+                               20.0F,
+                               th.text,
+                               FontStyle::bold);
+  if (show_badge) {
+    draw_badge(ctx, x + w - badge_w, y + 3.0F, badge_text, badge_bg, badge_fg, 10.6F);
+  }
+  y += 28.0F;
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y, w, desc, 12.6F, th.muted, FontStyle::regular);
+  y += 28.0F;
+  ctx.dl.divider(x, y, w, th.line, 1.0F);
+  y += 20.0F;
+}
+
+void draw_settings_group_label(UiCtx& ctx, float x, float& y, std::string_view label) {
+  ctx.atlas.draw_text(ctx.dl, x, y, label, 12.2F, ctx.theme.subtext, FontStyle::semibold);
+  y += 22.0F;
+}
+
+void draw_settings_toggle_row(UiCtx& ctx,
+                              float x,
+                              float& y,
+                              float w,
+                              std::string_view title,
+                              std::string_view desc,
+                              bool on,
+                              std::function<void(bool)> on_toggle,
+                              bool bottom_divider = true) {
+  const Theme& th = ctx.theme;
+  constexpr float kRowH = 56.0F;
+  const float text_w = std::max(60.0F, w - 58.0F);
+
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 9.0F, text_w, title, 13.2F, th.text, FontStyle::medium);
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 29.0F, text_w, desc, 11.8F, th.muted, FontStyle::regular);
+  draw_toggle_row_switch(ctx, x + w - 18.0F, y + kRowH * 0.5F, on, std::move(on_toggle));
+
+  y += kRowH;
+  if (bottom_divider) {
+    ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
+  }
+}
+
+void draw_settings_model_picker_row(UiCtx& ctx,
+                                    AgentBridge& bridge,
+                                    const AgentSnapshot& snap,
+                                    float x,
+                                    float& y,
+                                    float w,
+                                    bool bottom_divider = true) {
+  const Theme& th = ctx.theme;
+  std::vector<std::string> models = snap.settings.available_models;
+  if (models.empty()) {
+    models = {"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"};
+  }
+  if (!snap.settings.model_name.empty() && !std::ranges::contains(models, snap.settings.model_name)) {
+    models.insert(models.begin(), snap.settings.model_name);
+  }
+
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 8.0F, w, "Default Model", 13.2F, th.text, FontStyle::medium);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y + 27.0F,
+                               w,
+                               "Primary model assigned to new threads and lead companion reasoning.",
+                               11.8F,
+                               th.muted,
+                               FontStyle::regular);
+
+  float mx = x;
+  float my = y + 50.0F;
+  const ReasoningEffort cur_effort = snap.settings.reasoning_effort;
+  for (const auto& model : models) {
+    const float cw = std::ceil(ctx.atlas.measure_text(model, 11.8F, FontStyle::medium) + 22.0F);
+    if (mx > x && mx + cw > x + w) {
+      mx = x;
+      my += 34.0F;
+    }
+    const Rect chip{mx, my, cw, 28.0F};
+    const bool active = (model == snap.settings.model_name);
+    const bool hovered = ctx.is_hovered(chip);
+    ctx.dl.pill(chip,
+                active ? th.accent_soft : (hovered ? th.hover : th.panel),
+                active ? th.accent_line : (hovered ? th.line_strong : th.line),
+                1.0F);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   chip.x + 11.0F,
+                                   chip.y,
+                                   chip.h,
+                                   model,
+                                   11.8F,
+                                   active ? th.accent : th.text,
+                                   active ? FontStyle::semibold : FontStyle::medium);
+    ctx.add_hit(
+        chip,
+        [&bridge, model, cur_effort, toast_fn = ctx.on_show_toast]() {
+          bridge.set_model_and_effort(model, cur_effort);
+          if (toast_fn) {
+            toast_fn(std::format("Model set to {}", model));
+          }
+        },
+        CursorKind::pointer);
+    mx += cw + 6.0F;
+  }
+
+  y = my + 28.0F + 14.0F;
+  if (bottom_divider) {
+    ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
+  }
+}
+
+void draw_settings_effort_row(UiCtx& ctx,
+                              AgentBridge& bridge,
+                              const AgentSnapshot& snap,
+                              float x,
+                              float& y,
+                              float w,
+                              bool bottom_divider = true) {
+  const Theme& th = ctx.theme;
+  constexpr float kRowH = 56.0F;
+  constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Medium", "High", "XHigh"};
+  const float seg_w = std::min(256.0F, w * 0.46F);
+  const float text_w = std::max(60.0F, w - seg_w - 18.0F);
+
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 9.0F, text_w, "Reasoning Effort", 13.2F, th.text, FontStyle::medium);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y + 29.0F,
+                               text_w,
+                               "Thinking token budget allocated for complex tasks.",
+                               11.8F,
+                               th.muted,
+                               FontStyle::regular);
+  draw_segmented_control(
+      ctx,
+      Rect{x + w - seg_w, y + (kRowH - 30.0F) * 0.5F, seg_w, 30.0F},
+      kEffortLabels,
+      effort_to_index(snap.settings.reasoning_effort),
+      [&bridge, model = snap.settings.model_name](int idx) {
+        bridge.set_model_and_effort(model, index_to_effort(idx));
+      },
+      11.8F);
+
+  y += kRowH;
+  if (bottom_divider) {
+    ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
+  }
+}
+
+void draw_settings_permission_row(UiCtx& ctx,
+                                  AgentBridge& bridge,
+                                  const AgentSnapshot& snap,
+                                  const SettingsCallbacks& cbs,
+                                  float x,
+                                  float& y,
+                                  float w,
+                                  bool show_pebble_callout,
+                                  bool bottom_divider = true) {
+  const Theme& th = ctx.theme;
+  constexpr float kRowH = 56.0F;
+  constexpr std::array<std::string_view, 3> kPolicyLabels{"Ask", "Allow", "Deny"};
+  const float pol_w = std::min(198.0F, w * 0.40F);
+  const float text_w = std::max(60.0F, w - pol_w - 18.0F);
+
+  ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 9.0F, text_w, "Permission Policy", 13.2F, th.text, FontStyle::medium);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y + 29.0F,
+                               text_w,
+                               "Default evaluation verdict for external tool effects.",
+                               11.8F,
+                               th.muted,
+                               FontStyle::regular);
+  draw_segmented_control(
+      ctx,
+      Rect{x + w - pol_w, y + (kRowH - 30.0F) * 0.5F, pol_w, 30.0F},
+      kPolicyLabels,
+      policy_to_index(snap.permission_policy),
+      [&bridge, toast_fn = ctx.on_show_toast](int idx) {
+        const std::string p = index_to_policy(idx);
+        bridge.set_permission_policy(p);
+        if (toast_fn) {
+          toast_fn(std::format("Permission policy set to {}", p));
+        }
+      },
+      12.0F);
+  y += kRowH;
+
+  if (show_pebble_callout) {
+    constexpr std::string_view kPebbleNote =
+        "Pebble Guard intercepts external workspace writes, shell execution, and network mutations. "
+        "In Ask mode, every risky effect pauses for your explicit Approve / Deny confirmation.";
+    const float note_text_w = std::max(80.0F, w - 58.0F);
+    const auto m = ctx.atlas.measure_wrapped(kPebbleNote, 11.6F, note_text_w, FontStyle::regular);
+    const float box_h = std::max(40.0F, m.height + 16.0F);
+    const Rect guard_box{x, y + 2.0F, w, box_h};
+    ctx.dl.rect(guard_box, 8.0F, th.panel, th.line_soft, 1.0F);
+    draw_avatar_companion(ctx,
+                          guard_box.x + 22.0F,
+                          guard_box.center_y(),
+                          24.0F,
+                          CompanionId::pebble,
+                          CompanionMood::guarding,
+                          cbs.animate_companions);
+    ctx.atlas
+        .draw_wrapped(ctx.dl, guard_box.x + 44.0F, guard_box.y + 8.0F, kPebbleNote, 11.6F, th.subtext, note_text_w);
+    y += box_h + 14.0F;
+  }
+
+  if (bottom_divider) {
+    ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
+  }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// 1. Memory & Handbook View (flat hairline-divided list, zero shadows)
+// 1. Memory & Handbook View (Apple Notes / Obsidian Master-Detail Split)
 // ---------------------------------------------------------------------------
 
 TextEditor* active_editor(MemoryViewState& state, std::uint64_t focus_id) {
@@ -329,185 +722,7 @@ void render_memory_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Pinned Header
-  const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
-  ctx.dl.rect(header_rect, 0.0F, th.surface);
-
-  const float pad_x = std::clamp(area.w * 0.03F, 20.0F, 32.0F);
-  constexpr float kNewBtnW = 108.0F;
-  constexpr float kNewBtnH = 32.0F;
-  const float title_max_w = std::max(80.0F, area.w - pad_x * 2.0F - kNewBtnW - 16.0F);
-
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 13.0F,
-                               title_max_w,
-                               "Memory & Handbook",
-                               21.0F,
-                               th.text,
-                               FontStyle::bold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 42.0F,
-                               title_max_w,
-                               "Long-term SQLite FTS5 personal preferences and shared team conventions.",
-                               12.8F,
-                               th.muted,
-                               FontStyle::regular);
-
-  draw_button(
-      ctx,
-      Rect{area.x + area.w - pad_x - kNewBtnW, area.y + (kHeaderHeight - kNewBtnH) * 0.5F, kNewBtnW, kNewBtnH},
-      state.creating_note ? "Close" : "New note",
-      state.creating_note ? ButtonVariant::secondary : ButtonVariant::primary,
-      [&state, on_set_focus]() {
-        state.creating_note = !state.creating_note;
-        if (state.creating_note) {
-          state.title_editor.clear();
-          state.body_editor.clear();
-          state.scroll.scroll_to(0.0F, false);
-          if (on_set_focus) {
-            on_set_focus(kMemTitleEditorId);
-          }
-        }
-      },
-      state.creating_note ? IconKind::close : IconKind::plus);
-
-  ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
-
-  const float outer_margin_x = std::clamp(area.w * 0.035F, 18.0F, 40.0F);
-  const float content_w = std::min(900.0F, std::max(260.0F, area.w - outer_margin_x * 2.0F - 10.0F));
-  const float content_x = area.x + (area.w - content_w) * 0.5F;
-
-  // Filter & Search Toolbar (aligned vertically to the notes list column below)
-  const Rect bar_rect{area.x, area.y + kHeaderHeight, area.w, kToolbarHeight};
-  ctx.dl.rect(bar_rect, 0.0F, th.surface);
-
-  constexpr std::array<std::string_view, 3> kScopeFilters{"All", "Personal", "Shared"};
-  const float seg_w = std::min(220.0F, content_w * 0.42F);
-  const float search_w = std::max(120.0F, content_w - seg_w - 14.0F);
-  const float ctrl_y = bar_rect.y + (kToolbarHeight - 32.0F) * 0.5F;
-
-  draw_search_input(ctx,
-                    Rect{content_x, ctrl_y, search_w, 32.0F},
-                    state.search_editor,
-                    kMemSearchEditorId,
-                    "Search memory notes...",
-                    ctx.active_focus_id == kMemSearchEditorId,
-                    [on_set_focus]() {
-                      if (on_set_focus) {
-                        on_set_focus(kMemSearchEditorId);
-                      }
-                    });
-
-  draw_segmented_control(
-      ctx,
-      Rect{content_x + content_w - seg_w, ctrl_y + 1.0F, seg_w, 30.0F},
-      kScopeFilters,
-      std::clamp(state.scope_filter, 0, 2),
-      [&state](int idx) { state.scope_filter = idx; },
-      12.2F);
-
-  ctx.dl.divider(area.x, bar_rect.y + kToolbarHeight - 1.0F, area.w, th.line, 1.0F);
-
-  // Scrollable Notes Body
-  const float body_top = area.y + kHeaderHeight + kToolbarHeight;
-  const Rect viewport{area.x, body_top, area.w, std::max(0.0F, area.h - (kHeaderHeight + kToolbarHeight))};
-  if (viewport.h <= 8.0F) {
-    return;
-  }
-
-  state.scroll.step(ctx.dt_sec);
-
-  ctx.push_clip(viewport);
-
-  float cursor_y = viewport.y + 16.0F - state.scroll.scroll_y;
-  const float start_y = cursor_y;
-
-  // Flat "New note" editor panel (zero shadow)
-  if (state.creating_note) {
-    constexpr float kPad = 16.0F;
-    constexpr float kBodyH = 96.0F;
-    const float form_h = kPad + 28.0F + 10.0F + 34.0F + 10.0F + kBodyH + 12.0F + 32.0F + kPad;
-    const Rect form_box{content_x, cursor_y, content_w, form_h};
-    ctx.dl.rect(form_box, 8.0F, th.panel.with_alpha(th.dark ? 0.65F : 0.72F), th.accent_line, 1.0F);
-
-    const float fx = form_box.x + kPad;
-    const float fw = std::max(100.0F, form_box.w - kPad * 2.0F);
-    float fy = form_box.y + kPad;
-
-    ctx.atlas.draw_text(ctx.dl, fx, fy + 2.0F, "New memory note", 14.2F, th.text, FontStyle::semibold);
-    constexpr std::array<std::string_view, 2> kNewScopes{"Personal", "Shared"};
-    draw_segmented_control(
-        ctx,
-        Rect{fx + fw - 160.0F, fy - 2.0F, 160.0F, 28.0F},
-        kNewScopes,
-        std::clamp(state.new_scope_idx, 0, 1),
-        [&state](int idx) { state.new_scope_idx = idx; },
-        11.8F);
-    fy += 36.0F;
-
-    draw_text_box(
-        ctx,
-        Rect{fx, fy, fw, 34.0F},
-        state.title_editor,
-        kMemTitleEditorId,
-        "Note title (e.g. Architecture invariant or workflow preference)",
-        ctx.active_focus_id == kMemTitleEditorId,
-        [on_set_focus]() {
-          if (on_set_focus) {
-            on_set_focus(kMemTitleEditorId);
-          }
-        },
-        13.0F);
-    fy += 44.0F;
-
-    draw_text_box(
-        ctx,
-        Rect{fx, fy, fw, kBodyH},
-        state.body_editor,
-        kMemBodyEditorId,
-        "Write Markdown content (supports **bold**, `code`, lists, and links)...",
-        ctx.active_focus_id == kMemBodyEditorId,
-        [on_set_focus]() {
-          if (on_set_focus) {
-            on_set_focus(kMemBodyEditorId);
-          }
-        },
-        12.8F);
-    fy += kBodyH + 12.0F;
-
-    const bool can_save = !trim_copy(state.title_editor.text()).empty();
-    draw_button(
-        ctx,
-        Rect{fx + fw - 108.0F, fy, 108.0F, 32.0F},
-        "Save note",
-        ButtonVariant::primary,
-        [&bridge, &state, toast_fn = ctx.on_show_toast]() {
-          const std::string title = trim_copy(state.title_editor.text());
-          const std::string body = trim_copy(state.body_editor.text());
-          if (title.empty()) {
-            return;
-          }
-          const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
-          bridge.add_memory_note(title, body, scope);
-          state.title_editor.clear();
-          state.body_editor.clear();
-          state.creating_note = false;
-          if (toast_fn) {
-            toast_fn("Memory note saved");
-          }
-        },
-        IconKind::check,
-        can_save);
-    draw_button(ctx, Rect{fx + fw - 196.0F, fy, 78.0F, 32.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
-      state.creating_note = false;
-    });
-
-    cursor_y += form_h + 14.0F;
-  }
-
-  // Filter matching notes
+  // Filter matching notes up front so header badge & master list stay in sync.
   const std::string_view query = state.search_editor.text();
   std::vector<const MemoryNoteView*> matched;
   matched.reserve(snap.notes.size());
@@ -524,89 +739,418 @@ void render_memory_view(UiCtx& ctx,
     matched.push_back(&note);
   }
 
-  if (matched.empty()) {
-    const Rect empty_box{content_x, cursor_y, content_w, 96.0F};
-    ctx.dl.rect(empty_box, 8.0F, th.surface, th.line, 1.0F);
-    draw_avatar_companion(ctx,
-                          empty_box.x + 36.0F,
-                          empty_box.center_y(),
-                          34.0F,
-                          CompanionId::moss,
-                          CompanionMood::idle,
-                          true);
-    const std::string_view msg = snap.notes.empty()
-                                     ? "No memory notes saved yet. Click \"New note\" to capture preferences."
-                                     : "No memory notes match the current search or scope filter.";
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   empty_box.x + 68.0F,
-                                   empty_box.y,
-                                   empty_box.h,
-                                   msg,
-                                   13.0F,
-                                   th.muted,
-                                   FontStyle::regular,
-                                   std::max(40.0F, empty_box.w - 86.0F),
-                                   true);
-    cursor_y += empty_box.h + 20.0F;
-  } else {
-    // Single flat 1px hairline-bordered container with compact hairline-divided note rows.
-    md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
-    md_style.soft_break_as_newline = false;
-    constexpr float kRowPadX = 18.0F;
-    constexpr float kRowPadY = 14.0F;
-    const float body_w = std::max(80.0F, content_w - kRowPadX * 2.0F);
-
-    std::vector<float> row_heights;
-    row_heights.reserve(matched.size());
-    float list_total_h = 0.0F;
-    for (const MemoryNoteView* np : matched) {
-      const float md_h =
-          np->body.empty() ? 18.0F : md::measure_markdown(ctx.atlas, md_cache, np->body, md_style, body_w);
-      const float rh = kRowPadY + 26.0F + 6.0F + md_h + kRowPadY;
-      row_heights.push_back(rh);
-      list_total_h += rh;
+  // Auto-select first matching note when selection is empty or filtered out.
+  const MemoryNoteView* selected_note = nullptr;
+  for (const MemoryNoteView* np : matched) {
+    if (np->id == state.selected_note_id) {
+      selected_note = np;
+      break;
     }
+  }
+  if (selected_note == nullptr && !matched.empty()) {
+    selected_note = matched.front();
+    state.selected_note_id = selected_note->id;
+  } else if (matched.empty()) {
+    state.selected_note_id.clear();
+  }
 
-    const Rect list_box{content_x, cursor_y, content_w, list_total_h};
-    ctx.dl.rect(list_box, 8.0F, th.surface, th.line, 1.0F);
+  // Sleek 52px Top Header Bar: Title + count pill | Scope segmented control + New note button.
+  const Rect header_rect{area.x, area.y, area.w, kBarHeight};
+  ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-    float row_y = list_box.y;
+  constexpr float kPadX = 20.0F;
+  constexpr float kBtnW = 108.0F;
+  constexpr float kBtnH = 30.0F;
+  const float seg_w = area.w >= 640.0F ? 210.0F : 172.0F;
+  const bool show_seg = area.w >= 480.0F;
+  const float right_cluster_w = kBtnW + (show_seg ? (seg_w + 10.0F) : 0.0F);
+  const float title_max_w = std::max(80.0F, area.w - kPadX * 2.0F - right_cluster_w - 16.0F);
+
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       area.x + kPadX,
+                                                       header_rect.y,
+                                                       header_rect.h,
+                                                       "Memory & Handbook",
+                                                       16.0F,
+                                                       th.text,
+                                                       FontStyle::semibold,
+                                                       title_max_w,
+                                                       true);
+
+  const std::string count_txt = std::format("{} {}", matched.size(), matched.size() == 1U ? "note" : "notes");
+  const float count_badge_w = ctx.atlas.measure_text(count_txt, 10.6F, FontStyle::medium) + 16.0F;
+  if (title_w + 12.0F + count_badge_w <= title_max_w) {
+    draw_badge(ctx,
+               area.x + kPadX + title_w + 10.0F,
+               header_rect.center_y() - 9.5F,
+               count_txt,
+               th.panel,
+               th.muted,
+               10.6F);
+  }
+
+  const float btn_x = area.x + area.w - kPadX - kBtnW;
+  if (show_seg) {
+    constexpr std::array<std::string_view, 3> kScopeFilters{"All", "Personal", "Shared"};
+    draw_segmented_control(
+        ctx,
+        Rect{btn_x - 10.0F - seg_w, header_rect.y + (kBarHeight - kBtnH) * 0.5F, seg_w, kBtnH},
+        kScopeFilters,
+        std::clamp(state.scope_filter, 0, 2),
+        [&state](int idx) { state.scope_filter = idx; },
+        12.0F);
+  }
+
+  draw_button(
+      ctx,
+      Rect{btn_x, header_rect.y + (kBarHeight - kBtnH) * 0.5F, kBtnW, kBtnH},
+      state.creating_note ? "Close" : "New note",
+      state.creating_note ? ButtonVariant::secondary : ButtonVariant::primary,
+      [&state, on_set_focus]() {
+        state.creating_note = !state.creating_note;
+        if (state.creating_note) {
+          state.title_editor.clear();
+          state.body_editor.clear();
+          state.scroll.scroll_to(0.0F, true);
+          if (on_set_focus) {
+            on_set_focus(kMemTitleEditorId);
+          }
+        }
+      },
+      state.creating_note ? IconKind::close : IconKind::plus);
+
+  ctx.dl.divider(area.x, area.y + kBarHeight - 1.0F, area.w, th.line, 1.0F);
+
+  // Split Body with Draggable Vertical Splitter (240..440px left pane)
+  const float split_y = area.y + kBarHeight;
+  const float split_h = std::max(0.0F, area.h - kBarHeight);
+  if (split_h <= 16.0F) {
+    return;
+  }
+
+  const float min_left = std::min(240.0F, area.w * 0.36F);
+  const float max_left = std::max(min_left, std::min(440.0F, area.w - 300.0F));
+  float cur_left_w = std::clamp(state.left_width, min_left, max_left);
+  float splitter_x = std::round(area.x + cur_left_w);
+  Rect gutter{splitter_x - 3.0F, split_y, 6.0F, split_h};
+
+  bool splitter_dragging = (ctx.active_drag_id == kMemSplitterId);
+  bool splitter_hovered = ctx.is_hovered(gutter);
+  if (splitter_dragging) {
+    if (ctx.mouse_down) {
+      cur_left_w = std::clamp(ctx.mouse_x - area.x, min_left, max_left);
+      state.left_width = cur_left_w;
+      splitter_x = std::round(area.x + cur_left_w);
+      gutter = Rect{splitter_x - 3.0F, split_y, 6.0F, split_h};
+      ctx.desired_cursor = CursorKind::ew_resize;
+    } else {
+      ctx.active_drag_id = 0ULL;
+      splitter_dragging = false;
+    }
+  } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
+    ctx.active_drag_id = kMemSplitterId;
+    splitter_dragging = true;
+    ctx.desired_cursor = CursorKind::ew_resize;
+  }
+
+  const Rect left_pane{area.x, split_y, std::max(40.0F, splitter_x - area.x), split_h};
+  const Rect right_pane{splitter_x + 1.0F, split_y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), split_h};
+
+  // -------------------------------------------------------------------------
+  // Left Pane: Inline Search + Compact Flat Hairline Note List
+  // -------------------------------------------------------------------------
+  ctx.dl.rect(left_pane, 0.0F, th.sidebar);
+
+  constexpr float kSearchInset = 10.0F;
+  const Rect search_rect{left_pane.x + kSearchInset,
+                         left_pane.y + kSearchInset,
+                         std::max(40.0F, left_pane.w - kSearchInset * 2.0F - 3.0F),
+                         32.0F};
+  draw_search_input(ctx,
+                    search_rect,
+                    state.search_editor,
+                    kMemSearchEditorId,
+                    "Search memory notes...",
+                    ctx.active_focus_id == kMemSearchEditorId,
+                    [on_set_focus]() {
+                      if (on_set_focus) {
+                        on_set_focus(kMemSearchEditorId);
+                      }
+                    });
+
+  const float list_top = search_rect.y + search_rect.h + kSearchInset;
+  ctx.dl.divider(left_pane.x, list_top - 1.0F, left_pane.w, th.line_soft, 1.0F);
+
+  const Rect list_vp{left_pane.x,
+                     list_top,
+                     std::max(20.0F, left_pane.w - 3.0F),
+                     std::max(0.0F, left_pane.y + left_pane.h - list_top)};
+  state.list_scroll.step(ctx.dt_sec);
+  ctx.push_clip(list_vp);
+
+  constexpr float kNoteRowH = 66.0F;
+  float ly = list_vp.y - state.list_scroll.scroll_y;
+  const float list_start_y = ly;
+
+  if (matched.empty()) {
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 list_vp.x + 16.0F,
+                                 ly + 16.0F,
+                                 std::max(40.0F, list_vp.w - 32.0F),
+                                 snap.notes.empty() ? "No memory notes yet" : "No matching notes",
+                                 12.5F,
+                                 th.muted);
+    ly += 44.0F;
+  } else {
     for (std::size_t i = 0U; i < matched.size(); ++i) {
       const MemoryNoteView& note = *matched[i];
-      const float rh = row_heights[i];
-      if (i > 0U) {
-        ctx.dl.divider(list_box.x + kRowPadX, row_y, body_w, th.line_soft, 1.0F);
+      const bool selected = !state.creating_note && (note.id == state.selected_note_id);
+      const bool prev_selected = (i > 0U) && !state.creating_note && (matched[i - 1U]->id == state.selected_note_id);
+
+      if (ly + kNoteRowH >= list_vp.y - 4.0F && ly <= list_vp.y + list_vp.h + 4.0F) {
+        const Rect row_r{list_vp.x, ly, list_vp.w, kNoteRowH};
+        const bool hovered = ctx.is_hovered(row_r);
+
+        if (selected) {
+          ctx.dl.rect(row_r, 0.0F, th.selected);
+          ctx.dl.rect(Rect{row_r.x, row_r.y + 8.0F, 2.5F, row_r.h - 16.0F}, 1.25F, th.accent);
+        } else if (hovered) {
+          ctx.dl.rect(row_r, 0.0F, th.sidebar_hover);
+        }
+
+        if (i > 0U && !selected && !prev_selected) {
+          ctx.dl.divider(row_r.x + 14.0F, row_r.y, std::max(0.0F, row_r.w - 28.0F), th.line_soft, 1.0F);
+        }
+
+        const bool is_shared = (note.scope == "shared");
+        const Color scope_col = is_shared ? th.accent : th.green;
+        ctx.dl.circle(row_r.x + 18.0F, row_r.y + 21.5F, 3.4F, scope_col);
+
+        const std::string_view scope_lbl = is_shared ? "Shared" : "Personal";
+        const float scope_tw = ctx.atlas.measure_text(scope_lbl, 10.4F, FontStyle::medium);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       row_r.x + row_r.w - 14.0F - scope_tw,
+                                       row_r.y + 11.0F,
+                                       21.0F,
+                                       scope_lbl,
+                                       10.4F,
+                                       scope_col.with_alpha(0.88F),
+                                       FontStyle::medium);
+
+        const float title_x = row_r.x + 28.0F;
+        const float title_avail = std::max(32.0F, row_r.w - 28.0F - scope_tw - 24.0F);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       title_x,
+                                       row_r.y + 11.0F,
+                                       21.0F,
+                                       note.title,
+                                       13.2F,
+                                       selected ? th.selected_text : th.text,
+                                       FontStyle::semibold,
+                                       title_avail,
+                                       true);
+
+        const std::string preview = note.body.empty() ? "No body text" : flatten_preview(note.body);
+        ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                     title_x,
+                                     row_r.y + 37.0F,
+                                     std::max(32.0F, row_r.w - 42.0F),
+                                     preview,
+                                     11.8F,
+                                     th.muted,
+                                     note.body.empty() ? FontStyle::italic : FontStyle::regular);
+
+        ctx.add_hit(
+            row_r,
+            [&state, id = note.id]() {
+              state.selected_note_id = id;
+              state.creating_note = false;
+              state.scroll.scroll_to(0.0F, true);
+            },
+            CursorKind::pointer);
       }
+      ly += kNoteRowH;
+    }
+  }
 
-      const float nx = list_box.x + kRowPadX;
-      float ny = row_y + kRowPadY;
+  ly += 12.0F;
+  ctx.pop_clip();
 
+  state.list_scroll.set_bounds(ly - list_start_y, list_vp.h);
+  ctx.register_scroll_region(list_vp, &state.list_scroll);
+  draw_scrollbar(ctx, list_vp, state.list_scroll, kMemListScrollId);
+
+  // -------------------------------------------------------------------------
+  // Right Pane: Full-Height Markdown Reader or Inline New-Note Editor
+  // -------------------------------------------------------------------------
+  if (right_pane.w > 40.0F) {
+    constexpr float kDetailHeaderH = 44.0F;
+    constexpr float kDetailFooterH = 36.0F;
+    const float pad_x = std::clamp(right_pane.w * 0.055F, 24.0F, 48.0F);
+    const float doc_w = std::min(760.0F, std::max(180.0F, right_pane.w - pad_x * 2.0F - 10.0F));
+    const float doc_x = right_pane.x + pad_x;
+
+    if (state.creating_note) {
+      const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kDetailHeaderH};
+      ctx.dl.rect(dhead, 0.0F, th.surface);
+      ctx.dl.icon(IconKind::edit, dhead.x + 20.0F, dhead.center_y(), 14.0F, th.accent);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     dhead.x + 34.0F,
+                                     dhead.y,
+                                     dhead.h,
+                                     "New Memory Note",
+                                     13.2F,
+                                     th.text,
+                                     FontStyle::semibold);
+      constexpr std::array<std::string_view, 2> kNewScopes{"Personal", "Shared"};
+      const float scope_seg_w = std::min(168.0F, std::max(120.0F, dhead.w * 0.28F));
+      draw_segmented_control(
+          ctx,
+          Rect{dhead.x + dhead.w - 16.0F - scope_seg_w, dhead.y + (kDetailHeaderH - 28.0F) * 0.5F, scope_seg_w, 28.0F},
+          kNewScopes,
+          std::clamp(state.new_scope_idx, 0, 1),
+          [&state](int idx) { state.new_scope_idx = idx; },
+          11.8F);
+      ctx.dl.divider(dhead.x, dhead.y + kDetailHeaderH - 1.0F, dhead.w, th.line, 1.0F);
+
+      const Rect body_vp{right_pane.x,
+                         dhead.y + kDetailHeaderH,
+                         right_pane.w,
+                         std::max(0.0F, right_pane.h - kDetailHeaderH)};
+      state.scroll.step(ctx.dt_sec);
+      ctx.push_clip(body_vp);
+
+      float ry = body_vp.y + 24.0F - state.scroll.scroll_y;
+      const float start_ry = ry;
+
+      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Title", 12.2F, th.subtext, FontStyle::medium);
+      ry += 20.0F;
+      draw_text_box(
+          ctx,
+          Rect{doc_x, ry, doc_w, 36.0F},
+          state.title_editor,
+          kMemTitleEditorId,
+          "Note title (e.g. Architecture invariant or workflow preference)",
+          ctx.active_focus_id == kMemTitleEditorId,
+          [on_set_focus]() {
+            if (on_set_focus) {
+              on_set_focus(kMemTitleEditorId);
+            }
+          },
+          13.2F);
+      ry += 50.0F;
+
+      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Markdown Content", 12.2F, th.subtext, FontStyle::medium);
+      ry += 20.0F;
+      const float body_h = std::clamp(body_vp.h - 210.0F, 160.0F, 380.0F);
+      draw_text_box(
+          ctx,
+          Rect{doc_x, ry, doc_w, body_h},
+          state.body_editor,
+          kMemBodyEditorId,
+          "Write Markdown content (supports **bold**, `code`, lists, tables, and links)...",
+          ctx.active_focus_id == kMemBodyEditorId,
+          [on_set_focus]() {
+            if (on_set_focus) {
+              on_set_focus(kMemBodyEditorId);
+            }
+          },
+          13.2F);
+      ry += body_h + 18.0F;
+
+      const bool can_save = !trim_copy(state.title_editor.text()).empty();
+      draw_button(
+          ctx,
+          Rect{doc_x + doc_w - 112.0F, ry, 112.0F, 32.0F},
+          "Save Note",
+          ButtonVariant::primary,
+          [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+            const std::string title = trim_copy(state.title_editor.text());
+            const std::string body = trim_copy(state.body_editor.text());
+            if (title.empty()) {
+              return;
+            }
+            const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
+            bridge.add_memory_note(title, body, scope);
+            state.title_editor.clear();
+            state.body_editor.clear();
+            state.creating_note = false;
+            if (toast_fn) {
+              toast_fn("Memory note saved");
+            }
+          },
+          IconKind::check,
+          can_save);
+      draw_button(ctx, Rect{doc_x + doc_w - 198.0F, ry, 78.0F, 32.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
+        state.creating_note = false;
+      });
+
+      ry += 56.0F;
+      ctx.pop_clip();
+
+      state.scroll.set_bounds(ry - start_ry + 24.0F, body_vp.h);
+      ctx.register_scroll_region(body_vp, &state.scroll);
+      draw_scrollbar(ctx, body_vp, state.scroll, kMemScrollId);
+    } else if (selected_note == nullptr) {
+      ctx.push_clip(right_pane);
+      const float cy = right_pane.y + right_pane.h * 0.44F;
+      draw_avatar_companion(ctx,
+                            right_pane.center_x(),
+                            cy - 28.0F,
+                            44.0F,
+                            CompanionId::moss,
+                            CompanionMood::idle,
+                            true);
+      const std::string_view empty_msg = snap.notes.empty()
+                                             ? "No memory notes saved yet. Create a note to store durable preferences."
+                                             : "No memory notes match the current search or scope filter.";
+      const float mw = ctx.atlas.measure_text(empty_msg, 13.0F, FontStyle::regular);
+      ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                   std::max(right_pane.x + 24.0F, right_pane.center_x() - mw * 0.5F),
+                                   cy + 12.0F,
+                                   std::max(80.0F, right_pane.w - 48.0F),
+                                   empty_msg,
+                                   13.0F,
+                                   th.muted);
+      ctx.pop_clip();
+    } else {
+      const MemoryNoteView& note = *selected_note;
       const bool is_shared = (note.scope == "shared");
+
+      // Sleek 44px document toolbar header (mirrors Workspace Files preview header)
+      const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kDetailHeaderH};
+      ctx.dl.rect(dhead, 0.0F, th.surface);
+
       const float scope_w = draw_badge(ctx,
-                                       nx,
-                                       ny + 2.0F,
+                                       dhead.x + 18.0F,
+                                       dhead.center_y() - 9.5F,
                                        is_shared ? "Shared" : "Personal",
                                        is_shared ? th.accent_soft : th.green_soft,
                                        is_shared ? th.accent : th.green,
-                                       10.5F);
+                                       10.8F);
 
-      constexpr float kActionsW = 58.0F;
+      constexpr float kCopyBtnW = 76.0F;
+      const float right_reserve = kCopyBtnW + 48.0F;
       ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     nx + scope_w + 10.0F,
-                                     ny,
-                                     24.0F,
+                                     dhead.x + 18.0F + scope_w + 10.0F,
+                                     dhead.y,
+                                     dhead.h,
                                      note.title,
-                                     14.2F,
-                                     th.text,
-                                     FontStyle::semibold,
-                                     std::max(40.0F, body_w - scope_w - kActionsW - 16.0F),
+                                     13.0F,
+                                     th.subtext,
+                                     FontStyle::medium,
+                                     std::max(40.0F, dhead.w - (18.0F + scope_w + 10.0F) - right_reserve),
                                      true);
 
       const std::string copy_payload = note.body.empty() ? note.title : std::format("{}\n\n{}", note.title, note.body);
-      draw_icon_button(
+      draw_button(
           ctx,
-          Rect{list_box.x + list_box.w - kRowPadX - 54.0F, ny, 24.0F, 24.0F},
-          IconKind::copy,
+          Rect{dhead.x + dhead.w - 14.0F - 30.0F - 8.0F - kCopyBtnW,
+               dhead.y + (kDetailHeaderH - 28.0F) * 0.5F,
+               kCopyBtnW,
+               28.0F},
+          "Copy",
+          ButtonVariant::secondary,
           [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, copy_payload]() {
             if (copy_fn) {
               copy_fn(copy_payload);
@@ -615,46 +1159,110 @@ void render_memory_view(UiCtx& ctx,
               toast_fn("Copied note to clipboard");
             }
           },
-          "Copy note",
-          false,
-          13.5F);
+          IconKind::copy);
 
       draw_icon_button(
           ctx,
-          Rect{list_box.x + list_box.w - kRowPadX - 24.0F, ny, 24.0F, 24.0F},
+          Rect{dhead.x + dhead.w - 14.0F - 28.0F, dhead.y + (kDetailHeaderH - 28.0F) * 0.5F, 28.0F, 28.0F},
           IconKind::trash,
-          [&bridge, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
+          [&bridge, &state, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
             bridge.delete_memory_note(id, scope);
+            if (state.selected_note_id == id) {
+              state.selected_note_id.clear();
+            }
             if (toast_fn) {
               toast_fn("Memory note deleted");
             }
           },
           "Delete note",
           false,
-          13.5F);
+          14.0F);
 
-      ny += 30.0F;
+      ctx.dl.divider(dhead.x, dhead.y + kDetailHeaderH - 1.0F, dhead.w, th.line, 1.0F);
+
+      const bool show_footer = right_pane.h > 200.0F;
+      const float footer_h = show_footer ? kDetailFooterH : 0.0F;
+      const Rect reader_vp{right_pane.x,
+                           dhead.y + kDetailHeaderH,
+                           right_pane.w,
+                           std::max(0.0F, right_pane.h - kDetailHeaderH - footer_h)};
+
+      state.scroll.step(ctx.dt_sec);
+      ctx.push_clip(reader_vp);
+
+      float ry = reader_vp.y + 30.0F - state.scroll.scroll_y;
+      const float start_ry = ry;
+
+      const auto title_m =
+          ctx.atlas.draw_wrapped(ctx.dl, doc_x, ry, note.title, 22.0F, th.text, doc_w, FontStyle::bold);
+      ry += title_m.height + 16.0F;
+
+      ctx.dl.divider(doc_x, ry, doc_w, th.line_soft, 1.0F);
+      ry += 20.0F;
+
       if (note.body.empty()) {
-        ctx.atlas.draw_text(ctx.dl, nx, ny, "No body text", 12.2F, th.muted, FontStyle::italic);
+        ctx.atlas.draw_text(ctx.dl, doc_x, ry, "No body text.", 14.0F, th.muted, FontStyle::italic);
+        ry += 28.0F;
       } else {
-        md::render_markdown(ctx, md_cache, note.body, md_style, nx, ny, body_w);
+        md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+        md_style.soft_break_as_newline = false;
+        md_style.base_font_size = 14.2F;
+        const float md_h = md::render_markdown(ctx, md_cache, note.body, md_style, doc_x, ry, doc_w);
+        ry += md_h;
       }
 
-      row_y += rh;
-    }
+      ry += 32.0F;
+      ctx.pop_clip();
 
-    cursor_y += list_total_h + 24.0F;
+      state.scroll.set_bounds(ry - start_ry + 30.0F, reader_vp.h);
+      ctx.register_scroll_region(reader_vp, &state.scroll);
+      draw_scrollbar(ctx, reader_vp, state.scroll, kMemScrollId);
+
+      // Pinned bottom SQLite FTS5 status bar anchoring the reader pane
+      if (show_footer) {
+        const Rect foot{right_pane.x, right_pane.y + right_pane.h - kDetailFooterH, right_pane.w, kDetailFooterH};
+        ctx.dl.rect(foot, 0.0F, th.surface);
+        ctx.dl.divider(foot.x, foot.y, foot.w, th.line_soft, 1.0F);
+
+        ctx.dl.icon(IconKind::memory, foot.x + 20.0F, foot.center_y(), 13.0F, th.muted);
+        const std::string_view scope_meta =
+            is_shared ? "Scope: shared · FTS5 indexed" : "Scope: personal · FTS5 indexed";
+        const float meta_rw = ctx.atlas.measure_text(scope_meta, 11.0F, FontStyle::mono);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       foot.x + 33.0F,
+                                       foot.y,
+                                       foot.h,
+                                       "Scoped SQLite FTS5 · Bilingual CJK substring recall",
+                                       11.4F,
+                                       th.muted,
+                                       FontStyle::regular,
+                                       std::max(80.0F, foot.w - meta_rw - 56.0F),
+                                       true);
+        if (foot.w > 400.0F) {
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         foot.x + foot.w - 18.0F - meta_rw,
+                                         foot.y,
+                                         foot.h,
+                                         scope_meta,
+                                         11.0F,
+                                         th.muted,
+                                         FontStyle::mono);
+        }
+      }
+    }
   }
 
-  ctx.pop_clip();
-
-  state.scroll.set_bounds(cursor_y - start_y + 16.0F, viewport.h);
-  ctx.register_scroll_region(viewport, &state.scroll);
-  draw_scrollbar(ctx, viewport, state.scroll, kMemScrollId);
+  // Draggable splitter visual + top-priority 6px ew_resize hit gutter.
+  if (splitter_hovered || splitter_dragging) {
+    ctx.dl.rect(Rect{splitter_x - 1.0F, split_y, 2.0F, split_h}, 1.0F, th.accent);
+  } else {
+    ctx.dl.vdivider(splitter_x, split_y, split_h, th.line, 1.0F);
+  }
+  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
 }
 
 // ---------------------------------------------------------------------------
-// 2. Routines & Scheduled Reminders View (Cumora Screenshot 4 flat hairline lists)
+// 2. Routines & Scheduled Reminders View (Flush-Aligned 58/42 Split, Deduplicated)
 // ---------------------------------------------------------------------------
 
 TextEditor* active_editor(RoutinesViewState& state, std::uint64_t focus_id) {
@@ -685,35 +1293,48 @@ void render_routines_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Pinned Header
-  const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
+  // Shared horizontal frame so Top Bar left/right edges lock 100% flush with the 2 columns below.
+  const float outer_margin_x = std::clamp(area.w * 0.032F, 28.0F, 48.0F);
+  const float content_w = std::min(1180.0F, std::max(280.0F, area.w - outer_margin_x * 2.0F));
+  const float content_x = std::round(area.x + (area.w - content_w) * 0.5F);
+
+  // Sleek 52px Top Header Bar with ONE primary "+ New trigger" action.
+  const Rect header_rect{area.x, area.y, area.w, kBarHeight};
   ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-  const float pad_x = std::clamp(area.w * 0.03F, 20.0F, 32.0F);
-  constexpr float kNewBtnW = 118.0F;
-  constexpr float kNewBtnH = 32.0F;
-  const float title_max_w = std::max(80.0F, area.w - pad_x * 2.0F - kNewBtnW - 16.0F);
+  constexpr float kNewBtnW = 116.0F;
+  constexpr float kNewBtnH = 30.0F;
+  const float title_avail_w = std::max(80.0F, content_w - kNewBtnW - 16.0F);
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       content_x,
+                                                       header_rect.y,
+                                                       header_rect.h,
+                                                       "Routines & Schedule",
+                                                       16.0F,
+                                                       th.text,
+                                                       FontStyle::semibold,
+                                                       title_avail_w,
+                                                       true);
 
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 13.0F,
-                               title_max_w,
-                               "Routines & Schedule",
-                               21.0F,
-                               th.text,
-                               FontStyle::bold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 42.0F,
-                               title_max_w,
-                               "Automated pull-request triggers, recurring sweeps, and SQLite reminders.",
-                               12.8F,
-                               th.muted,
-                               FontStyle::regular);
+  const float sub_x = content_x + title_w + 14.0F;
+  const float sub_avail = content_x + title_avail_w - (sub_x + 12.0F);
+  if (sub_avail > 140.0F) {
+    ctx.dl.vdivider(sub_x, header_rect.center_y() - 7.0F, 14.0F, th.line_strong, 1.0F);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   sub_x + 12.0F,
+                                   header_rect.y,
+                                   header_rect.h,
+                                   "Automated triggers, recurring sweeps & SQLite reminders",
+                                   12.2F,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   sub_avail,
+                                   true);
+  }
 
   draw_button(
       ctx,
-      Rect{area.x + area.w - pad_x - kNewBtnW, area.y + (kHeaderHeight - kNewBtnH) * 0.5F, kNewBtnW, kNewBtnH},
+      Rect{content_x + content_w - kNewBtnW, header_rect.y + (kBarHeight - kNewBtnH) * 0.5F, kNewBtnW, kNewBtnH},
       state.creating_routine ? "Close" : "New trigger",
       state.creating_routine ? ButtonVariant::secondary : ButtonVariant::primary,
       [&state, on_set_focus]() {
@@ -729,38 +1350,34 @@ void render_routines_view(UiCtx& ctx,
       },
       state.creating_routine ? IconKind::close : IconKind::plus);
 
-  ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
+  ctx.dl.divider(area.x, area.y + kBarHeight - 1.0F, area.w, th.line, 1.0F);
 
-  const Rect viewport{area.x, area.y + kHeaderHeight, area.w, std::max(0.0F, area.h - kHeaderHeight)};
+  const Rect viewport{area.x, area.y + kBarHeight, area.w, std::max(0.0F, area.h - kBarHeight)};
   if (viewport.h <= 8.0F) {
     return;
   }
 
   state.scroll.step(ctx.dt_sec);
 
-  const float outer_margin_x = std::clamp(area.w * 0.03F, 18.0F, 36.0F);
-  const float content_w = std::min(1100.0F, std::max(260.0F, viewport.w - outer_margin_x * 2.0F - 10.0F));
-  const float content_x = viewport.x + (viewport.w - content_w) * 0.5F;
-
   const bool two_col = content_w >= 720.0F;
-  constexpr float kColGap = 20.0F;
-  const float left_w = two_col ? (content_w - kColGap) * 0.56F : content_w;
-  const float right_w = two_col ? (content_w - kColGap) - left_w : content_w;
+  constexpr float kColGap = 24.0F;
+  const float left_w = two_col ? std::round((content_w - kColGap) * 0.58F) : content_w;
+  const float right_w = two_col ? (content_w - kColGap - left_w) : content_w;
   const float left_x = content_x;
   const float right_x = two_col ? (content_x + left_w + kColGap) : content_x;
 
   ctx.push_clip(viewport);
 
-  const float origin_y = viewport.y + 18.0F - state.scroll.scroll_y;
+  const float origin_y = viewport.y + 24.0F - state.scroll.scroll_y;
   float left_y = origin_y;
 
   // -------------------------------------------------------------------------
-  // Left Column: Automation Routines (flat hairline-divided list)
+  // Left Column (58%): Automation Routines (flat hairline-divided list)
   // -------------------------------------------------------------------------
   const auto active_routines =
       static_cast<std::size_t>(std::ranges::count_if(snap.routines, [](const RoutineView& r) { return r.enabled; }));
   const float left_title_w =
-      ctx.atlas.draw_text(ctx.dl, left_x, left_y + 2.0F, "Automation Routines", 14.5F, th.text, FontStyle::semibold);
+      ctx.atlas.draw_text(ctx.dl, left_x, left_y + 2.0F, "Automation Routines", 14.0F, th.text, FontStyle::semibold);
   draw_badge(ctx,
              left_x + left_title_w + 8.0F,
              left_y + 1.0F,
@@ -768,7 +1385,7 @@ void render_routines_view(UiCtx& ctx,
              th.accent_soft,
              th.accent,
              10.5F);
-  left_y += 28.0F;
+  left_y += 30.0F;
 
   if (state.creating_routine) {
     constexpr float kFormH = 180.0F;
@@ -841,33 +1458,37 @@ void render_routines_view(UiCtx& ctx,
       state.creating_routine = false;
     });
 
-    left_y += kFormH + 12.0F;
+    left_y += kFormH + 14.0F;
   }
 
   if (snap.routines.empty()) {
-    const Rect empty_box{left_x, left_y, left_w, 72.0F};
+    const Rect empty_box{left_x, left_y, left_w, 76.0F};
     ctx.dl.rect(empty_box, 8.0F, th.surface, th.line, 1.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    empty_box.x + 16.0F,
                                    empty_box.y,
                                    empty_box.h,
-                                   "No automation routines configured yet.",
-                                   12.8F,
-                                   th.muted);
-    left_y += 82.0F;
+                                   "No automation routines configured yet. Use \"New trigger\" above to add one.",
+                                   12.6F,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   std::max(40.0F, empty_box.w - 32.0F),
+                                   true);
+    left_y += 86.0F;
   } else {
-    constexpr float kRowPadX = 14.0F;
-    constexpr float kRowPadY = 12.0F;
+    constexpr float kRowPadX = 16.0F;
+    constexpr float kRowPadY = 14.0F;
+    constexpr float kIconWellW = 32.0F;
     constexpr float kRightCtrlW = 78.0F;
-    const float text_w = std::max(80.0F, left_w - kRowPadX * 2.0F - 36.0F - kRightCtrlW);
+    const float text_w = std::max(80.0F, left_w - kRowPadX * 2.0F - kIconWellW - 14.0F - kRightCtrlW);
 
     std::vector<float> row_heights;
     row_heights.reserve(snap.routines.size());
     float total_h = 0.0F;
     for (const RoutineView& r : snap.routines) {
       const auto title_m = ctx.atlas.measure_wrapped(r.title, 13.2F, text_w, FontStyle::semibold);
-      const auto trig_m = ctx.atlas.measure_wrapped(r.trigger_desc, 11.8F, text_w, FontStyle::regular);
-      const float rh = std::max(64.0F, kRowPadY * 2.0F + title_m.height + 3.0F + trig_m.height + 18.0F);
+      const auto trig_m = ctx.atlas.measure_wrapped(r.trigger_desc, 12.0F, text_w, FontStyle::regular);
+      const float rh = std::max(72.0F, kRowPadY * 2.0F + title_m.height + 3.0F + trig_m.height + 19.0F);
       row_heights.push_back(rh);
       total_h += rh;
     }
@@ -884,18 +1505,20 @@ void render_routines_view(UiCtx& ctx,
       }
 
       const Rect row_rect{list_box.x, ry, list_box.w, rh};
+      const Rect icon_well{row_rect.x + kRowPadX, row_rect.center_y() - kIconWellW * 0.5F, kIconWellW, kIconWellW};
+      ctx.dl.rect(icon_well, 8.0F, r.enabled ? th.accent_soft : th.panel);
       ctx.dl.icon(routine_icon(r.icon_kind),
-                  row_rect.x + kRowPadX + 10.0F,
-                  row_rect.center_y(),
-                  15.5F,
+                  icon_well.center_x(),
+                  icon_well.center_y(),
+                  15.0F,
                   r.enabled ? th.accent : th.muted);
 
-      const float tx = row_rect.x + kRowPadX + 32.0F;
+      const float tx = icon_well.x + icon_well.w + 14.0F;
       float ty = row_rect.y + kRowPadY;
       const auto title_m = ctx.atlas.draw_wrapped(ctx.dl, tx, ty, r.title, 13.2F, th.text, text_w, FontStyle::semibold);
       ty += title_m.height + 2.0F;
       const auto trig_m =
-          ctx.atlas.draw_wrapped(ctx.dl, tx, ty, r.trigger_desc, 11.8F, th.subtext, text_w, FontStyle::regular);
+          ctx.atlas.draw_wrapped(ctx.dl, tx, ty, r.trigger_desc, 12.0F, th.subtext, text_w, FontStyle::regular);
       ty += trig_m.height + 4.0F;
 
       std::string meta_txt = r.schedule_label;
@@ -906,10 +1529,9 @@ void render_routines_view(UiCtx& ctx,
         meta_txt.append(std::format("Last run {}", r.last_run_label));
       }
       if (!meta_txt.empty()) {
-        ctx.atlas.draw_text_ellipsis(ctx.dl, tx, ty, text_w, meta_txt, 10.8F, th.muted);
+        ctx.atlas.draw_text_ellipsis(ctx.dl, tx, ty, text_w, meta_txt, 11.0F, th.muted);
       }
 
-      // Indigo pill toggle switch + compact delete icon
       const float switch_cx = row_rect.x + row_rect.w - kRowPadX - 48.0F;
       const float switch_cy = row_rect.center_y();
       draw_toggle_row_switch(ctx,
@@ -940,36 +1562,18 @@ void render_routines_view(UiCtx& ctx,
       ry += rh;
     }
 
-    left_y += total_h + 10.0F;
-  }
-
-  if (!state.creating_routine) {
-    draw_button(
-        ctx,
-        Rect{left_x, left_y, left_w, 34.0F},
-        "New trigger",
-        ButtonVariant::secondary,
-        [&state, on_set_focus]() {
-          state.creating_routine = true;
-          state.routine_title.clear();
-          state.routine_trigger.clear();
-          if (on_set_focus) {
-            on_set_focus(kRoutineTitleEditorId);
-          }
-        },
-        IconKind::plus);
-    left_y += 42.0F;
+    left_y += total_h + 16.0F;
   }
 
   // -------------------------------------------------------------------------
-  // Right Column: Scheduled Reminders (SQLite-persisted flat hairline list)
+  // Right Column (42%): Scheduled Reminders (Unified Quick-Add + Checklist Card)
   // -------------------------------------------------------------------------
-  float right_y = two_col ? origin_y : (left_y + 18.0F);
+  float right_y = two_col ? origin_y : (left_y + 16.0F);
 
   const auto pending_reminders = static_cast<std::size_t>(
       std::ranges::count_if(snap.reminders, [](const ReminderView& rem) { return !rem.completed; }));
   const float right_title_w =
-      ctx.atlas.draw_text(ctx.dl, right_x, right_y + 2.0F, "Scheduled Reminders", 14.5F, th.text, FontStyle::semibold);
+      ctx.atlas.draw_text(ctx.dl, right_x, right_y + 2.0F, "Scheduled Reminders", 14.0F, th.text, FontStyle::semibold);
   draw_badge(ctx,
              right_x + right_title_w + 8.0F,
              right_y + 1.0F,
@@ -977,20 +1581,29 @@ void render_routines_view(UiCtx& ctx,
              th.green_soft,
              th.green,
              10.5F);
-  right_y += 28.0F;
+  right_y += 30.0F;
 
-  // Compact flat quick-add bar
-  constexpr float kAddBoxH = 100.0F;
-  const Rect add_box{right_x, right_y, right_w, kAddBoxH};
-  ctx.dl.rect(add_box, 8.0F, th.surface, th.line, 1.0F);
+  constexpr float kQuickAddH = 92.0F;
+  constexpr float kRemRowH = 50.0F;
+  const float checklist_h = snap.reminders.empty() ? 66.0F : static_cast<float>(snap.reminders.size()) * kRemRowH;
+  const Rect rem_card{right_x, right_y, right_w, kQuickAddH + checklist_h};
+  ctx.dl.rect(rem_card, 8.0F, th.surface, th.line, 1.0F);
 
-  const float rx = add_box.x + 12.0F;
-  const float rw = std::max(80.0F, add_box.w - 24.0F);
-  float ry = add_box.y + 12.0F;
+  // Subtle tinted quick-add header band inside the unified reminders card
+  ctx.dl.rect_radii(Rect{rem_card.x + 1.0F, rem_card.y + 1.0F, rem_card.w - 2.0F, kQuickAddH - 1.0F},
+                    7.0F,
+                    7.0F,
+                    0.0F,
+                    0.0F,
+                    th.panel.with_alpha(th.dark ? 0.55F : 0.60F));
+
+  const float rx = rem_card.x + 12.0F;
+  const float rw = std::max(80.0F, rem_card.w - 24.0F);
+  float qy = rem_card.y + 12.0F;
 
   draw_text_box(
       ctx,
-      Rect{rx, ry, rw, 34.0F},
+      Rect{rx, qy, rw, 32.0F},
       state.reminder_title,
       kReminderTitleEditorId,
       "Remind me to...",
@@ -1000,24 +1613,24 @@ void render_routines_view(UiCtx& ctx,
           on_set_focus(kReminderTitleEditorId);
         }
       },
-      12.8F);
-  ry += 42.0F;
+      12.6F);
+  qy += 40.0F;
 
   constexpr std::array<std::string_view, 3> kDelayLabels{"+30m", "+2h", "Tomorrow"};
-  constexpr float kAddBtnW = 74.0F;
+  constexpr float kAddBtnW = 72.0F;
   const float delay_w = std::max(120.0F, rw - kAddBtnW - 8.0F);
   draw_segmented_control(
       ctx,
-      Rect{rx, ry, delay_w, 30.0F},
+      Rect{rx, qy, delay_w, 28.0F},
       kDelayLabels,
       std::clamp(state.reminder_delay_idx, 0, 2),
       [&state](int idx) { state.reminder_delay_idx = idx; },
-      11.8F);
+      11.6F);
 
   const bool can_add_rem = !trim_copy(state.reminder_title.text()).empty();
   draw_button(
       ctx,
-      Rect{rx + rw - kAddBtnW, ry, kAddBtnW, 30.0F},
+      Rect{rx + rw - kAddBtnW, qy, kAddBtnW, 28.0F},
       "Add",
       ButtonVariant::primary,
       [&bridge, &state, toast_fn = ctx.on_show_toast]() {
@@ -1040,32 +1653,25 @@ void render_routines_view(UiCtx& ctx,
       IconKind::plus,
       can_add_rem);
 
-  right_y += kAddBoxH + 10.0F;
+  const float list_y = rem_card.y + kQuickAddH;
+  ctx.dl.divider(rem_card.x, list_y, rem_card.w, th.line, 1.0F);
 
   if (snap.reminders.empty()) {
-    const Rect empty_rem{right_x, right_y, right_w, 72.0F};
-    ctx.dl.rect(empty_rem, 8.0F, th.surface, th.line, 1.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   empty_rem.x + 16.0F,
-                                   empty_rem.y,
-                                   empty_rem.h,
+                                   rem_card.x + 16.0F,
+                                   list_y,
+                                   checklist_h,
                                    "No scheduled reminders. Add one above.",
-                                   12.8F,
+                                   12.5F,
                                    th.muted);
-    right_y += 82.0F;
   } else {
-    constexpr float kRemRowH = 48.0F;
-    const float list_h = static_cast<float>(snap.reminders.size()) * kRemRowH;
-    const Rect list_box{right_x, right_y, right_w, list_h};
-    ctx.dl.rect(list_box, 8.0F, th.surface, th.line, 1.0F);
-
-    float item_y = list_box.y;
+    float item_y = list_y;
     for (std::size_t i = 0U; i < snap.reminders.size(); ++i) {
       const ReminderView& rem = snap.reminders[i];
       if (i > 0U) {
-        ctx.dl.divider(list_box.x + 12.0F, item_y, list_box.w - 24.0F, th.line_soft, 1.0F);
+        ctx.dl.divider(rem_card.x + 14.0F, item_y, rem_card.w - 28.0F, th.line_soft, 1.0F);
       }
-      const Rect row_rect{list_box.x + 4.0F, item_y + 2.0F, list_box.w - 8.0F, kRemRowH - 4.0F};
+      const Rect row_rect{rem_card.x + 4.0F, item_y + 2.0F, rem_card.w - 8.0F, kRemRowH - 4.0F};
       const bool row_hov = ctx.is_hovered(row_rect);
       if (row_hov) {
         ctx.dl.rect(row_rect, 6.0F, th.hover.with_alpha(0.60F));
@@ -1084,22 +1690,22 @@ void render_routines_view(UiCtx& ctx,
           CursorKind::pointer);
 
       const float text_x = cb_rect.x + cb_rect.w + 10.0F;
-      const float text_max_w = std::max(40.0F, row_rect.w - (text_x - row_rect.x) - 32.0F);
+      const float text_max_w = std::max(40.0F, row_rect.w - (text_x - row_rect.x) - 34.0F);
       const float drawn_tw = ctx.atlas.draw_text_ellipsis(ctx.dl,
                                                           text_x,
-                                                          row_rect.y + 5.0F,
+                                                          row_rect.y + 6.0F,
                                                           text_max_w,
                                                           rem.title,
                                                           12.8F,
                                                           rem.completed ? th.muted : th.text,
                                                           rem.completed ? FontStyle::regular : FontStyle::medium);
       if (rem.completed) {
-        ctx.dl.divider(text_x, row_rect.y + 13.5F, std::min(drawn_tw, text_max_w), th.muted, 1.0F);
+        ctx.dl.divider(text_x, row_rect.y + 15.8F, std::min(drawn_tw, text_max_w), th.muted, 1.0F);
       }
 
       const std::string due = format_due_label(rem.due_at_ms, rem.completed);
       const Color due_col = (due == "Overdue") ? th.red : th.muted;
-      ctx.atlas.draw_text(ctx.dl, text_x, row_rect.y + 24.0F, due, 10.8F, due_col, FontStyle::regular);
+      ctx.atlas.draw_text(ctx.dl, text_x, row_rect.y + 25.0F, due, 10.8F, due_col, FontStyle::regular);
 
       draw_icon_button(
           ctx,
@@ -1117,20 +1723,20 @@ void render_routines_view(UiCtx& ctx,
 
       item_y += kRemRowH;
     }
-
-    right_y += list_h + 14.0F;
   }
+
+  right_y += rem_card.h + 16.0F;
 
   const float end_y = std::max(left_y, right_y) + 24.0F;
   ctx.pop_clip();
 
-  state.scroll.set_bounds(end_y - origin_y + 18.0F, viewport.h);
+  state.scroll.set_bounds(end_y - origin_y + 24.0F, viewport.h);
   ctx.register_scroll_region(viewport, &state.scroll);
   draw_scrollbar(ctx, viewport, state.scroll, kRoutinesScrollId);
 }
 
 // ---------------------------------------------------------------------------
-// 3. Workspace Files Explorer & Live Preview (with draggable vertical splitter)
+// 3. Workspace Files Explorer & Live Preview (Sleek 52px Bar + Draggable Split)
 // ---------------------------------------------------------------------------
 
 TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id) {
@@ -1192,30 +1798,47 @@ void render_files_view(UiCtx& ctx,
     state.preview_scroll.scroll_to(0.0F, true);
   }
 
-  // Pinned Header Strip
-  constexpr float kFilesHeaderH = 64.0F;
-  const Rect header_rect{area.x, area.y, area.w, kFilesHeaderH};
+  // Sleek 52px Architectural Header Strip (flush with draggable tree|preview splitter below)
+  const Rect header_rect{area.x, area.y, area.w, kBarHeight};
   ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-  const float pad_x = std::clamp(area.w * 0.025F, 18.0F, 28.0F);
-  constexpr float kRefreshW = 94.0F;
-  const float title_max_w = std::max(80.0F, area.w - pad_x * 2.0F - kRefreshW - 16.0F);
+  constexpr float kPadX = 20.0F;
+  constexpr float kRefreshW = 92.0F;
+  constexpr float kRefreshH = 30.0F;
+  const float left_avail = std::max(80.0F, area.w - kPadX * 2.0F - kRefreshW - 16.0F);
 
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 12.0F,
-                               title_max_w,
-                               "Workspace Files",
-                               20.0F,
-                               th.text,
-                               FontStyle::bold);
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       area.x + kPadX,
+                                                       header_rect.y,
+                                                       header_rect.h,
+                                                       "Workspace Files",
+                                                       16.0F,
+                                                       th.text,
+                                                       FontStyle::semibold,
+                                                       left_avail,
+                                                       true);
+
   const std::string_view ws_sub =
       snap.workspace_path.empty() ? std::string_view{"Bounded read-only workspace explorer"} : snap.workspace_path;
-  ctx.atlas.draw_text_ellipsis(ctx.dl, area.x + pad_x, area.y + 38.0F, title_max_w, ws_sub, 12.2F, th.muted);
+  const float sep_x = area.x + kPadX + title_w + 14.0F;
+  const float path_avail = (area.x + kPadX + left_avail) - (sep_x + 12.0F);
+  if (path_avail > 90.0F) {
+    ctx.dl.vdivider(sep_x, header_rect.center_y() - 7.0F, 14.0F, th.line_strong, 1.0F);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   sep_x + 12.0F,
+                                   header_rect.y,
+                                   header_rect.h,
+                                   ws_sub,
+                                   12.0F,
+                                   th.muted,
+                                   FontStyle::mono,
+                                   path_avail,
+                                   true);
+  }
 
   draw_button(
       ctx,
-      Rect{area.x + area.w - pad_x - kRefreshW, area.y + (kFilesHeaderH - 32.0F) * 0.5F, kRefreshW, 32.0F},
+      Rect{area.x + area.w - kPadX - kRefreshW, header_rect.y + (kBarHeight - kRefreshH) * 0.5F, kRefreshW, kRefreshH},
       "Refresh",
       ButtonVariant::secondary,
       [&bridge, &state, toast_fn = ctx.on_show_toast]() {
@@ -1227,11 +1850,11 @@ void render_files_view(UiCtx& ctx,
       },
       IconKind::refresh);
 
-  ctx.dl.divider(area.x, area.y + kFilesHeaderH - 1.0F, area.w, th.line, 1.0F);
+  ctx.dl.divider(area.x, area.y + kBarHeight - 1.0F, area.w, th.line, 1.0F);
 
   // Split 2-Pane Body with Smooth Draggable Vertical Splitter
-  const float split_y = area.y + kFilesHeaderH;
-  const float split_h = std::max(0.0F, area.h - kFilesHeaderH);
+  const float split_y = area.y + kBarHeight;
+  const float split_h = std::max(0.0F, area.h - kBarHeight);
   if (split_h <= 16.0F) {
     return;
   }
@@ -1545,8 +2168,7 @@ void render_files_view(UiCtx& ctx,
   }
 
   // Draw draggable splitter visual & register top-priority 6px hover/drag gutter.
-  const bool splitter_active = splitter_hovered || splitter_dragging;
-  if (splitter_active) {
+  if (splitter_hovered || splitter_dragging) {
     ctx.dl.rect(Rect{splitter_x - 1.0F, split_y, 2.0F, split_h}, 1.0F, th.accent);
   } else {
     ctx.dl.vdivider(splitter_x, split_y, split_h, th.line, 1.0F);
@@ -1555,7 +2177,7 @@ void render_files_view(UiCtx& ctx,
 }
 
 // ---------------------------------------------------------------------------
-// 4. Settings, Diagnostics & Keyboard Shortcuts View (flat hairline sections)
+// 4. Settings View (macOS / Linear Master-Detail Split, Flat Hairline Rows)
 // ---------------------------------------------------------------------------
 
 void render_settings_view(UiCtx& ctx,
@@ -1571,501 +2193,508 @@ void render_settings_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Pinned Header
-  const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
-  ctx.dl.rect(header_rect, 0.0F, th.surface);
+  // Left Category Sidebar (220px) + Right Left-Aligned Content Canvas
+  const float sidebar_w = area.w >= 760.0F ? 220.0F : std::clamp(area.w * 0.28F, 168.0F, 220.0F);
+  const Rect sidebar{area.x, area.y, sidebar_w, area.h};
+  const Rect content_pane{area.x + sidebar_w + 1.0F, area.y, std::max(0.0F, area.w - sidebar_w - 1.0F), area.h};
 
-  const float pad_x = std::clamp(area.w * 0.03F, 20.0F, 32.0F);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 13.0F,
-                               std::max(80.0F, area.w - pad_x * 2.0F),
-                               "Settings",
-                               21.0F,
-                               th.text,
-                               FontStyle::bold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               area.x + pad_x,
-                               area.y + 42.0F,
-                               std::max(80.0F, area.w - pad_x * 2.0F),
-                               "Appearance, model intelligence, safety permissions, and Vulkan diagnostics.",
-                               12.8F,
-                               th.muted,
-                               FontStyle::regular);
-  ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
+  ctx.dl.rect(sidebar, 0.0F, th.sidebar);
+  ctx.dl.vdivider(sidebar.x + sidebar.w, sidebar.y, sidebar.h, th.line, 1.0F);
 
-  const Rect viewport{area.x, area.y + kHeaderHeight, area.w, std::max(0.0F, area.h - kHeaderHeight)};
-  if (viewport.h <= 8.0F) {
+  // Sidebar 52px header
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 sidebar.x + 20.0F,
+                                 sidebar.y,
+                                 kBarHeight,
+                                 "Settings",
+                                 15.5F,
+                                 th.text,
+                                 FontStyle::semibold);
+  ctx.dl.divider(sidebar.x, sidebar.y + kBarHeight - 1.0F, sidebar.w, th.line_soft, 1.0F);
+
+  struct CategorySpec {
+    IconKind icon;
+    std::string_view label;
+  };
+  constexpr std::array<CategorySpec, 5> kCategories{{
+      {.icon = IconKind::sun, .label = "General"},
+      {.icon = IconKind::sparkles, .label = "Models & Context"},
+      {.icon = IconKind::shield, .label = "Safety & Permissions"},
+      {.icon = IconKind::terminal, .label = "Workspace & Runtime"},
+      {.icon = IconKind::sliders, .label = "Shortcuts"},
+  }};
+
+  const int active_cat = std::clamp(state.active_category, 0, static_cast<int>(kCategories.size()) - 1);
+  state.active_category = active_cat;
+
+  float nav_y = sidebar.y + kBarHeight + 12.0F;
+  constexpr float kNavH = 36.0F;
+  constexpr float kNavGap = 4.0F;
+  for (std::size_t i = 0U; i < kCategories.size(); ++i) {
+    const int idx = static_cast<int>(i);
+    const Rect row{sidebar.x + 10.0F, nav_y, sidebar.w - 20.0F, kNavH};
+    const bool active = (idx == active_cat);
+    const bool hovered = ctx.is_hovered(row);
+
+    if (active) {
+      ctx.dl.rect(row, 8.0F, th.selected);
+    } else if (hovered) {
+      ctx.dl.rect(row, 8.0F, th.sidebar_hover);
+    }
+
+    const Color icon_col = active ? th.accent : (hovered ? th.text : th.muted);
+    const Color text_col = active ? th.selected_text : (hovered ? th.text : th.subtext);
+    const FontStyle style = active ? FontStyle::semibold : FontStyle::medium;
+
+    ctx.dl.icon(kCategories[i].icon, row.x + 16.0F, row.center_y(), 15.0F, icon_col);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   row.x + 33.0F,
+                                   row.y,
+                                   row.h,
+                                   kCategories[i].label,
+                                   13.0F,
+                                   text_col,
+                                   style,
+                                   std::max(40.0F, row.w - 42.0F),
+                                   true);
+
+    ctx.add_hit(
+        row,
+        [&state, idx]() {
+          if (state.active_category != idx) {
+            state.active_category = idx;
+            state.scroll.scroll_to(0.0F, true);
+          }
+        },
+        CursorKind::pointer);
+    nav_y += kNavH + kNavGap;
+  }
+
+  // Grounded sidebar footer badge
+  if (sidebar.h > 360.0F) {
+    const float foot_y = sidebar.y + sidebar.h - 44.0F;
+    ctx.dl.divider(sidebar.x + 14.0F, foot_y, sidebar.w - 28.0F, th.line_soft, 1.0F);
+    ctx.dl.circle(sidebar.x + 22.0F, foot_y + 22.0F, 3.5F, snap.demo_mode ? th.amber : th.green);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   sidebar.x + 32.0F,
+                                   foot_y,
+                                   44.0F,
+                                   "Pure Vulkan · C++26",
+                                   11.0F,
+                                   th.muted,
+                                   FontStyle::mono,
+                                   std::max(40.0F, sidebar.w - 44.0F),
+                                   true);
+  }
+
+  // -------------------------------------------------------------------------
+  // Right Content Canvas (Left-Aligned, max_w = 720px, Zero Nested Boxes)
+  // -------------------------------------------------------------------------
+  if (content_pane.w <= 40.0F) {
     return;
   }
 
   state.scroll.step(ctx.dt_sec);
 
-  const float outer_margin_x = std::clamp(area.w * 0.035F, 18.0F, 40.0F);
-  const float content_w = std::min(780.0F, std::max(280.0F, viewport.w - outer_margin_x * 2.0F - 10.0F));
-  const float content_x = viewport.x + (viewport.w - content_w) * 0.5F;
-  constexpr float kSecPadX = 18.0F;
-  constexpr float kRowH = 48.0F;
-  const float inner_w = std::max(140.0F, content_w - kSecPadX * 2.0F);
+  const float pad_x = std::clamp(content_pane.w * 0.04F, 24.0F, 40.0F);
+  const float col_w = std::min(720.0F, std::max(240.0F, content_pane.w - pad_x * 2.0F - 12.0F));
+  const float col_x = content_pane.x + pad_x;
 
-  ctx.push_clip(viewport);
+  ctx.push_clip(content_pane);
 
-  float cursor_y = viewport.y + 18.0F - state.scroll.scroll_y;
-  const float start_y = cursor_y;
+  float y = content_pane.y + 32.0F - state.scroll.scroll_y;
+  const float start_y = y;
 
-  auto draw_toggle_setting_row = [&](float x,
-                                     float y,
-                                     float w,
-                                     std::string_view title,
-                                     std::string_view desc,
-                                     bool on,
-                                     std::function<void(bool)> on_toggle) {
-    ctx.atlas
-        .draw_text_ellipsis(ctx.dl, x, y + 6.0F, std::max(40.0F, w - 56.0F), title, 13.0F, th.text, FontStyle::medium);
-    ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 25.0F, std::max(40.0F, w - 56.0F), desc, 11.6F, th.muted);
-    draw_toggle_row_switch(ctx, x + w - 20.0F, y + kRowH * 0.5F, on, std::move(on_toggle));
-  };
+  if (active_cat == 0) {
+    // Category 0: General (Appearance + Model & Permissions Essentials)
+    const std::string mode_label =
+        std::format("{} · {}", snap.demo_mode ? "Local Demo" : "Live Provider", snap.settings.provider_name);
+    draw_settings_page_header(ctx,
+                              col_x,
+                              y,
+                              col_w,
+                              "General",
+                              "Theme appearance, companion animation, default model, and safety policy.",
+                              mode_label,
+                              snap.demo_mode ? th.amber_soft : th.green_soft,
+                              snap.demo_mode ? th.amber : th.green);
 
-  // -------------------------------------------------------------------------
-  // Section 1: Appearance & Interface
-  // -------------------------------------------------------------------------
-  ctx.atlas
-      .draw_text(ctx.dl, content_x + 2.0F, cursor_y, "Appearance & Interface", 13.5F, th.subtext, FontStyle::semibold);
-  cursor_y += 24.0F;
+    draw_settings_group_label(ctx, col_x, y, "Appearance");
 
-  constexpr float kSec1H = kRowH * 3.0F;
-  const Rect sec1{content_x, cursor_y, content_w, kSec1H};
-  ctx.dl.rect(sec1, 8.0F, th.surface, th.line, 1.0F);
+    // Theme row with interactive analytical Light & Dark mini-window preview tiles
+    const bool wide_tiles = col_w >= 540.0F;
+    constexpr float kTileW = 148.0F;
+    constexpr float kTileH = 96.0F;
+    constexpr float kTileGap = 12.0F;
+    const float tiles_total_w = kTileW * 2.0F + kTileGap;
 
-  const float cx = sec1.x + kSecPadX;
-  float cy = sec1.y;
+    if (wide_tiles) {
+      const float label_w = std::max(80.0F, col_w - tiles_total_w - 20.0F);
+      ctx.atlas.draw_text_ellipsis(ctx.dl, col_x, y + 12.0F, label_w, "Theme", 13.2F, th.text, FontStyle::medium);
+      ctx.atlas.draw_wrapped(ctx.dl,
+                             col_x,
+                             y + 32.0F,
+                             "Switch between Cumora Light and Obsidian Dark.",
+                             11.8F,
+                             th.muted,
+                             label_w,
+                             FontStyle::regular);
 
-  // Row 1: Theme selector
-  const float theme_seg_w = 144.0F;
-  const bool show_theme_dots = inner_w > 460.0F;
-  const float theme_text_w = std::max(60.0F, inner_w - theme_seg_w - (show_theme_dots ? 60.0F : 16.0F));
-  ctx.atlas.draw_text_ellipsis(ctx.dl, cx, cy + 6.0F, theme_text_w, "Theme", 13.0F, th.text, FontStyle::medium);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               cy + 25.0F,
-                               theme_text_w,
-                               "Switch between crisp Cumora Light and Obsidian Dark.",
-                               11.6F,
-                               th.muted);
-  if (show_theme_dots) {
-    const float sw_x = cx + inner_w - theme_seg_w - 40.0F;
-    ctx.dl.circle(sw_x, cy + kRowH * 0.5F, 6.5F, hex(0xFFFFFF), th.line_strong, 1.0F);
-    ctx.dl.circle(sw_x + 15.0F, cy + kRowH * 0.5F, 6.5F, hex(0x0F1117), th.line_strong, 1.0F);
-  }
-  constexpr std::array<std::string_view, 2> kThemeLabels{"Light", "Dark"};
-  draw_segmented_control(
-      ctx,
-      Rect{cx + inner_w - theme_seg_w, cy + (kRowH - 30.0F) * 0.5F, theme_seg_w, 30.0F},
-      kThemeLabels,
-      cbs.dark_mode ? 1 : 0,
-      [cb = cbs.on_set_dark_mode, toast_fn = ctx.on_show_toast](int idx) {
-        if (cb) {
-          cb(idx == 1);
-        }
-        if (toast_fn) {
-          toast_fn(idx == 1 ? "Switched to Obsidian Dark" : "Switched to Cumora Light");
-        }
-      },
-      12.0F);
-  cy += kRowH;
-
-  // Row 2: Animated 2D Mascots
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  draw_toggle_setting_row(cx,
-                          cy,
-                          inner_w,
-                          "Animated 2D Mascots",
-                          "Enable gentle breathing, blinking, and cursor-tracking expressions.",
-                          cbs.animate_companions,
-                          [cb = cbs.on_set_animate](bool next) {
-                            if (cb) {
-                              cb(next);
-                            }
-                          });
-  cy += kRowH;
-
-  // Row 3: Right Inspector Panel default
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  draw_toggle_setting_row(cx,
-                          cy,
-                          inner_w,
-                          "Right Inspector Panel",
-                          "Show Coding, Handbook, Computer, Members, Files & Routines inspector by default.",
-                          cbs.inspector_visible,
-                          [cb = cbs.on_set_inspector_visible](bool next) {
-                            if (cb) {
-                              cb(next);
-                            }
-                          });
-
-  cursor_y += kSec1H + 20.0F;
-
-  // -------------------------------------------------------------------------
-  // Section 2: Model & Agent Intelligence
-  // -------------------------------------------------------------------------
-  const std::string mode_label =
-      std::format("{} · {}", snap.demo_mode ? "Local Demo" : "Live Provider", snap.settings.provider_name);
-  const float mode_w = ctx.atlas.measure_text(mode_label, 10.6F, FontStyle::medium) + 16.0F;
-  const bool show_mode_badge = content_w > mode_w + 200.0F;
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               content_x + 2.0F,
-                               cursor_y,
-                               show_mode_badge ? std::max(80.0F, content_w - mode_w - 12.0F) : content_w,
-                               "Model & Agent Intelligence",
-                               13.5F,
-                               th.subtext,
-                               FontStyle::semibold);
-  if (show_mode_badge) {
-    draw_badge(ctx,
-               content_x + content_w - mode_w,
-               cursor_y - 2.0F,
-               mode_label,
-               snap.demo_mode ? th.amber_soft : th.green_soft,
-               snap.demo_mode ? th.amber : th.green,
-               10.6F);
-  }
-  cursor_y += 24.0F;
-
-  std::vector<std::string> models = snap.settings.available_models;
-  if (models.empty()) {
-    models = {"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"};
-  }
-  if (!snap.settings.model_name.empty() && !std::ranges::contains(models, snap.settings.model_name)) {
-    models.insert(models.begin(), snap.settings.model_name);
-  }
-
-  float chip_m_x = 0.0F;
-  int model_rows = 1;
-  for (const auto& m : models) {
-    const float cw = std::ceil(ctx.atlas.measure_text(m, 11.8F, FontStyle::medium) + 22.0F);
-    if (chip_m_x > 0.0F && chip_m_x + cw > inner_w) {
-      ++model_rows;
-      chip_m_x = 0.0F;
+      const float tiles_x = col_x + col_w - tiles_total_w;
+      draw_theme_preview_tile(ctx,
+                              Rect{tiles_x, y + 4.0F, kTileW, kTileH},
+                              false,
+                              !cbs.dark_mode,
+                              "Light",
+                              [cb = cbs.on_set_dark_mode, toast_fn = ctx.on_show_toast]() {
+                                if (cb) {
+                                  cb(false);
+                                }
+                                if (toast_fn) {
+                                  toast_fn("Switched to Cumora Light");
+                                }
+                              });
+      draw_theme_preview_tile(ctx,
+                              Rect{tiles_x + kTileW + kTileGap, y + 4.0F, kTileW, kTileH},
+                              true,
+                              cbs.dark_mode,
+                              "Dark",
+                              [cb = cbs.on_set_dark_mode, toast_fn = ctx.on_show_toast]() {
+                                if (cb) {
+                                  cb(true);
+                                }
+                                if (toast_fn) {
+                                  toast_fn("Switched to Obsidian Dark");
+                                }
+                              });
+      y += kTileH + 18.0F;
+    } else {
+      ctx.atlas.draw_text(ctx.dl, col_x, y + 4.0F, "Theme", 13.2F, th.text, FontStyle::medium);
+      y += 26.0F;
+      const float tile_w = std::min(kTileW, (col_w - kTileGap) * 0.5F);
+      draw_theme_preview_tile(ctx,
+                              Rect{col_x, y, tile_w, kTileH},
+                              false,
+                              !cbs.dark_mode,
+                              "Light",
+                              [cb = cbs.on_set_dark_mode, toast_fn = ctx.on_show_toast]() {
+                                if (cb) {
+                                  cb(false);
+                                }
+                                if (toast_fn) {
+                                  toast_fn("Switched to Cumora Light");
+                                }
+                              });
+      draw_theme_preview_tile(ctx,
+                              Rect{col_x + tile_w + kTileGap, y, tile_w, kTileH},
+                              true,
+                              cbs.dark_mode,
+                              "Dark",
+                              [cb = cbs.on_set_dark_mode, toast_fn = ctx.on_show_toast]() {
+                                if (cb) {
+                                  cb(true);
+                                }
+                                if (toast_fn) {
+                                  toast_fn("Switched to Obsidian Dark");
+                                }
+                              });
+      y += kTileH + 16.0F;
     }
-    chip_m_x += cw + 6.0F;
-  }
-  const float chips_h = static_cast<float>(model_rows) * 28.0F + static_cast<float>(model_rows - 1) * 6.0F;
-  const float model_row_h = 12.0F + 20.0F + chips_h + 12.0F;
-  const float sec2_h = model_row_h + kRowH * 3.0F;
+    ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
 
-  const Rect sec2{content_x, cursor_y, content_w, sec2_h};
-  ctx.dl.rect(sec2, 8.0F, th.surface, th.line, 1.0F);
+    draw_settings_toggle_row(ctx,
+                             col_x,
+                             y,
+                             col_w,
+                             "Animated 2D Mascots",
+                             "Enable gentle breathing, blinking, and cursor-tracking expressions.",
+                             cbs.animate_companions,
+                             [cb = cbs.on_set_animate](bool next) {
+                               if (cb) {
+                                 cb(next);
+                               }
+                             });
 
-  cy = sec2.y + 12.0F;
-  ctx.atlas.draw_text(ctx.dl, cx, cy, "Default Model", 13.0F, th.text, FontStyle::medium);
-  cy += 20.0F;
-
-  float mx = cx;
-  float my = cy;
-  const ReasoningEffort cur_effort = snap.settings.reasoning_effort;
-  for (const auto& model : models) {
-    const float cw = std::ceil(ctx.atlas.measure_text(model, 11.8F, FontStyle::medium) + 22.0F);
-    if (mx > cx && mx + cw > cx + inner_w) {
-      mx = cx;
-      my += 34.0F;
-    }
-    const Rect chip{mx, my, cw, 28.0F};
-    const bool active = (model == snap.settings.model_name);
-    const bool hovered = ctx.is_hovered(chip);
-    ctx.dl.pill(chip,
-                active ? th.accent_soft : (hovered ? th.hover : th.panel),
-                active ? th.accent_line : (hovered ? th.line_strong : th.line),
-                1.0F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   chip.x + 11.0F,
-                                   chip.y,
-                                   chip.h,
-                                   model,
-                                   11.8F,
-                                   active ? th.accent : th.text,
-                                   active ? FontStyle::semibold : FontStyle::medium);
-    ctx.add_hit(
-        chip,
-        [&bridge, model, cur_effort, toast_fn = ctx.on_show_toast]() {
-          bridge.set_model_and_effort(model, cur_effort);
-          if (toast_fn) {
-            toast_fn(std::format("Model set to {}", model));
-          }
-        },
-        CursorKind::pointer);
-    mx += cw + 6.0F;
-  }
-  cy = sec2.y + model_row_h;
-
-  // Reasoning Effort
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Medium", "High", "XHigh"};
-  const float eff_w = std::min(252.0F, inner_w * 0.48F);
-  const float eff_text_w = std::max(60.0F, inner_w - eff_w - 16.0F);
-  ctx.atlas
-      .draw_text_ellipsis(ctx.dl, cx, cy + 6.0F, eff_text_w, "Reasoning Effort", 13.0F, th.text, FontStyle::medium);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               cy + 25.0F,
-                               eff_text_w,
-                               "Thinking token budget allocated for complex tasks.",
-                               11.6F,
-                               th.muted);
-  draw_segmented_control(
-      ctx,
-      Rect{cx + inner_w - eff_w, cy + (kRowH - 30.0F) * 0.5F, eff_w, 30.0F},
-      kEffortLabels,
-      effort_to_index(cur_effort),
-      [&bridge, model = snap.settings.model_name](int idx) {
-        bridge.set_model_and_effort(model, index_to_effort(idx));
-      },
-      11.8F);
-  cy += kRowH;
-
-  // Context Budget
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  ctx.atlas.draw_text_ellipsis(ctx.dl, cx, cy + 6.0F, eff_text_w, "Context Budget", 13.0F, th.text, FontStyle::medium);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               cy + 25.0F,
-                               eff_text_w,
-                               "Maximum active prompt window before auto-compaction.",
-                               11.6F,
-                               th.muted);
-  constexpr std::array<std::string_view, 4> kBudgetLabels{"128K", "256K", "512K", "1M"};
-  draw_segmented_control(
-      ctx,
-      Rect{cx + inner_w - eff_w, cy + (kRowH - 30.0F) * 0.5F, eff_w, 30.0F},
-      kBudgetLabels,
-      budget_to_index(snap.settings.context_budget),
-      [&bridge](int idx) { bridge.set_context_budget(index_to_budget(idx)); },
-      11.8F);
-  cy += kRowH;
-
-  // Auto-Compact Context
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  draw_toggle_setting_row(cx,
-                          cy,
-                          inner_w,
-                          "Auto-Compact Context",
-                          "Automatically summarize earlier turns while preserving prompt-cache prefixes.",
-                          snap.settings.auto_compact,
-                          [&bridge](bool next) { bridge.set_auto_compact(next); });
-
-  cursor_y += sec2_h + 20.0F;
-
-  // -------------------------------------------------------------------------
-  // Section 3: Safety & Permissions
-  // -------------------------------------------------------------------------
-  ctx.atlas
-      .draw_text(ctx.dl, content_x + 2.0F, cursor_y, "Safety & Permissions", 13.5F, th.subtext, FontStyle::semibold);
-  cursor_y += 24.0F;
-
-  constexpr std::string_view kPebbleNote =
-      "Pebble Guard intercepts external workspace writes, shell execution, and network mutations. "
-      "In Ask mode, every risky effect pauses for your explicit Approve / Deny confirmation.";
-  const auto pebble_m =
-      ctx.atlas.measure_wrapped(kPebbleNote, 11.6F, std::max(80.0F, inner_w - 52.0F), FontStyle::regular);
-  const float note_box_h = std::max(38.0F, pebble_m.height + 16.0F);
-  const float sec3_h = kRowH + note_box_h + 12.0F + kRowH;
-
-  const Rect sec3{content_x, cursor_y, content_w, sec3_h};
-  ctx.dl.rect(sec3, 8.0F, th.surface, th.line, 1.0F);
-
-  cy = sec3.y;
-  constexpr std::array<std::string_view, 3> kPolicyLabels{"Ask", "Allow", "Deny"};
-  const float pol_w = std::min(198.0F, inner_w * 0.45F);
-  const float pol_text_w = std::max(60.0F, inner_w - pol_w - 16.0F);
-  ctx.atlas
-      .draw_text_ellipsis(ctx.dl, cx, cy + 6.0F, pol_text_w, "Permission Policy", 13.0F, th.text, FontStyle::medium);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               cy + 25.0F,
-                               pol_text_w,
-                               "Default evaluation verdict for external tool effects.",
-                               11.6F,
-                               th.muted);
-  draw_segmented_control(
-      ctx,
-      Rect{cx + inner_w - pol_w, cy + (kRowH - 30.0F) * 0.5F, pol_w, 30.0F},
-      kPolicyLabels,
-      policy_to_index(snap.permission_policy),
-      [&bridge, toast_fn = ctx.on_show_toast](int idx) {
-        const std::string p = index_to_policy(idx);
-        bridge.set_permission_policy(p);
-        if (toast_fn) {
-          toast_fn(std::format("Permission policy set to {}", p));
-        }
-      },
-      12.0F);
-  cy += kRowH;
-
-  const Rect guard_box{cx, cy, inner_w, note_box_h};
-  ctx.dl.rect(guard_box, 6.0F, th.panel, th.line_soft, 1.0F);
-  draw_avatar_companion(ctx,
-                        guard_box.x + 20.0F,
-                        guard_box.center_y(),
-                        22.0F,
-                        CompanionId::pebble,
-                        CompanionMood::guarding,
-                        cbs.animate_companions);
-  ctx.atlas.draw_wrapped(ctx.dl,
-                         guard_box.x + 40.0F,
-                         guard_box.y + 8.0F,
-                         kPebbleNote,
-                         11.6F,
-                         th.subtext,
-                         std::max(80.0F, inner_w - 52.0F));
-  cy += note_box_h + 12.0F;
-
-  ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-  draw_toggle_setting_row(cx,
-                          cy,
-                          inner_w,
-                          "Notification Sounds",
-                          "Play a subtle chime when an agent finishes a long run or requests approval.",
-                          snap.settings.sound_notifications,
-                          [&bridge](bool next) { bridge.set_sound_notifications(next); });
-
-  cursor_y += sec3_h + 20.0F;
-
-  // -------------------------------------------------------------------------
-  // Section 4: Workspace, Diagnostics & Keyboard Shortcuts
-  // -------------------------------------------------------------------------
-  const float engine_w = ctx.atlas.measure_text("Pure Vulkan · SDF Engine", 10.5F, FontStyle::medium) + 16.0F;
-  ctx.atlas.draw_text(ctx.dl,
-                      content_x + 2.0F,
-                      cursor_y,
-                      "Workspace, Diagnostics & Shortcuts",
-                      13.5F,
-                      th.subtext,
-                      FontStyle::semibold);
-  if (content_w > 420.0F) {
-    draw_badge(ctx,
-               content_x + content_w - engine_w,
-               cursor_y - 2.0F,
-               "Pure Vulkan · SDF Engine",
-               th.accent_soft,
-               th.accent,
-               10.5F);
-  }
-  cursor_y += 24.0F;
-
-  struct DiagRow {
-    std::string_view key;
-    std::string value;
-  };
-  const std::array<DiagRow, 4> diag_rows{{
-      {"Workspace", snap.workspace_path.empty() ? "(not set)" : snap.workspace_path},
-      {"State DB Dir", snap.state_dir.empty() ? "(in-memory)" : snap.state_dir},
-      {"Config File", snap.settings.config_path.empty() ? "Built-in defaults" : snap.settings.config_path},
-      {"Vulkan GPU", cbs.gpu_name.empty() ? "Vulkan 1.3 Device" : cbs.gpu_name},
-  }};
-
-  struct ShortcutItem {
-    std::string_view keys;
-    std::string_view desc;
-  };
-  constexpr std::array<ShortcutItem, 8> kShortcuts{{
-      {"Ctrl+1..8", "Switch primary views"},
-      {"Ctrl+K", "Quick search & jump"},
-      {"Ctrl+B", "Toggle sidebar"},
-      {"Ctrl+I", "Toggle right inspector"},
-      {"Ctrl+Shift+T", "Toggle Light / Dark theme"},
-      {"Enter", "Send chat message"},
-      {"Shift+Enter", "Insert newline"},
-      {"Esc", "Close overlays & dialogs"},
-  }};
-
-  const bool two_col_keys = inner_w >= 460.0F;
-  const std::size_t key_rows = two_col_keys ? ((kShortcuts.size() + 1U) / 2U) : kShortcuts.size();
-  constexpr float kDiagRowH = 34.0F;
-  constexpr float kKeyRowH = 28.0F;
-  const float sec4_h = static_cast<float>(diag_rows.size()) * kDiagRowH + 14.0F + 24.0F +
-                       static_cast<float>(key_rows) * kKeyRowH + 14.0F;
-
-  const Rect sec4{content_x, cursor_y, content_w, sec4_h};
-  ctx.dl.rect(sec4, 8.0F, th.surface, th.line, 1.0F);
-
-  cy = sec4.y;
-  for (std::size_t i = 0U; i < diag_rows.size(); ++i) {
-    const auto& dr = diag_rows[i];
-    if (i > 0U) {
-      ctx.dl.divider(cx, cy, inner_w, th.line_soft, 1.0F);
-    }
-    constexpr float kKeyColW = 112.0F;
-    ctx.atlas.draw_text_centered_y(ctx.dl, cx, cy, kDiagRowH, dr.key, 12.0F, th.subtext, FontStyle::medium);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   cx + kKeyColW,
-                                   cy,
-                                   kDiagRowH,
-                                   dr.value,
-                                   11.8F,
-                                   th.text,
-                                   FontStyle::mono,
-                                   std::max(40.0F, inner_w - kKeyColW - 32.0F),
-                                   true);
-    draw_icon_button(
+    draw_settings_toggle_row(
         ctx,
-        Rect{cx + inner_w - 24.0F, cy + (kDiagRowH - 22.0F) * 0.5F, 22.0F, 22.0F},
-        IconKind::copy,
-        [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, val = dr.value]() {
-          if (copy_fn) {
-            copy_fn(val);
-          }
-          if (toast_fn) {
-            toast_fn("Copied to clipboard");
+        col_x,
+        y,
+        col_w,
+        "Right Inspector Panel",
+        "Show Coding, Handbook, Computer, Members, Files & Routines inspector by default.",
+        cbs.inspector_visible,
+        [cb = cbs.on_set_inspector_visible](bool next) {
+          if (cb) {
+            cb(next);
           }
         },
-        "Copy value",
-        false,
-        12.0F);
-    cy += kDiagRowH;
+        false);
+
+    y += 26.0F;
+    draw_settings_group_label(ctx, col_x, y, "Agent & Safety");
+
+    draw_settings_model_picker_row(ctx, bridge, snap, col_x, y, col_w);
+    draw_settings_effort_row(ctx, bridge, snap, col_x, y, col_w);
+    draw_settings_permission_row(ctx, bridge, snap, cbs, col_x, y, col_w, true);
+    draw_settings_toggle_row(
+        ctx,
+        col_x,
+        y,
+        col_w,
+        "Notification Sounds",
+        "Play a subtle chime when an agent finishes a long run or requests approval.",
+        snap.settings.sound_notifications,
+        [&bridge](bool next) { bridge.set_sound_notifications(next); },
+        false);
+  } else if (active_cat == 1) {
+    // Category 1: Models & Context
+    const std::string mode_label =
+        std::format("{} · {}", snap.demo_mode ? "Local Demo" : "Live Provider", snap.settings.provider_name);
+    draw_settings_page_header(ctx,
+                              col_x,
+                              y,
+                              col_w,
+                              "Models & Context",
+                              "Configure default model routing, reasoning budget, and prompt-cache compaction.",
+                              mode_label,
+                              snap.demo_mode ? th.amber_soft : th.green_soft,
+                              snap.demo_mode ? th.amber : th.green);
+
+    draw_settings_model_picker_row(ctx, bridge, snap, col_x, y, col_w);
+    draw_settings_effort_row(ctx, bridge, snap, col_x, y, col_w);
+
+    // Context Budget row
+    constexpr float kRowH = 56.0F;
+    constexpr std::array<std::string_view, 4> kBudgetLabels{"128K", "256K", "512K", "1M"};
+    const float seg_w = std::min(256.0F, col_w * 0.46F);
+    const float text_w = std::max(60.0F, col_w - seg_w - 18.0F);
+    ctx.atlas.draw_text_ellipsis(ctx.dl, col_x, y + 9.0F, text_w, "Context Budget", 13.2F, th.text, FontStyle::medium);
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 col_x,
+                                 y + 29.0F,
+                                 text_w,
+                                 "Maximum active prompt window before auto-compaction triggers.",
+                                 11.8F,
+                                 th.muted);
+    draw_segmented_control(
+        ctx,
+        Rect{col_x + col_w - seg_w, y + (kRowH - 30.0F) * 0.5F, seg_w, 30.0F},
+        kBudgetLabels,
+        budget_to_index(snap.settings.context_budget),
+        [&bridge](int idx) { bridge.set_context_budget(index_to_budget(idx)); },
+        11.8F);
+    y += kRowH;
+    ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
+
+    draw_settings_toggle_row(ctx,
+                             col_x,
+                             y,
+                             col_w,
+                             "Auto-Compact Context",
+                             "Automatically summarize earlier turns while preserving prompt-cache prefixes.",
+                             snap.settings.auto_compact,
+                             [&bridge](bool next) { bridge.set_auto_compact(next); });
+
+    // Read-only provider & temperature telemetry rows
+    const std::string temp_val = std::format("{:.2f}", snap.settings.temperature);
+    const float temp_w = ctx.atlas.measure_text(temp_val, 11.5F, FontStyle::mono) + 18.0F;
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 col_x,
+                                 y + 9.0F,
+                                 std::max(60.0F, col_w - temp_w - 16.0F),
+                                 "Sampling Temperature",
+                                 13.2F,
+                                 th.text,
+                                 FontStyle::medium);
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 col_x,
+                                 y + 29.0F,
+                                 std::max(60.0F, col_w - temp_w - 16.0F),
+                                 "Low temperature keeps tool calls and edits deterministic.",
+                                 11.8F,
+                                 th.muted);
+    draw_badge(ctx, col_x + col_w - temp_w, y + (kRowH - 22.0F) * 0.5F, temp_val, th.panel, th.text, 11.5F, th.line);
+    y += kRowH;
+  } else if (active_cat == 2) {
+    // Category 2: Safety & Permissions
+    draw_settings_page_header(ctx,
+                              col_x,
+                              y,
+                              col_w,
+                              "Safety & Permissions",
+                              "Control approval gates, Pebble Guard interception, and execution alerts.");
+
+    draw_settings_permission_row(ctx, bridge, snap, cbs, col_x, y, col_w, true);
+    draw_settings_toggle_row(ctx,
+                             col_x,
+                             y,
+                             col_w,
+                             "Notification Sounds",
+                             "Play a subtle chime when an agent finishes a long run or requests approval.",
+                             snap.settings.sound_notifications,
+                             [&bridge](bool next) { bridge.set_sound_notifications(next); });
+
+    y += 22.0F;
+    draw_settings_group_label(ctx, col_x, y, "Runtime Guardrails");
+
+    struct GuardRow {
+      std::string_view key;
+      std::string_view value;
+    };
+    constexpr std::array<GuardRow, 3> kGuards{{
+        {"Workspace Authority", "Canonical realpath confinement inside workspace root"},
+        {"Subprocess Isolation", "Dedicated process group with cancellation & timeout caps"},
+        {"Audit Persistence", "Every external effect recorded in local SQLite audit log"},
+    }};
+    constexpr float kGuardH = 44.0F;
+    for (std::size_t i = 0U; i < kGuards.size(); ++i) {
+      if (i > 0U) {
+        ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
+      }
+      constexpr float kKeyW = 164.0F;
+      ctx.atlas.draw_text_centered_y(ctx.dl, col_x, y, kGuardH, kGuards[i].key, 12.4F, th.text, FontStyle::medium);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     col_x + kKeyW,
+                                     y,
+                                     kGuardH,
+                                     kGuards[i].value,
+                                     12.0F,
+                                     th.subtext,
+                                     FontStyle::regular,
+                                     std::max(40.0F, col_w - kKeyW),
+                                     true);
+      y += kGuardH;
+    }
+  } else if (active_cat == 3) {
+    // Category 3: Workspace & Runtime Diagnostics
+    draw_settings_page_header(ctx,
+                              col_x,
+                              y,
+                              col_w,
+                              "Workspace & Runtime",
+                              "Local SQLite state directories, provider configuration, and Vulkan GPU diagnostics.",
+                              "Pure Vulkan · SDF Engine",
+                              th.accent_soft,
+                              th.accent);
+
+    struct DiagRow {
+      std::string_view key;
+      std::string value;
+    };
+    const std::array<DiagRow, 6> diag_rows{{
+        {"Workspace Root", snap.workspace_path.empty() ? "(not set)" : snap.workspace_path},
+        {"State DB Dir", snap.state_dir.empty() ? "(in-memory)" : snap.state_dir},
+        {"Config File", snap.settings.config_path.empty() ? "Built-in defaults" : snap.settings.config_path},
+        {"Vulkan GPU", cbs.gpu_name.empty() ? "Vulkan 1.3 Device" : cbs.gpu_name},
+        {"Connection Mode", snap.demo_mode ? "Local Demo (zero credentials)" : snap.computer.connection_mode},
+        {"Worker Threads", std::format("{} Asio runtime threads", std::max(1U, snap.computer.worker_threads))},
+    }};
+
+    constexpr float kDiagRowH = 44.0F;
+    constexpr float kKeyColW = 140.0F;
+    for (std::size_t i = 0U; i < diag_rows.size(); ++i) {
+      if (i > 0U) {
+        ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
+      }
+      const auto& dr = diag_rows[i];
+      ctx.atlas.draw_text_centered_y(ctx.dl, col_x, y, kDiagRowH, dr.key, 12.4F, th.subtext, FontStyle::medium);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     col_x + kKeyColW,
+                                     y,
+                                     kDiagRowH,
+                                     dr.value,
+                                     12.0F,
+                                     th.text,
+                                     FontStyle::mono,
+                                     std::max(40.0F, col_w - kKeyColW - 34.0F),
+                                     true);
+      draw_icon_button(
+          ctx,
+          Rect{col_x + col_w - 26.0F, y + (kDiagRowH - 26.0F) * 0.5F, 26.0F, 26.0F},
+          IconKind::copy,
+          [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, val = dr.value]() {
+            if (copy_fn) {
+              copy_fn(val);
+            }
+            if (toast_fn) {
+              toast_fn("Copied to clipboard");
+            }
+          },
+          "Copy value",
+          false,
+          13.0F);
+      y += kDiagRowH;
+    }
+  } else {
+    // Category 4: Keyboard Shortcuts with tactile individual keycaps
+    draw_settings_page_header(
+        ctx,
+        col_x,
+        y,
+        col_w,
+        "Keyboard Shortcuts",
+        "Navigate workspaces, toggle chrome panels, and control turns without leaving the keyboard.");
+
+    struct ShortcutSpec {
+      std::string_view label;
+      std::string_view detail;
+      std::array<std::string_view, 3> keys;
+      std::size_t key_count;
+    };
+    constexpr std::array<ShortcutSpec, 10> kShortcuts{{
+        {"Switch primary views",
+         "Jump between Chats, Agents, Usage, Tasks, Memory, Routines, Files & Settings",
+         {"Ctrl", "1..8", ""},
+         2U},
+        {"Quick search & jump",
+         "Focus search in Chats sidebar, Memory notes, or Workspace Files",
+         {"Ctrl", "K", ""},
+         2U},
+        {"Search in conversation", "Find messages inside the active chat stream", {"Ctrl", "F", ""}, 2U},
+        {"Toggle chats sidebar", "Show or collapse the conversation list pane", {"Ctrl", "B", ""}, 2U},
+        {"Toggle right inspector",
+         "Show or hide Coding, Handbook, Computer, Members, Files & Routines",
+         {"Ctrl", "I", ""},
+         2U},
+        {"Toggle Light / Dark theme",
+         "Switch instantly between Cumora Light and Obsidian Dark",
+         {"Ctrl", "Shift", "T"},
+         3U},
+        {"Copy selection or reply",
+         "Copy active text selection or the latest assistant response",
+         {"Ctrl", "Shift", "C"},
+         3U},
+        {"Send chat message", "Dispatch the current composer draft", {"Enter", "", ""}, 1U},
+        {"Insert newline", "Add a line break inside the multi-line composer", {"Shift", "Enter", ""}, 2U},
+        {"Close overlays & stop turn",
+         "Dismiss menus/forms or cancel an in-flight agent response",
+         {"Esc", "", ""},
+         1U},
+    }};
+
+    constexpr float kKeyRowH = 50.0F;
+    for (std::size_t i = 0U; i < kShortcuts.size(); ++i) {
+      if (i > 0U) {
+        ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
+      }
+      const auto& sc = kShortcuts[i];
+      const float desc_w = std::max(80.0F, col_w - 190.0F);
+      ctx.atlas.draw_text_ellipsis(ctx.dl, col_x, y + 7.0F, desc_w, sc.label, 13.0F, th.text, FontStyle::medium);
+      ctx.atlas.draw_text_ellipsis(ctx.dl, col_x, y + 26.0F, desc_w, sc.detail, 11.4F, th.muted, FontStyle::regular);
+      draw_keycap_combo(ctx,
+                        col_x + col_w,
+                        y + kKeyRowH * 0.5F,
+                        std::span<const std::string_view>{sc.keys.data(), sc.key_count});
+      y += kKeyRowH;
+    }
   }
 
-  ctx.dl.divider(sec4.x, cy, sec4.w, th.line, 1.0F);
-  cy += 12.0F;
-  ctx.atlas.draw_text(ctx.dl, cx, cy, "Keyboard Shortcuts", 12.8F, th.text, FontStyle::semibold);
-  cy += 24.0F;
-
-  const float col_w = two_col_keys ? (inner_w - 22.0F) * 0.5F : inner_w;
-  for (std::size_t i = 0U; i < kShortcuts.size(); ++i) {
-    const std::size_t col = two_col_keys ? (i / key_rows) : 0U;
-    const std::size_t row = two_col_keys ? (i % key_rows) : i;
-    const float sx = cx + static_cast<float>(col) * (col_w + 22.0F);
-    const float sy = cy + static_cast<float>(row) * kKeyRowH;
-
-    const float kw = std::ceil(ctx.atlas.measure_text(kShortcuts[i].keys, 10.8F, FontStyle::mono) + 12.0F);
-    const Rect keycap{sx, sy + 3.5F, kw, 20.0F};
-    ctx.dl.rect(keycap, 4.5F, th.panel, th.line_strong, 1.0F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   keycap.x + 6.0F,
-                                   keycap.y,
-                                   keycap.h,
-                                   kShortcuts[i].keys,
-                                   10.8F,
-                                   th.text,
-                                   FontStyle::mono);
-
-    const float desc_offset = std::max(kw + 10.0F, 104.0F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   sx + desc_offset,
-                                   sy,
-                                   kKeyRowH,
-                                   kShortcuts[i].desc,
-                                   12.0F,
-                                   th.subtext,
-                                   FontStyle::regular,
-                                   std::max(30.0F, col_w - desc_offset),
-                                   true);
-  }
-
-  cursor_y += sec4_h + 26.0F;
+  y += 32.0F;
   ctx.pop_clip();
 
-  state.scroll.set_bounds(cursor_y - start_y + 18.0F, viewport.h);
-  ctx.register_scroll_region(viewport, &state.scroll);
-  draw_scrollbar(ctx, viewport, state.scroll, kSettingsScrollId);
+  state.scroll.set_bounds(y - start_y + 32.0F, content_pane.h);
+  ctx.register_scroll_region(content_pane, &state.scroll);
+  draw_scrollbar(ctx, content_pane, state.scroll, kSettingsScrollId);
 }
 
 }  // namespace orangutan::vkui
