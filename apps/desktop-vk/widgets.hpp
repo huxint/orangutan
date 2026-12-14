@@ -166,7 +166,9 @@ struct UiCtx {
   bool mouse_released{false};
   bool double_clicked{false};
   bool shift_down{false};
+  float wheel_dx{0.0F};
   float wheel_dy{0.0F};
+  bool wheel_consumed{false};
 
   std::uint64_t active_focus_id{0};
   std::uint64_t active_drag_id{0};

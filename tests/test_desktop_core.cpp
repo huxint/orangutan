@@ -3000,3 +3000,234 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     }));
   }
 }
+
+TEST_CASE("Markdown AST regressions: streaming finalize, images, brackets, backticks, emphasis, math, fences, lists",
+          "[unit][desktop-core][markdown][regression]") {
+  SECTION("parse_appended reparses tail when transitioning streaming=true to streaming=false on identical text") {
+    const std::string text = "# Heading\n\n"
+                             "Paragraph one.\n\n"
+                             "Paragraph two.\n\n"
+                             "Tail with **unclosed bold";
+    const md::Document stream_doc = md::parse(text, {.streaming = true});
+    const md::Document final_expected = md::parse(text, {.streaming = false});
+    REQUIRE(stream_doc != final_expected);
+
+    const md::Document finalized = md::parse_appended(stream_doc, text, {.streaming = false});
+    REQUIRE(finalized == final_expected);
+    REQUIRE_FALSE(finalized.streaming);
+    const auto* last_para = finalized.blocks.back().as<md::Paragraph>();
+    REQUIRE(last_para != nullptr);
+    REQUIRE(md::plain_text(last_para->spans) == "Tail with **unclosed bold");
+  }
+
+  SECTION("Markdown images degrade cleanly without stray exclamation mark and filter CI badges") {
+    const auto img_spans = md::parse_inlines("See ![Architecture](https://example.com/arch.png) now");
+    REQUIRE(img_spans.size() == 3U);
+    REQUIRE(img_spans[0].kind == md::InlineKind::text);
+    REQUIRE(img_spans[0].text == "See ");
+    REQUIRE(img_spans[1].kind == md::InlineKind::link);
+    REQUIRE(img_spans[1].text == "Architecture");
+    REQUIRE(img_spans[1].url == "https://example.com/arch.png");
+    REQUIRE(img_spans[2].text == " now");
+
+    const auto badge_spans =
+        md::parse_inlines("![CI](https://img.shields.io/badge/ci-ok-green) [![Build](https://img.shields.io/badge/b-1-blue)](https://github.com/o/r) ok");
+    REQUIRE(md::plain_text(badge_spans) == "  ok");
+
+    const auto bang_link = md::parse_inlines("Hello! [world](https://example.com)");
+    REQUIRE(bang_link.size() == 2U);
+    REQUIRE(bang_link[0].text == "Hello! ");
+    REQUIRE(bang_link[1].kind == md::InlineKind::link);
+    REQUIRE(bang_link[1].text == "world");
+  }
+
+  SECTION("Unbalanced bracket or lone backtick does not poison subsequent valid links or code spans") {
+    const auto spans = md::parse_inlines("see [foo and [bar](https://x.com)");
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::link && s.text == "bar" && s.url == "https://x.com";
+    }));
+
+    const auto code_spans = md::parse_inlines("lone ` then ``code``");
+    REQUIRE(std::ranges::any_of(code_spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::inline_code && s.text == "code";
+    }));
+
+    const auto spaced_url = md::parse_inlines("[doc](<https://example.com/my file.pdf> \"Spec\")");
+    REQUIRE(spaced_url.size() == 1U);
+    REQUIRE(spaced_url[0].kind == md::InlineKind::link);
+    REQUIRE(spaced_url[0].text == "doc");
+    REQUIRE(spaced_url[0].url == "https://example.com/my file.pdf");
+
+    const auto bracket_in_code = md::parse_inlines("[a `]` b](https://x.com)");
+    REQUIRE(bracket_in_code.size() == 1U);
+    REQUIRE(bracket_in_code[0].kind == md::InlineKind::link);
+    REQUIRE(bracket_in_code[0].text == "a ] b");
+    REQUIRE(bracket_in_code[0].url == "https://x.com");
+  }
+
+  SECTION("Asymmetric triple emphasis resolves outer and inner delimiters cleanly") {
+    const auto s1 = md::parse_inlines("***bold italic** italic*");
+    REQUIRE(s1.size() == 2U);
+    REQUIRE(s1[0].kind == md::InlineKind::bold_italic);
+    REQUIRE(s1[0].text == "bold italic");
+    REQUIRE(s1[1].kind == md::InlineKind::italic);
+    REQUIRE(s1[1].text == " italic");
+
+    const auto s2 = md::parse_inlines("***bold italic* bold**");
+    REQUIRE(s2.size() == 2U);
+    REQUIRE(s2[0].kind == md::InlineKind::bold_italic);
+    REQUIRE(s2[0].text == "bold italic");
+    REQUIRE(s2[1].kind == md::InlineKind::bold);
+    REQUIRE(s2[1].text == " bold");
+  }
+
+  SECTION("Table math pipes, inline bracket math, display math trailing text, indented fences, and list sibling indent") {
+    const md::Document tbl_doc = md::parse("| Expr | Value |\n"
+                                           "| --- | --- |\n"
+                                           "| \\(|x|\\) | $$|y|$$ |\n");
+    REQUIRE(tbl_doc.blocks.size() == 1U);
+    const auto* tbl = tbl_doc.blocks[0].as<md::Table>();
+    REQUIRE(tbl != nullptr);
+    REQUIRE(tbl->rows.size() == 1U);
+    REQUIRE(tbl->rows[0].size() == 2U);
+    REQUIRE(tbl->rows[0][0].size() == 1U);
+    REQUIRE(tbl->rows[0][0][0].kind == md::InlineKind::math_inline);
+    REQUIRE(tbl->rows[0][0][0].text == "|x|");
+    REQUIRE(tbl->rows[0][1].size() == 1U);
+    REQUIRE(tbl->rows[0][1][0].kind == md::InlineKind::math_inline);
+    REQUIRE(tbl->rows[0][1][0].text == "|y|");
+
+    const auto inline_bmath = md::parse_inlines("Value \\[x^2 + 1\\] and escaped \\[literal");
+    REQUIRE(inline_bmath.size() == 3U);
+    REQUIRE(inline_bmath[1].kind == md::InlineKind::math_inline);
+    REQUIRE(inline_bmath[1].text == "x^2 + 1");
+    REQUIRE(inline_bmath[2].text == " and escaped [literal");
+
+    const std::string math_trail = "# A\n\nP1\n\n$$\nx^2\n$$ trailing note\n\nEnd";
+    const md::Document full_mt = md::parse(math_trail);
+    REQUIRE(full_mt.blocks.size() == 5U);
+    REQUIRE(full_mt.blocks[2].is<md::MathBlock>());
+    REQUIRE(full_mt.blocks[3].is<md::Paragraph>());
+    REQUIRE(md::plain_text(full_mt.blocks[3].as<md::Paragraph>()->spans) == "trailing note");
+    md::Document inc_mt;
+    for (std::size_t cut = 0; cut <= math_trail.size(); ++cut) {
+      const std::string_view pfx = std::string_view{math_trail}.substr(0, cut);
+      inc_mt = md::parse_appended(inc_mt, pfx, {.streaming = false});
+      REQUIRE(inc_mt == md::parse(pfx, {.streaming = false}));
+    }
+
+    const md::Document fenced = md::parse("  ```cpp\n  int a = 1;\n    int b = 2;\n  ```\n");
+    REQUIRE(fenced.blocks.size() == 1U);
+    const auto* cb = fenced.blocks[0].as<md::CodeBlock>();
+    REQUIRE(cb != nullptr);
+    REQUIRE(cb->code == "int a = 1;\n  int b = 2;");
+
+    const md::Document list_doc = md::parse("- one\n - two\n  - nested\n");
+    REQUIRE(list_doc.blocks.size() == 1U);
+    const auto* ul = list_doc.blocks[0].as<md::List>();
+    REQUIRE(ul != nullptr);
+    REQUIRE(ul->items.size() == 2U);
+    REQUIRE(md::plain_text(ul->items[0].spans) == "one");
+    REQUIRE(md::plain_text(ul->items[1].spans) == "two");
+    REQUIRE(ul->items[1].children.size() == 1U);
+    REQUIRE(ul->items[1].children[0].is<md::List>());
+  }
+}
+
+TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible without orphaned scroll_group",
+          "[unit][desktop-core][markdown][layout][regression]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("Wide table and wide display math nested inside blockquote stay in scroll_group 0") {
+    const std::string src = "> | Column Alpha | Column Beta | Column Gamma | Column Delta | Column Epsilon |\n"
+                            "> | :--- | :--- | :--- | :--- | :--- |\n"
+                            "> | AlphaValue | BetaValue | GammaValue | DeltaValue | EpsilonValue |\n"
+                            ">\n"
+                            "> $$\n"
+                            "> a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} = b_1 + b_2 + b_3\n"
+                            "> $$\n";
+    const md::Document doc = md::parse(src);
+    const md::DocLayout laid = md::layout_markdown(doc, style, 240.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& blk = *laid.blocks[0];
+    REQUIRE(blk.scroll_content_w <= blk.scroll_viewport_w + 0.5F);
+    REQUIRE(std::ranges::all_of(blk.runs, [](const md::LaidRun& r) { return r.scroll_group == 0U; }));
+    REQUIRE(std::ranges::all_of(blk.decor, [](const md::LaidDecor& d) { return d.scroll_group == 0U; }));
+    REQUIRE(std::ranges::all_of(blk.math_glyphs, [](const md::LaidMathGlyph& g) { return g.scroll_group == 0U; }));
+    std::string visible_text;
+    for (const auto& r : blk.runs) {
+      if (r.scroll_group == 0U && r.selectable && r.role != md::RunRole::math_anchor) {
+        visible_text.append(r.text);
+      }
+    }
+    REQUIRE(visible_text.contains("AlphaValue"));
+    REQUIRE(visible_text.contains("EpsilonValue"));
+    REQUIRE_FALSE(blk.math_glyphs.empty());
+  }
+
+  SECTION("Mermaid diagram nested inside blockquote renders as vector diagram without dead Source toggle") {
+    const std::string src = "> ```mermaid\n"
+                            "> flowchart LR\n"
+                            ">   N1[Start] --> N2[Process] --> N3[Validate] --> N4[Commit]\n"
+                            "> ```\n";
+    const md::Document doc = md::parse(src);
+    const md::DocLayout laid = md::layout_markdown(doc, style, 260.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& blk = *laid.blocks[0];
+    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::triangle && d.scroll_group == 0U;
+    }));
+    REQUIRE(std::ranges::all_of(blk.decor, [](const md::LaidDecor& d) { return d.scroll_group == 0U; }));
+    REQUIRE(std::ranges::none_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source;
+    }));
+    REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_code;
+    }));
+  }
+
+  SECTION("Streaming unclosed MathBlock truncates preview on UTF-8 boundary while keeping full plain text") {
+    std::string long_tex = "\\text{中文公式测试内容非常长}";
+    while (long_tex.size() < 160U) {
+      long_tex.append(" + \\text{继续追加中文字符}");
+    }
+    const md::Document doc = md::parse("$$\n" + long_tex, {.streaming = true});
+    const md::DocLayout laid = md::layout_markdown(doc, style, 420.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& blk = *laid.blocks[0];
+    REQUIRE(md::extract_plain_text(laid, 0U, laid.total_plain_bytes) == long_tex);
+    // Verify preview run does not end on a broken UTF-8 continuation byte.
+    const auto preview_it = std::ranges::find_if(blk.runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::text && !r.selectable;
+    });
+    REQUIRE(preview_it != blk.runs.end());
+    REQUIRE(preview_it->text.size() <= 120U);
+    std::size_t pos = 0U;
+    while (pos < preview_it->text.size()) {
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(preview_it->text, pos, cp);
+      REQUIRE(len > 0U);
+      REQUIRE(pos + len <= preview_it->text.size());
+      pos += len;
+    }
+  }
+
+  SECTION("MarkdownStyle::style_hash reflects syntax palette and checkbox/border colors") {
+    md::MarkdownStyle s1 = md::MarkdownStyle::for_agent(light_theme());
+    md::MarkdownStyle s2 = s1;
+    s2.syntax.comment = hex(0x123456);
+    REQUIRE(s1.style_hash() != s2.style_hash());
+
+    md::MarkdownStyle s3 = s1;
+    s3.inline_code_border = hex(0x654321);
+    REQUIRE(s1.style_hash() != s3.style_hash());
+
+    md::MarkdownStyle s4 = s1;
+    s4.checkbox_border = hex(0xABCDEF);
+    REQUIRE(s1.style_hash() != s4.style_hash());
+  }
+}

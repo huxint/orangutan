@@ -1008,8 +1008,9 @@ void DesktopApp::on_mouse_up(float x, float y) {
   mouse_release_y_ = y;
 }
 
-void DesktopApp::on_mouse_wheel(float dy) {
+void DesktopApp::on_mouse_wheel(float dy, float dx) {
   pending_wheel_dy_ += dy;
+  pending_wheel_dx_ += dx;
 }
 
 void DesktopApp::on_modifiers_changed(bool shift_down) noexcept {
@@ -3036,7 +3037,9 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .mouse_released = pending_mouse_released_,
       .double_clicked = pending_double_click_,
       .shift_down = shift_down_,
+      .wheel_dx = pending_wheel_dx_,
       .wheel_dy = pending_wheel_dy_,
+      .wheel_consumed = false,
       .active_focus_id = active_focus_id_,
       .active_drag_id = active_drag_id_,
       .drag_anchor_y = drag_anchor_y_,
@@ -3229,11 +3232,14 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     drag_started_during_press_ = true;
   }
 
-  // Dispatch buffered scroll wheel to the topmost clipped scroll region
+  // Dispatch buffered scroll wheel to the topmost clipped scroll region (unless consumed by horizontal scroll)
   if (std::abs(pending_wheel_dy_) > 1e-4F) {
-    ctx.dispatch_wheel(mouse_x_, mouse_y_, pending_wheel_dy_, 48.0F);
+    if (!ctx.wheel_consumed) {
+      ctx.dispatch_wheel(mouse_x_, mouse_y_, pending_wheel_dy_, 48.0F);
+    }
     pending_wheel_dy_ = 0.0F;
   }
+  pending_wheel_dx_ = 0.0F;
 
   // Clear read-only Markdown selection if the user clicked outside any selectable document.
   if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !modal_open()) {

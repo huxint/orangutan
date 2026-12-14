@@ -29,6 +29,7 @@ struct InspectorViewState {
   bool creating_routine{false};
   TextEditor new_routine_title{true};
   TextEditor new_routine_trigger{true};
+  md::DocInteractionState detail_md_state{};
 };
 
 /// Host shell callbacks wired into the right context inspector.

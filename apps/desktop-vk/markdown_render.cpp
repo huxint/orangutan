@@ -403,6 +403,43 @@ void MarkdownCache::clear() noexcept {
 }
 
 // ---------------------------------------------------------------------------
+// DocInteractionState
+// ---------------------------------------------------------------------------
+
+void DocInteractionState::bind(std::uint64_t doc_key) {
+  if (active_doc_key != doc_key) {
+    active_doc_key = doc_key;
+    code_expanded.clear();
+    scroll_x.clear();
+  }
+}
+
+LayoutOptions DocInteractionState::layout_options() const {
+  LayoutOptions lopt{};
+  if (!code_expanded.empty()) {
+    lopt.is_code_expanded = [this](std::size_t bi) {
+      const auto it = code_expanded.find(bi);
+      return it != code_expanded.end() && it->second;
+    };
+  }
+  return lopt;
+}
+
+PaintOptions DocInteractionState::paint_options(std::uint64_t doc_key,
+                                                std::function<void(std::string_view)> on_jump_footnote) {
+  PaintOptions opts{};
+  opts.doc_key = doc_key;
+  opts.on_toggle_code_collapse = [this](std::size_t bi) { code_expanded[bi] = !code_expanded[bi]; };
+  opts.get_table_scroll_x = [this](std::size_t bi) -> float {
+    const auto it = scroll_x.find(bi);
+    return it != scroll_x.end() ? it->second : 0.0F;
+  };
+  opts.set_table_scroll_x = [this](std::size_t bi, float sx) { scroll_x[bi] = sx; };
+  opts.on_jump_footnote = std::move(on_jump_footnote);
+  return opts;
+}
+
+// ---------------------------------------------------------------------------
 // Viewport-culled painter
 // ---------------------------------------------------------------------------
 
@@ -509,6 +546,25 @@ float paint_markdown(UiCtx& ctx,
     const Rect blk_screen_rect{x, by, blk.width, blk.height};
     const bool blk_hovered = ctx.is_hovered(blk_screen_rect);
 
+    // Process horizontal scroll before painting scrolled content so this frame reflects the new offset immediately.
+    if (has_hscroll && blk_hovered && options.set_table_scroll_x) {
+      float h_delta = 0.0F;
+      if (std::abs(ctx.wheel_dx) > 0.01F) {
+        h_delta = ctx.wheel_dx * 48.0F;
+      } else if (ctx.shift_down && std::abs(ctx.wheel_dy) > 0.01F) {
+        h_delta = -ctx.wheel_dy * 48.0F;
+        ctx.wheel_consumed = true;
+      }
+      if (std::abs(h_delta) > 0.01F) {
+        const float next_sx = std::clamp(scroll_x + h_delta, 0.0F, max_scroll_x);
+        if (std::abs(next_sx - scroll_x) > 0.01F) {
+          options.set_table_scroll_x(bi, next_sx);
+          scroll_x = next_sx;
+          ctx.request_frame(FrameDemand::active);
+        }
+      }
+    }
+
     // Non-scrolled background decorations (group 0)
     for (const auto& d : blk.decor) {
       if (d.scroll_group != 0U) {
@@ -572,20 +628,29 @@ float paint_markdown(UiCtx& ctx,
       draw_math_glyphs(ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.byte_alpha);
       ctx.pop_clip();
 
-      // Edge scroll fade indicators + Shift+wheel / click nudge affordances
+      // Edge scroll fade indicators + clickable edge nudge affordances
       if (scroll_x > 1.0F) {
-        ctx.dl.rect(Rect{x + 1.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)},
-                    0.0F,
-                    style.code_bg.with_alpha(0.65F));
+        const Rect left_edge{x + 1.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)};
+        ctx.dl.rect(left_edge, 0.0F, style.code_bg.with_alpha(0.65F));
+        if (options.set_table_scroll_x) {
+          const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
+          const float target_sx = std::max(0.0F, scroll_x - nudge);
+          ctx.add_hit(
+              left_edge, [set_fn = options.set_table_scroll_x, bi, target_sx]() { set_fn(bi, target_sx); }, CursorKind::pointer);
+        }
       }
       if (scroll_x < max_scroll_x - 1.0F) {
-        ctx.dl.rect(Rect{x + blk.scroll_viewport_w - 17.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)},
-                    0.0F,
-                    style.code_bg.with_alpha(0.65F));
-      }
-      if (blk_hovered && ctx.shift_down && std::abs(ctx.wheel_dy) > 0.01F && options.set_table_scroll_x) {
-        const float next_sx = std::clamp(scroll_x - ctx.wheel_dy * 48.0F, 0.0F, max_scroll_x);
-        options.set_table_scroll_x(bi, next_sx);
+        const Rect right_edge{x + blk.scroll_viewport_w - 17.0F,
+                              by + top_in,
+                              16.0F,
+                              std::max(0.0F, blk.height - top_in - 1.0F)};
+        ctx.dl.rect(right_edge, 0.0F, style.code_bg.with_alpha(0.65F));
+        if (options.set_table_scroll_x) {
+          const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
+          const float target_sx = std::min(max_scroll_x, scroll_x + nudge);
+          ctx.add_hit(
+              right_edge, [set_fn = options.set_table_scroll_x, bi, target_sx]() { set_fn(bi, target_sx); }, CursorKind::pointer);
+        }
       }
     }
 
@@ -810,8 +875,11 @@ float measure_markdown(FontAtlas& atlas,
                        MarkdownCache& cache,
                        std::string_view markdown,
                        const MarkdownStyle& style,
-                       float max_width) {
-  return measure_markdown_box(atlas, cache.layout_cache(), cache.get_or_parse(markdown), style, max_width).height;
+                       float max_width,
+                       const LayoutOptions& layout_options) {
+  return measure_markdown_box(
+             atlas, cache.layout_cache(), cache.get_or_parse(markdown), style, max_width, layout_options)
+      .height;
 }
 
 float render_markdown(UiCtx& ctx,
@@ -842,9 +910,49 @@ float render_markdown(UiCtx& ctx,
                       float x,
                       float y,
                       float max_width,
-                      const PaintOptions& paint_options) {
+                      const PaintOptions& paint_options,
+                      const LayoutOptions& layout_options) {
   return render_markdown(
-      ctx, cache.layout_cache(), cache.get_or_parse(markdown), style, x, y, max_width, paint_options);
+      ctx, cache.layout_cache(), cache.get_or_parse(markdown), style, x, y, max_width, paint_options, layout_options);
+}
+
+float render_interactive_markdown(UiCtx& ctx,
+                                  MarkdownCache& cache,
+                                  std::string_view markdown,
+                                  const MarkdownStyle& style,
+                                  float x,
+                                  float y,
+                                  float max_width,
+                                  std::uint64_t doc_key,
+                                  DocInteractionState& state,
+                                  ScrollState* scroll_state,
+                                  float doc_content_y) {
+  state.bind(doc_key);
+  const Document& doc = cache.get_or_parse(markdown);
+  if (doc.blocks.empty()) {
+    return 0.0F;
+  }
+  FontAtlasMeasurer measurer{ctx.atlas};
+  const DocLayout laid = layout_markdown(doc, style, max_width, measurer, cache.layout_cache(), state.layout_options());
+
+  std::function<void(std::string_view)> on_jump;
+  if (scroll_state != nullptr) {
+    std::unordered_map<std::string, float> footnote_y;
+    for (std::size_t bi = 0U; bi < laid.blocks.size(); ++bi) {
+      if (!laid.blocks[bi]->footnote_label.empty()) {
+        footnote_y.emplace(laid.blocks[bi]->footnote_label, laid.block_y[bi]);
+      }
+    }
+    if (!footnote_y.empty()) {
+      on_jump = [scroll_state, doc_content_y, targets = std::move(footnote_y)](std::string_view label) {
+        if (const auto it = targets.find(std::string{label}); it != targets.end()) {
+          scroll_state->scroll_to(doc_content_y + it->second - 24.0F, false);
+        }
+      };
+    }
+  }
+
+  return paint_markdown(ctx, laid, style, x, y, state.paint_options(doc_key, std::move(on_jump)));
 }
 
 }  // namespace orangutan::vkui::md

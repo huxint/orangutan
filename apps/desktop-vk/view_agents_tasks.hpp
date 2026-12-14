@@ -52,6 +52,7 @@ struct TasksViewState {
   CompanionId new_task_assignee{CompanionId::scout};
   float split_ratio{0.38F};
   std::unordered_map<std::string, bool> trace_expanded{};
+  md::DocInteractionState detail_md_state{};
 };
 
 /// Render the split-pane Multi-Agent Tasks & Coding Threads board with approval guard and Markdown detail.

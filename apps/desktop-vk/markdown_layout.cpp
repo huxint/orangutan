@@ -1040,8 +1040,18 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
   return out;
 }
 
+[[nodiscard]] std::string_view truncate_utf8_prefix(std::string_view sv, std::size_t max_bytes) noexcept {
+  if (sv.size() <= max_bytes) {
+    return sv;
+  }
+  std::size_t cut = max_bytes;
+  while (cut > 0U && (static_cast<unsigned char>(sv[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  return sv.substr(0U, cut);
+}
+
 void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float dy) {
-  const auto plain_base = static_cast<std::uint32_t>(dst.plain.size());
   if (!child.plain.empty()) {
     if (!dst.plain.empty() && dst.plain.back() != '\n') {
       dst.plain.push_back('\n');
@@ -1049,15 +1059,17 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   }
   const auto actual_base = static_cast<std::uint32_t>(dst.plain.size());
   dst.plain.append(child.plain);
-  static_cast<void>(plain_base);
 
+  // Nested blocks live inside a parent block without nested scroll viewports; force scroll_group 0 so nothing hides.
   for (LaidDecor d : child.decor) {
     d.rect = d.rect.translated(dx, dy);
+    d.scroll_group = 0U;
     dst.decor.push_back(std::move(d));
   }
   for (LaidRun r : child.runs) {
     r.box = r.box.translated(dx, dy);
     r.baseline += dy;
+    r.scroll_group = 0U;
     if (r.selectable) {
       r.plain_begin += actual_base;
       r.plain_end += actual_base;
@@ -1067,23 +1079,32 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   for (LaidMathGlyph mg : child.math_glyphs) {
     mg.x += dx;
     mg.baseline_y += dy;
+    mg.scroll_group = 0U;
     mg.plain_begin += actual_base;
     mg.plain_end += actual_base;
     dst.math_glyphs.push_back(mg);
   }
   for (LaidAction a : child.actions) {
     a.rect = a.rect.translated(dx, dy);
+    a.scroll_group = 0U;
     dst.actions.push_back(std::move(a));
   }
 }
+
+struct BlockLayoutCtx {
+  bool is_first_block{false};
+  int list_depth{0};
+  bool code_expanded{false};
+  bool mermaid_show_source{false};
+  bool allow_hscroll{true};
+  bool allow_toggles{true};
+};
 
 [[nodiscard]] LaidBlock layout_single_block(const BlockNode& block,
                                             const MarkdownStyle& style,
                                             float max_width,
                                             TextMeasurer& measurer,
-                                            bool is_first_block,
-                                            int list_depth,
-                                            bool code_expanded);
+                                            const BlockLayoutCtx& bctx);
 
 [[nodiscard]] LaidBlock layout_block_sequence(std::span<const BlockNode> blocks,
                                               const MarkdownStyle& style,
@@ -1098,8 +1119,15 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       const bool both_para = blocks[i - 1].is<Paragraph>() && blocks[i].is<Paragraph>();
       cur_y += both_para ? style.paragraph_spacing : style.block_spacing;
     }
-    const LaidBlock child =
-        layout_single_block(blocks[i], style, max_width, measurer, i == 0, list_depth, /*code_expanded=*/true);
+    const BlockLayoutCtx child_ctx{
+        .is_first_block = (i == 0),
+        .list_depth = list_depth,
+        .code_expanded = true,
+        .mermaid_show_source = false,
+        .allow_hscroll = false,
+        .allow_toggles = false,
+    };
+    const LaidBlock child = layout_single_block(blocks[i], style, max_width, measurer, child_ctx);
     merge_child_block(combined, child, 0.0F, cur_y);
     max_w = std::max(max_w, child.width);
     cur_y += child.height;
@@ -1204,7 +1232,7 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   out.plain.clear();
   for (std::size_t idx = 0U; idx < tail_lines.size(); ++idx) {
     const std::string_view sv = tail_lines[idx];
-    const std::string_view clipped = sv.size() > 96U ? sv.substr(0U, 96U) : sv;
+    const std::string_view clipped = truncate_utf8_prefix(sv, 96U);
     if (idx > 0U) {
       out.plain.push_back('\n');
     }
@@ -1236,7 +1264,9 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
                                                const mermaid::MermaidDiagram& diag,
                                                const MarkdownStyle& style,
                                                float eff_w,
-                                               TextMeasurer& measurer) {
+                                               TextMeasurer& measurer,
+                                               bool allow_hscroll,
+                                               bool allow_toggles) {
   LaidBlock out{};
   out.plain = block.code;
 
@@ -1247,9 +1277,10 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
 
   const float body_h = std::max(64.0F, scene.height);
   const float total_h = kCodeHeaderH + body_h;
-  const bool overflows = scene.width > eff_w + 0.5F;
+  const bool scene_wider = scene.width > eff_w + 0.5F;
+  const bool overflows = allow_hscroll && scene_wider;
   const std::uint8_t sg = overflows ? 1U : 0U;
-  const float dx = overflows ? 0.0F : std::max(0.0F, (eff_w - scene.width) * 0.5F);
+  const float dx = scene_wider ? 0.0F : std::max(0.0F, (eff_w - scene.width) * 0.5F);
   const float dy = kCodeHeaderH;
 
   // Card frame & header bar
@@ -1287,12 +1318,14 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       .selectable = false,
   });
 
-  // Header buttons: `Source` toggle + `Copy`
-  out.actions.push_back(LaidAction{
-      .kind = LaidAction::Kind::toggle_mermaid_source,
-      .rect = Rect{std::max(8.0F, eff_w - 130.0F), 4.0F, 58.0F, 22.0F},
-      .label = "Source",
-  });
+  // Header buttons: `Source` toggle (top-level only) + `Copy`
+  if (allow_toggles) {
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::toggle_mermaid_source,
+        .rect = Rect{std::max(8.0F, eff_w - 130.0F), 4.0F, 58.0F, 22.0F},
+        .label = "Source",
+    });
+  }
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
       .rect = Rect{std::max(8.0F, eff_w - 66.0F), 4.0F, 58.0F, 22.0F},
@@ -1380,7 +1413,7 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
                                           const MarkdownStyle& style,
                                           float eff_w,
                                           TextMeasurer& measurer,
-                                          bool code_expanded) {
+                                          const BlockLayoutCtx& bctx) {
   bool valid_mermaid_source_view = false;
   if (is_mermaid_language(block.language)) {
     if (!block.closed) {
@@ -1388,8 +1421,8 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
     }
     const mermaid::MermaidDiagram diag = mermaid::parse_mermaid(block.code);
     if (diag.valid()) {
-      if (!code_expanded) {
-        return layout_mermaid_diagram(block, diag, style, eff_w, measurer);
+      if (!bctx.mermaid_show_source) {
+        return layout_mermaid_diagram(block, diag, style, eff_w, measurer, bctx.allow_hscroll, bctx.allow_toggles);
       }
       valid_mermaid_source_view = true;
     }
@@ -1412,7 +1445,8 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   const std::vector<VisualCodeLine> vlines = wrap_code_block(measurer, block, style, inner_w);
 
   const bool should_collapse =
-      style.collapse_long_code && !code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold;
+      style.collapse_long_code && bctx.allow_toggles && !bctx.code_expanded && block.closed &&
+      vlines.size() > kCodeCollapseThreshold;
   const std::size_t visible_count = should_collapse ? kCodeCollapseThreshold : vlines.size();
   const float footer_h = should_collapse ? 30.0F : 0.0F;
   const float body_h = kCodePadY * 2.0F + static_cast<float>(visible_count) * line_h + footer_h;
@@ -1465,13 +1499,14 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       .payload = block.code,
       .label = "Copy",
   });
-  if (valid_mermaid_source_view) {
+  if (bctx.allow_toggles && valid_mermaid_source_view) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_mermaid_source,
         .rect = Rect{std::max(8.0F, eff_w - 134.0F), 4.0F, 64.0F, 22.0F},
         .label = "Diagram",
     });
-  } else if (style.collapse_long_code && code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold) {
+  } else if (style.collapse_long_code && bctx.allow_toggles && bctx.code_expanded && block.closed &&
+             vlines.size() > kCodeCollapseThreshold) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_code_collapse,
         .rect = Rect{eff_w - 134.0F, 4.0F, 64.0F, 22.0F},
@@ -1565,7 +1600,7 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
 }
 
 [[nodiscard]] LaidBlock
-layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMeasurer& measurer) {
+layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMeasurer& measurer, bool allow_hscroll) {
   LaidBlock out{};
   if (table.headers.empty()) {
     return out;
@@ -1594,13 +1629,14 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     }
   }
 
-  const std::vector<float> col_ws = compute_auto_table_widths(min_ws, max_ws, eff_w, style.upgraded_tables);
+  const std::vector<float> col_ws =
+      compute_auto_table_widths(min_ws, max_ws, eff_w, style.upgraded_tables && allow_hscroll);
   float total_table_w = 0.0F;
   for (const float w : col_ws) {
     total_table_w += w;
   }
-  const float viewport_w = std::min(total_table_w, eff_w);
-  const std::uint8_t sg = total_table_w > viewport_w + 0.5F ? 1U : 0U;
+  const float viewport_w = allow_hscroll ? std::min(total_table_w, eff_w) : total_table_w;
+  const std::uint8_t sg = (allow_hscroll && total_table_w > viewport_w + 0.5F) ? 1U : 0U;
 
   // Build rows in a single pass: lay out each cell into a temporary block, find max height, then emit shifted.
   struct RowScratch {
@@ -1755,10 +1791,10 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
                                             const MarkdownStyle& style,
                                             float max_width,
                                             TextMeasurer& measurer,
-                                            bool is_first_block,
-                                            int list_depth,
-                                            bool code_expanded) {
+                                            const BlockLayoutCtx& bctx) {
   const float eff_w = std::max(kMinLayoutWidth, max_width);
+  const bool is_first_block = bctx.is_first_block;
+  const int list_depth = bctx.list_depth;
   return std::visit(
       [&](const auto& node) -> LaidBlock {
         using T = std::decay_t<decltype(node)>;
@@ -1803,7 +1839,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           out.height = m.height;
           return out;
         } else if constexpr (std::is_same_v<T, CodeBlock>) {
-          return layout_code_block(node, style, eff_w, measurer, code_expanded);
+          return layout_code_block(node, style, eff_w, measurer, bctx);
         } else if constexpr (std::is_same_v<T, Blockquote>) {
           LaidBlock out{};
           const float inner_w = std::max(kMinLayoutWidth, eff_w - kQuotePadL - kQuotePadR);
@@ -1977,7 +2013,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           out.height = cur_y;
           return out;
         } else if constexpr (std::is_same_v<T, Table>) {
-          return layout_table(node, style, eff_w, measurer);
+          return layout_table(node, style, eff_w, measurer, bctx.allow_hscroll);
         } else if constexpr (std::is_same_v<T, ThematicBreak>) {
           LaidBlock out{};
           out.decor.push_back(LaidDecor{
@@ -2058,7 +2094,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
                 .selectable = false,
             });
             if (!node.tex.empty()) {
-              const std::string_view preview = node.tex.size() > 120U ? std::string_view{node.tex}.substr(0, 120U) : std::string_view{node.tex};
+              const std::string_view preview = truncate_utf8_prefix(node.tex, 120U);
               const float pw = std::min(eff_w - kPadX * 2.0F, measurer.advance(preview, pt, FontStyle::mono));
               out.runs.push_back(LaidRun{
                   .box = Rect{kPadX, kPadY + header_h, pw, lh},
@@ -2068,6 +2104,16 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
                   .role = RunRole::text,
                   .color = style.muted,
                   .text = std::string{preview},
+                  .selectable = false,
+              });
+              out.runs.push_back(LaidRun{
+                  .box = Rect{kPadX, kPadY + header_h, std::max(16.0F, pw), lh},
+                  .baseline = kPadY + header_h + fm.baseline_offset_for_center(lh),
+                  .pt = pt,
+                  .font = FontStyle::mono,
+                  .role = RunRole::math_anchor,
+                  .color = style.muted,
+                  .text = node.tex,
                   .plain_begin = 0U,
                   .plain_end = plain_len,
                   .selectable = true,
@@ -2095,12 +2141,13 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           const float tag_gap = 16.0F;
           const float tag_reserve = res.has_tag ? (res.tag.width + tag_gap) : 0.0F;
           const float needed_w = res.body.width + tag_reserve;
-          const bool overflows = needed_w > inner_w + 0.5F;
+          const bool eq_wider = needed_w > inner_w + 0.5F;
+          const bool overflows = bctx.allow_hscroll && eq_wider;
           const std::uint8_t sg = overflows ? 1U : 0U;
 
           float eq_x = kPadX;
           float tag_x = eff_w - kPadX - res.tag.width;
-          if (!overflows) {
+          if (!eq_wider) {
             if (res.has_tag) {
               if (res.body.width + tag_reserve * 2.0F <= inner_w) {
                 eq_x = (eff_w - res.body.width) * 0.5F;
@@ -2188,6 +2235,7 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_color(link);
   h.mix_color(inline_code_bg);
   h.mix_color(inline_code_fg);
+  h.mix_color(inline_code_border);
   h.mix_color(code_bg);
   h.mix_color(code_header);
   h.mix_color(code_border);
@@ -2196,8 +2244,18 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_color(table_border);
   h.mix_color(table_header_bg);
   h.mix_color(rule_color);
+  h.mix_color(checkbox_checked_bg);
+  h.mix_color(checkbox_checked_fg);
+  h.mix_color(checkbox_border);
+  h.mix_color(syntax.plain);
   h.mix_color(syntax.keyword);
+  h.mix_color(syntax.type);
   h.mix_color(syntax.string);
+  h.mix_color(syntax.number);
+  h.mix_color(syntax.comment);
+  h.mix_color(syntax.function);
+  h.mix_color(syntax.operator_tok);
+  h.mix_color(syntax.preprocessor);
   return h.h1 ^ (h.h2 * 0x9E3779B97F4A7C15ULL);
 }
 
@@ -2464,8 +2522,15 @@ DocLayout layout_markdown(const Document& doc,
 
     std::shared_ptr<const LaidBlock> laid = cache.find(key);
     if (!laid) {
-      laid = std::make_shared<LaidBlock>(
-          layout_single_block(doc.blocks[i], style, eff_w, measurer, is_first, 0, code_expanded));
+      const BlockLayoutCtx bctx{
+          .is_first_block = is_first,
+          .list_depth = 0,
+          .code_expanded = code_expanded,
+          .mermaid_show_source = code_expanded,
+          .allow_hscroll = true,
+          .allow_toggles = true,
+      };
+      laid = std::make_shared<LaidBlock>(layout_single_block(doc.blocks[i], style, eff_w, measurer, bctx));
       cache.insert(key, laid);
     }
 

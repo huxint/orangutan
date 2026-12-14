@@ -332,13 +332,14 @@ struct ThreadsLayout {
                                        const CodingThreadView& t,
                                        bool expanded,
                                        float content_w,
-                                       bool is_active) {
+                                       bool is_active,
+                                       const md::LayoutOptions& layout_options) {
   float h = is_active ? 44.0F : 40.0F;
   if (expanded) {
     const float detail_w = std::max(80.0F, content_w - 28.0F);
     const std::string_view detail_txt = t.detail_markdown.empty() ? std::string_view{t.summary} : t.detail_markdown;
     const float md_h =
-        detail_txt.empty() ? 0.0F : md::measure_markdown(atlas, md_cache, detail_txt, md_style, detail_w);
+        detail_txt.empty() ? 0.0F : md::measure_markdown(atlas, md_cache, detail_txt, md_style, detail_w, layout_options);
     h += 30.0F + md_h + (is_active ? 34.0F : 8.0F) + 12.0F;
   }
   return h;
@@ -377,6 +378,7 @@ struct ThreadsLayout {
     }
   }
 
+  const md::LayoutOptions lopt = state.detail_md_state.layout_options();
   float h = 28.0F;  // Waiting & Running header
   if (state.waiting_expanded) {
     if (out.active.empty()) {
@@ -385,7 +387,7 @@ struct ThreadsLayout {
       out.active_heights.reserve(out.active.size());
       for (const auto* t : out.active) {
         const float rh =
-            measure_thread_row(atlas, md_cache, md_style, *t, state.selected_thread_id == t->id, content_w, true);
+            measure_thread_row(atlas, md_cache, md_style, *t, state.selected_thread_id == t->id, content_w, true, lopt);
         out.active_heights.push_back(rh);
         h += rh;
       }
@@ -400,7 +402,7 @@ struct ThreadsLayout {
       out.settled_heights.reserve(out.settled.size());
       for (const auto* t : out.settled) {
         const float rh =
-            measure_thread_row(atlas, md_cache, md_style, *t, state.selected_thread_id == t->id, content_w, false);
+            measure_thread_row(atlas, md_cache, md_style, *t, state.selected_thread_id == t->id, content_w, false, lopt);
         out.settled_heights.push_back(rh);
         h += rh;
       }
@@ -558,8 +560,18 @@ void draw_thread_row(UiCtx& ctx,
     const float dy = detail_box.y + 28.0F;
     const std::string_view detail_txt = t.detail_markdown.empty() ? std::string_view{t.summary} : t.detail_markdown;
     if (!detail_txt.empty()) {
-      md::render_markdown(
-          ctx, md_cache, detail_txt, md_style, detail_box.x + 10.0F, dy, detail_box.w - 20.0F, md::PaintOptions{.doc_key = widget_id("insp.th", widget_id(t.id))});
+      const float doc_content_y = dy - (ctx.current_clip().y - state.scroll.scroll_y);
+      md::render_interactive_markdown(ctx,
+                                      md_cache,
+                                      detail_txt,
+                                      md_style,
+                                      detail_box.x + 10.0F,
+                                      dy,
+                                      detail_box.w - 20.0F,
+                                      widget_id("insp.th", widget_id(t.id)),
+                                      state.detail_md_state,
+                                      &state.scroll,
+                                      doc_content_y);
     }
 
     if (is_active) {
@@ -1217,6 +1229,7 @@ void render_inspector_view(UiCtx& ctx,
   float tab_content_h = 0.0F;
 
   if (tab_idx == 0) {
+    state.detail_md_state.bind(widget_id("insp.th", widget_id(state.selected_thread_id)));
     threads_layout = layout_threads_tab(ctx.atlas, md_cache, md_style, snap, active_conv, state, content_w);
     tab_content_h = threads_layout.total_h;
   } else if (tab_idx == 1) {

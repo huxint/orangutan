@@ -756,8 +756,9 @@ int main(int argc, char** argv) {
             }
             break;
           case SDL_EVENT_MOUSE_WHEEL: {
+            app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
             const float dir = ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0F : 1.0F;
-            app.on_mouse_wheel(ev.wheel.y * dir);
+            app.on_mouse_wheel(ev.wheel.y * dir, ev.wheel.x * dir);
             break;
           }
           case SDL_EVENT_TEXT_INPUT:

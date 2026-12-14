@@ -1625,6 +1625,101 @@ find_matching_backticks(std::string_view text, std::size_t from, std::size_t run
   return std::string_view::npos;
 }
 
+/// Find unescaped closing `\]` starting from `from` (respecting `\\` pairs).
+[[nodiscard]] std::size_t find_closing_bracket_math(std::string_view text, std::size_t from) noexcept {
+  std::size_t j = from;
+  while (j + 1 < text.size()) {
+    if (text[j] == '\\') {
+      if (text[j + 1] == ']') {
+        return j;
+      }
+      j += 2;
+      continue;
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
+/// Extract destination URL from inside `(...)`, handling `<url with spaces>` before stripping optional title.
+[[nodiscard]] std::string_view parse_link_destination(std::string_view raw) noexcept {
+  raw = trim_spaces(raw);
+  if (raw.empty()) {
+    return raw;
+  }
+  if (raw.front() == '<') {
+    const std::size_t close = raw.find('>', 1U);
+    if (close != std::string_view::npos) {
+      return raw.substr(1U, close - 1U);
+    }
+  }
+  if (const std::size_t sp = raw.find(' '); sp != std::string_view::npos) {
+    raw = raw.substr(0U, sp);
+  }
+  return raw;
+}
+
+/// Scan from an opening `[` at `open_pos` to its matching `]`, skipping backslash escapes and backtick code spans.
+[[nodiscard]] std::size_t scan_matching_bracket(std::string_view text, std::size_t open_pos) noexcept {
+  std::size_t bracket_depth = 1;
+  std::size_t j = open_pos + 1;
+  while (j < text.size() && bracket_depth > 0) {
+    if (text[j] == '\\' && j + 1 < text.size()) {
+      j += 2;
+      continue;
+    }
+    if (text[j] == '`') {
+      std::size_t ticks = 0;
+      while (j + ticks < text.size() && text[j + ticks] == '`') {
+        ++ticks;
+      }
+      const std::size_t close = find_matching_backticks(text, j + ticks, ticks);
+      j = (close != std::string_view::npos) ? (close + ticks) : (j + ticks);
+      continue;
+    }
+    if (text[j] == '[') {
+      ++bracket_depth;
+    } else if (text[j] == ']') {
+      --bracket_depth;
+      if (bracket_depth == 0) {
+        return j;
+      }
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
+/// O(N) stack pre-pass matching every `[` to its closing `]` (used lazily only after an unbalanced `[`).
+[[nodiscard]] std::vector<std::size_t> build_bracket_match_table(std::string_view text) {
+  std::vector<std::size_t> matches(text.size(), std::string_view::npos);
+  std::vector<std::size_t> stack;
+  std::size_t j = 0;
+  while (j < text.size()) {
+    if (text[j] == '\\' && j + 1 < text.size()) {
+      j += 2;
+      continue;
+    }
+    if (text[j] == '`') {
+      std::size_t ticks = 0;
+      while (j + ticks < text.size() && text[j + ticks] == '`') {
+        ++ticks;
+      }
+      const std::size_t close = find_matching_backticks(text, j + ticks, ticks);
+      j = (close != std::string_view::npos) ? (close + ticks) : (j + ticks);
+      continue;
+    }
+    if (text[j] == '[') {
+      stack.push_back(j);
+    } else if (text[j] == ']' && !stack.empty()) {
+      matches[stack.back()] = j;
+      stack.pop_back();
+    }
+    ++j;
+  }
+  return matches;
+}
+
 [[nodiscard]] bool is_intraword_underscore(std::string_view text, std::size_t pos, std::size_t len) noexcept {
   const bool left_word = pos > 0 && is_ascii_alnum(text[pos - 1]);
   const bool right_word = (pos + len) < text.size() && is_ascii_alnum(text[pos + len]);
@@ -1716,7 +1811,7 @@ void parse_inlines_impl(std::string_view text,
   }
 
   // Linear-time guards so unclosed delimiters never cause quadratic rescans.
-  bool no_close_backtick = false;
+  std::uint32_t no_close_backtick_mask = 0U;
   bool no_close_star3 = false;
   bool no_close_star2 = false;
   bool no_close_star1 = false;
@@ -1728,6 +1823,25 @@ void parse_inlines_impl(std::string_view text,
   bool no_close_dollar1 = false;
   bool no_close_dollar2 = false;
   bool no_close_paren_math = false;
+  bool no_close_bracket_math = false;
+  std::vector<std::size_t> bracket_matches;
+
+  const auto match_bracket_at = [&](std::size_t open_pos) -> std::size_t {
+    if (!bracket_matches.empty()) {
+      return open_pos < bracket_matches.size() ? bracket_matches[open_pos] : std::string_view::npos;
+    }
+    const std::size_t close = scan_matching_bracket(text, open_pos);
+    if (close != std::string_view::npos) {
+      return close;
+    }
+    const std::string_view rest = text.substr(open_pos + 1);
+    if (!rest.contains("](")) {
+      no_close_bracket = true;
+      return std::string_view::npos;
+    }
+    bracket_matches = build_bracket_match_table(text);
+    return open_pos < bracket_matches.size() ? bracket_matches[open_pos] : std::string_view::npos;
+  };
 
   std::size_t i = 0;
   while (i < text.size()) {
@@ -1755,7 +1869,7 @@ void parse_inlines_impl(std::string_view text,
       continue;
     }
 
-    // Backslash escape, LaTeX inline math `\(...\)`, or hard line break ("\\\n").
+    // Backslash escape, LaTeX inline math `\(...\)` / `\[...\]`, or hard line break ("\\\n").
     if (ch == '\\' && i + 1 < text.size()) {
       if (text[i + 1] == '\n') {
         append_span(out, InlineKind::hard_break, "");
@@ -1773,6 +1887,18 @@ void parse_inlines_impl(std::string_view text,
           continue;
         }
         no_close_paren_math = true;
+      }
+      if (text[i + 1] == '[' && !no_close_bracket_math) {
+        const std::size_t close = find_closing_bracket_math(text, i + 2);
+        if (close != std::string_view::npos) {
+          const std::string_view inner = trim_spaces(text.substr(i + 2, close - (i + 2)));
+          if (!inner.empty()) {
+            append_span(out, InlineKind::math_inline, inner);
+          }
+          i = close + 2;
+          continue;
+        }
+        no_close_bracket_math = true;
       }
       if (is_escapable_punct(text[i + 1])) {
         append_span(out, active_style, text.substr(i + 1, 1));
@@ -1823,12 +1949,14 @@ void parse_inlines_impl(std::string_view text,
     }
 
     // Inline code span (`...` or ``...``).
-    if (ch == '`' && !no_close_backtick) {
+    if (ch == '`') {
       std::size_t ticks = 0;
       while (i + ticks < text.size() && text[i + ticks] == '`') {
         ++ticks;
       }
-      const std::size_t close = find_matching_backticks(text, i + ticks, ticks);
+      const std::uint32_t bit = ticks < 32U ? (1U << ticks) : 1U;
+      const bool already_unclosed = (no_close_backtick_mask & bit) != 0U;
+      const std::size_t close = already_unclosed ? std::string_view::npos : find_matching_backticks(text, i + ticks, ticks);
       if (close != std::string_view::npos) {
         std::string_view inner = text.substr(i + ticks, close - (i + ticks));
         if (inner.size() >= 2 && inner.front() == ' ' && inner.back() == ' ' &&
@@ -1851,8 +1979,8 @@ void parse_inlines_impl(std::string_view text,
         i = text.size();
         continue;
       }
-      if (ticks == 1) {
-        no_close_backtick = true;
+      if (ticks < 32U) {
+        no_close_backtick_mask |= bit;
       }
       append_span(out, active_style, text.substr(i, ticks));
       i += ticks;
@@ -1980,26 +2108,57 @@ void parse_inlines_impl(std::string_view text,
       }
     }
 
-    // Markdown link: [label](url).
-    if (ch == '[' && !no_close_bracket) {
-      std::size_t bracket_depth = 1;
-      std::size_t j = i + 1;
-      while (j < text.size() && bracket_depth > 0) {
-        if (text[j] == '\\' && j + 1 < text.size()) {
-          j += 2;
+    // Markdown image: ![alt](url) -> strip badge images, otherwise degrade cleanly to clickable link (no stray '!').
+    if (ch == '!' && i + 1 < text.size() && text[i + 1] == '[' && !no_close_bracket) {
+      const std::size_t j = match_bracket_at(i + 1);
+      if (j != std::string_view::npos && j + 1 < text.size() && text[j + 1] == '(') {
+        std::size_t paren_depth = 1;
+        std::size_t k = j + 2;
+        while (k < text.size() && paren_depth > 0) {
+          if (text[k] == '\\' && k + 1 < text.size()) {
+            k += 2;
+            continue;
+          }
+          if (text[k] == '(') {
+            ++paren_depth;
+          } else if (text[k] == ')') {
+            --paren_depth;
+            if (paren_depth == 0) {
+              break;
+            }
+          }
+          ++k;
+        }
+        if (paren_depth == 0) {
+          const std::string_view raw_alt = text.substr(i + 2, j - (i + 2));
+          const std::string_view raw_url = parse_link_destination(text.substr(j + 2, k - (j + 2)));
+          if (!is_badge_image_url(raw_url)) {
+            const std::string display = std::string(trim_spaces(plain_text(parse_inlines(raw_alt))));
+            if (!raw_url.empty()) {
+              append_span(out, InlineKind::link, display.empty() ? raw_url : std::string_view{display}, raw_url);
+            } else if (!display.empty()) {
+              append_span(out, active_style, display);
+            }
+          }
+          i = k + 1;
           continue;
         }
-        if (text[j] == '[') {
-          ++bracket_depth;
-        } else if (text[j] == ']') {
-          --bracket_depth;
-          if (bracket_depth == 0) {
-            break;
+        if (close_unmatched) {
+          const std::string_view raw_alt = text.substr(i + 2, j - (i + 2));
+          const std::string display = std::string(trim_spaces(plain_text(parse_inlines(raw_alt))));
+          if (!display.empty()) {
+            append_span(out, InlineKind::link, display, "");
           }
+          i = text.size();
+          continue;
         }
-        ++j;
       }
-      if (bracket_depth == 0 && j + 1 < text.size() && text[j + 1] == '(') {
+    }
+
+    // Markdown link: [label](url).
+    if (ch == '[' && !no_close_bracket) {
+      const std::size_t j = match_bracket_at(i);
+      if (j != std::string_view::npos && j + 1 < text.size() && text[j + 1] == '(') {
         std::size_t paren_depth = 1;
         std::size_t k = j + 2;
         while (k < text.size() && paren_depth > 0) {
@@ -2019,18 +2178,13 @@ void parse_inlines_impl(std::string_view text,
         }
         if (paren_depth == 0) {
           const std::string_view raw_label = text.substr(i + 1, j - (i + 1));
-          std::string_view raw_url = trim_spaces(text.substr(j + 2, k - (j + 2)));
-          // Strip optional link title in quotes: (url "title").
-          if (const std::size_t sp = raw_url.find(' '); sp != std::string_view::npos) {
-            raw_url = raw_url.substr(0, sp);
-          }
-          if (raw_url.size() >= 2 && raw_url.front() == '<' && raw_url.back() == '>') {
-            raw_url.remove_prefix(1);
-            raw_url.remove_suffix(1);
-          }
+          const std::string_view raw_url = parse_link_destination(text.substr(j + 2, k - (j + 2)));
           const std::vector<InlineSpan> label_spans = parse_inlines(raw_label);
           const std::string display = plain_text(label_spans);
-          append_span(out, InlineKind::link, display.empty() ? raw_url : std::string_view{display}, raw_url);
+          const bool stripped_badge_image = display.empty() && trim_spaces(raw_label).starts_with("![");
+          if (!stripped_badge_image) {
+            append_span(out, InlineKind::link, display.empty() ? raw_url : std::string_view{display}, raw_url);
+          }
           i = k + 1;
           continue;
         }
@@ -2043,8 +2197,6 @@ void parse_inlines_impl(std::string_view text,
           i = text.size();
           continue;
         }
-      } else if (bracket_depth > 0) {
-        no_close_bracket = true;
       }
     }
 
@@ -2120,12 +2272,74 @@ void parse_inlines_impl(std::string_view text,
         return true;
       };
 
+      const auto try_triple = [text, &i, active_style, depth, &out, is_under, close_unmatched](
+                                  std::string_view d3,
+                                  std::string_view d2,
+                                  std::string_view d1,
+                                  bool& fail3,
+                                  bool& fail2,
+                                  bool& fail1) -> bool {
+        if (i + 3 >= text.size() || is_ascii_space(text[i + 3]) || text[i + 3] == '\n') {
+          return false;
+        }
+        if (is_under && is_intraword_underscore(text, i, 3)) {
+          return false;
+        }
+        if (!fail3) {
+          const std::size_t c3 = find_closing_delim(text, i + 3, d3);
+          if (c3 != std::string_view::npos) {
+            const InlineKind merged = combine_emphasis(active_style, InlineKind::bold_italic);
+            parse_inlines_impl(text.substr(i + 3, c3 - (i + 3)), merged, depth + 1, out);
+            i = c3 + 3;
+            return true;
+          }
+          if (!close_unmatched) {
+            fail3 = true;
+          }
+        }
+        const std::size_t c2 = fail2 ? std::string_view::npos : find_closing_delim(text, i + 3, d2);
+        const std::size_t c1 = fail1 ? std::string_view::npos : find_closing_delim(text, i + 3, d1);
+        if (c2 != std::string_view::npos && c1 != std::string_view::npos) {
+          if (c2 < c1) {
+            const InlineKind merged = combine_emphasis(active_style, InlineKind::italic);
+            parse_inlines_impl(text.substr(i + 1, c1 - (i + 1)), merged, depth + 1, out);
+            i = c1 + 1;
+            return true;
+          }
+          const InlineKind merged = combine_emphasis(active_style, InlineKind::bold);
+          parse_inlines_impl(text.substr(i + 2, c2 - (i + 2)), merged, depth + 1, out);
+          i = c2 + 2;
+          return true;
+        }
+        if (c2 != std::string_view::npos) {
+          append_span(out, active_style, text.substr(i, 1));
+          const InlineKind merged = combine_emphasis(active_style, InlineKind::bold);
+          parse_inlines_impl(text.substr(i + 3, c2 - (i + 3)), merged, depth + 1, out);
+          i = c2 + 2;
+          return true;
+        }
+        if (c1 != std::string_view::npos) {
+          append_span(out, active_style, text.substr(i, 2));
+          const InlineKind merged = combine_emphasis(active_style, InlineKind::italic);
+          parse_inlines_impl(text.substr(i + 3, c1 - (i + 3)), merged, depth + 1, out);
+          i = c1 + 1;
+          return true;
+        }
+        if (close_unmatched) {
+          const InlineKind merged = combine_emphasis(active_style, InlineKind::bold_italic);
+          parse_inlines_impl(text.substr(i + 3), merged, depth + 1, out, true);
+          i = text.size();
+          return true;
+        }
+        fail2 = true;
+        fail1 = true;
+        return false;
+      };
+
       bool matched = false;
       if (!is_under) {
         if (run_len == 3) {
-          matched = try_delim("***", InlineKind::bold_italic, no_close_star3) ||
-                    try_delim("**", InlineKind::bold, no_close_star2) ||
-                    try_delim("*", InlineKind::italic, no_close_star1);
+          matched = try_triple("***", "**", "*", no_close_star3, no_close_star2, no_close_star1);
         } else if (run_len == 2) {
           matched = try_delim("**", InlineKind::bold, no_close_star2);
         } else if (run_len == 1) {
@@ -2133,9 +2347,7 @@ void parse_inlines_impl(std::string_view text,
         }
       } else {
         if (run_len == 3) {
-          matched = try_delim("___", InlineKind::bold_italic, no_close_under3) ||
-                    try_delim("__", InlineKind::bold, no_close_under2) ||
-                    try_delim("_", InlineKind::italic, no_close_under1);
+          matched = try_triple("___", "__", "_", no_close_under3, no_close_under2, no_close_under1);
         } else if (run_len == 2) {
           matched = try_delim("__", InlineKind::bold, no_close_under2);
         } else if (run_len == 1) {
@@ -2160,8 +2372,8 @@ void parse_inlines_impl(std::string_view text,
     ++i;
     while (i < text.size()) {
       const char next = text[i];
-      if (next == '\n' || next == '\\' || next == '`' || next == '<' || next == '[' || next == '~' || next == '*' ||
-          next == '_' || next == 'h' || next == '$') {
+      if (next == '\n' || next == '\\' || next == '`' || next == '<' || next == '[' || next == '!' || next == '~' ||
+          next == '*' || next == '_' || next == 'h' || next == '$') {
         break;
       }
       ++i;
@@ -2177,6 +2389,7 @@ void parse_inlines_impl(std::string_view text,
 struct FenceOpen {
   char marker{0};
   std::size_t length{0};
+  std::size_t indent{0};
   std::string language;
 };
 
@@ -2209,6 +2422,7 @@ struct FenceOpen {
   return FenceOpen{
       .marker = marker,
       .length = len,
+      .indent = indent,
       .language = std::string(info.substr(0, lang_end)),
   };
 }
@@ -2413,12 +2627,29 @@ struct ListMarker {
       i += ticks;
       continue;
     }
-    if (s[i] == '$') {
-      const std::size_t close = find_closing_inline_dollar(s, i);
+    if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == '(') {
+      const std::size_t close = find_closing_paren_math(s, i + 2);
       if (close != std::string_view::npos) {
-        current.append(s.substr(i, close + 1 - i));
-        i = close + 1;
+        current.append(s.substr(i, close + 2 - i));
+        i = close + 2;
         continue;
+      }
+    }
+    if (s[i] == '$') {
+      if (i + 1 < s.size() && s[i + 1] == '$') {
+        const std::size_t close = find_closing_double_dollar(s, i + 2);
+        if (close != std::string_view::npos) {
+          current.append(s.substr(i, close + 2 - i));
+          i = close + 2;
+          continue;
+        }
+      } else {
+        const std::size_t close = find_closing_inline_dollar(s, i);
+        if (close != std::string_view::npos) {
+          current.append(s.substr(i, close + 1 - i));
+          i = close + 1;
+          continue;
+        }
       }
     }
     if (s[i] == '|') {
@@ -2759,22 +2990,6 @@ struct MathBlockOpen {
   std::string_view first_body;  ///< Interior TeX on the opening line (already trimmed for single-line).
 };
 
-/// Find unescaped closing `\]` on a line (respecting `\\` pairs).
-[[nodiscard]] std::size_t find_closing_bracket_math(std::string_view text, std::size_t from) noexcept {
-  std::size_t j = from;
-  while (j + 1 < text.size()) {
-    if (text[j] == '\\') {
-      if (text[j + 1] == ']') {
-        return j;
-      }
-      j += 2;
-      continue;
-    }
-    ++j;
-  }
-  return std::string_view::npos;
-}
-
 [[nodiscard]] std::optional<MathBlockOpen> match_math_block_open(std::string_view line) noexcept {
   const std::size_t indent = count_leading_spaces(line);
   if (indent > 3) {
@@ -2962,7 +3177,7 @@ parse_blocks(const std::vector<std::string_view>& lines,
         if (!first_line) {
           code.push_back('\n');
         }
-        code.append(lines[i]);
+        code.append(fence->indent > 0U ? strip_indent(lines[i], fence->indent) : lines[i]);
         first_line = false;
         ++i;
       }
@@ -2993,6 +3208,8 @@ parse_blocks(const std::vector<std::string_view>& lines,
         tex.append(mopen->first_body);
       }
       bool closed = false;
+      std::string_view trailing_suffix;
+      std::size_t closing_line = block_start;
       while (i < lines.size()) {
         const std::string_view cur = lines[i];
         const std::size_t close_pos =
@@ -3005,6 +3222,8 @@ parse_blocks(const std::vector<std::string_view>& lines,
             }
             tex.append(prefix);
           }
+          trailing_suffix = trim_spaces(cur.substr(close_pos + 2));
+          closing_line = i;
           closed = true;
           ++i;
           break;
@@ -3016,6 +3235,13 @@ parse_blocks(const std::vector<std::string_view>& lines,
         ++i;
       }
       emit_block(MathBlock{.tex = std::move(tex), .closed = closed}, block_start, i);
+      if (!trailing_suffix.empty()) {
+        const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+        std::vector<InlineSpan> spans = parse_inlines_opts(trailing_suffix, is_final);
+        if (!is_whitespace_only_spans(spans)) {
+          emit_block(Paragraph{.spans = std::move(spans)}, closing_line, i);
+        }
+      }
       continue;
     }
 
@@ -3158,12 +3384,13 @@ parse_blocks(const std::vector<std::string_view>& lines,
         list.ordered = first_marker->ordered;
         list.start_index = first_marker->ordered ? first_marker->number : 1;
         const std::size_t base_indent = first_marker->indent;
+        const std::size_t nest_indent = base_indent + 2U;
         std::vector<std::vector<std::string_view>> collected_items;
 
         while (i < lines.size()) {
           const auto marker = match_list_marker(lines[i]);
-          if (!marker.has_value() || marker->indent != base_indent || marker->ordered != list.ordered ||
-              is_thematic_break(lines[i])) {
+          if (!marker.has_value() || marker->indent < base_indent || marker->indent >= nest_indent ||
+              marker->indent > 3U || marker->ordered != list.ordered || is_thematic_break(lines[i])) {
             break;
           }
           const std::size_t content_indent = marker->content_indent;
@@ -3186,7 +3413,7 @@ parse_blocks(const std::vector<std::string_view>& lines,
               const auto next_lm = match_list_marker(lines[look]);
               const bool indented_continuation =
                   (next_indent >= content_indent) ||
-                  (next_lm.has_value() && next_lm->indent > base_indent && !is_thematic_break(lines[look]));
+                  (next_lm.has_value() && next_lm->indent >= nest_indent && !is_thematic_break(lines[look]));
               if (indented_continuation) {
                 while (i < look) {
                   item_lines.emplace_back();
@@ -3194,8 +3421,8 @@ parse_blocks(const std::vector<std::string_view>& lines,
                 }
                 continue;
               }
-              if (next_lm.has_value() && next_lm->indent == base_indent && next_lm->ordered == list.ordered &&
-                  !is_thematic_break(lines[look])) {
+              if (next_lm.has_value() && next_lm->indent >= base_indent && next_lm->indent < nest_indent &&
+                  next_lm->indent <= 3U && next_lm->ordered == list.ordered && !is_thematic_break(lines[look])) {
                 i = look;
                 break;
               }
@@ -3208,10 +3435,7 @@ parse_blocks(const std::vector<std::string_view>& lines,
             }
             const std::size_t line_indent = count_leading_spaces(lines[i]);
             if (const auto sub_lm = match_list_marker(lines[i]); sub_lm.has_value()) {
-              if (sub_lm->indent == base_indent) {
-                break;
-              }
-              if (sub_lm->indent > base_indent) {
+              if (sub_lm->indent >= nest_indent) {
                 const std::size_t strip_cols = std::min(content_indent, sub_lm->indent);
                 item_lines.push_back(strip_indent(lines[i], strip_cols));
                 ++i;
@@ -3371,6 +3595,7 @@ Document parse(std::string_view markdown, ParseOptions options) {
   Document doc;
   doc.source_hash = fnv1a_64(markdown);
   doc.source_size = markdown.size();
+  doc.streaming = options.streaming;
   std::vector<std::string_view> lines;
   std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
   split_lines_with_ranges(markdown, 0U, lines, ranges);
@@ -3383,8 +3608,7 @@ Document parse_appended(const Document& previous, std::string_view markdown, Par
     return parse(markdown, options);
   }
   if (markdown.size() == previous.source_size && fnv1a_64(markdown) == previous.source_hash) {
-    // Only reuse verbatim if streaming option couldn't have changed the final block; otherwise reparse tail.
-    if (!options.streaming) {
+    if (previous.streaming == options.streaming) {
       return previous;
     }
   }
@@ -3392,9 +3616,15 @@ Document parse_appended(const Document& previous, std::string_view markdown, Par
     return parse(markdown, options);
   }
 
-  // Keep every top-level block strictly before the second-to-last block; reparse from blocks[n-2].source_begin
+  // Keep every top-level block strictly before the second-to-last block; reparse from blocks[keep_count].source_begin
   // so setext underlines, table delimiters, list continuations, and streaming-tail closing always match full parse.
-  const std::size_t keep_count = previous.blocks.size() - 2U;
+  std::size_t keep_count = previous.blocks.size() - 2U;
+  while (keep_count > 0U && previous.blocks[keep_count].source_begin < previous.blocks[keep_count - 1U].source_end) {
+    --keep_count;
+  }
+  if (keep_count == 0U) {
+    return parse(markdown, options);
+  }
   const std::uint32_t reparse_offset = previous.blocks[keep_count].source_begin;
   if (reparse_offset == 0U || reparse_offset > markdown.size()) {
     return parse(markdown, options);
@@ -3407,6 +3637,7 @@ Document parse_appended(const Document& previous, std::string_view markdown, Par
   Document doc;
   doc.source_hash = fnv1a_64(markdown);
   doc.source_size = markdown.size();
+  doc.streaming = options.streaming;
   doc.blocks.reserve(previous.blocks.size() + 2U);
   for (std::size_t k = 0; k < keep_count; ++k) {
     doc.blocks.push_back(previous.blocks[k]);

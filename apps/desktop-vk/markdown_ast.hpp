@@ -188,6 +188,7 @@ struct ParseOptions {
 struct Document {
   std::uint64_t source_hash{0};
   std::size_t source_size{0};
+  bool streaming{false};
   std::vector<BlockNode> blocks;
   bool operator==(const Document&) const = default;
 };

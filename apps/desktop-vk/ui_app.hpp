@@ -150,7 +150,7 @@ public:
   void on_mouse_move(float x, float y);
   void on_mouse_down(float x, float y);
   void on_mouse_up(float x, float y);
-  void on_mouse_wheel(float dy);
+  void on_mouse_wheel(float dy, float dx = 0.0F);
   void on_modifiers_changed(bool shift_down) noexcept;
   void on_key_down(const KeyEvent& ev);
   void on_text_input(std::string_view utf8);
@@ -285,6 +285,7 @@ private:
   float mouse_release_y_{-1.0F};
   bool drag_started_during_press_{false};
   bool shift_down_{false};
+  float pending_wheel_dx_{0.0F};
   float pending_wheel_dy_{0.0F};
 
   float last_click_time_sec_{-10.0F};

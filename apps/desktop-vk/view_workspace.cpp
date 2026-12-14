@@ -711,8 +711,17 @@ void render_memory_view(UiCtx& ctx,
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
         md_style.base_font_size = type::body;
-        const float md_h = md::render_markdown(
-            ctx, md_cache, note.body, md_style, doc_x, ry, doc_w, md::PaintOptions{.doc_key = widget_id("mem.note", widget_id(note.id))});
+        const float md_h = md::render_interactive_markdown(ctx,
+                                                           md_cache,
+                                                           note.body,
+                                                           md_style,
+                                                           doc_x,
+                                                           ry,
+                                                           doc_w,
+                                                           widget_id("mem.note", widget_id(note.id)),
+                                                           state.md_state,
+                                                           &state.scroll,
+                                                           (ry - start_ry) + 28.0F);
         ry += md_h;
       }
 
@@ -1417,8 +1426,17 @@ void render_files_view(UiCtx& ctx,
         const float md_y = pvp.y + 20.0F - state.preview_scroll.scroll_y;
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
-        const float rendered_h = md::render_markdown(
-            ctx, md_cache, state.cached_content, md_style, md_x, md_y, md_w, md::PaintOptions{.doc_key = widget_id("files.md", widget_id(state.selected_path))});
+        const float rendered_h = md::render_interactive_markdown(ctx,
+                                                                 md_cache,
+                                                                 state.cached_content,
+                                                                 md_style,
+                                                                 md_x,
+                                                                 md_y,
+                                                                 md_w,
+                                                                 widget_id("files.md", widget_id(state.selected_path)),
+                                                                 state.md_state,
+                                                                 &state.preview_scroll,
+                                                                 20.0F);
         content_h = rendered_h + 44.0F;
       } else {
         constexpr float kCodeFontSize = type::code;

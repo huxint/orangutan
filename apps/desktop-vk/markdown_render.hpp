@@ -99,6 +99,23 @@ struct PaintOptions {
   std::function<float(std::uint32_t)> byte_alpha{};
 };
 
+/// Per-document persistent interactive state (code collapse, Mermaid Source toggle, horizontal scroll).
+struct DocInteractionState {
+  std::uint64_t active_doc_key{0};
+  std::unordered_map<std::size_t, bool> code_expanded{};
+  std::unordered_map<std::size_t, float> scroll_x{};
+
+  /// Reset block-indexed state whenever the bound document changes.
+  void bind(std::uint64_t doc_key);
+
+  /// Build LayoutOptions referencing this state (valid while `this` outlives layout).
+  [[nodiscard]] LayoutOptions layout_options() const;
+
+  /// Build PaintOptions referencing this state (valid while `this` outlives the frame).
+  [[nodiscard]] PaintOptions paint_options(std::uint64_t doc_key,
+                                           std::function<void(std::string_view)> on_jump_footnote = {});
+};
+
 /// Paint a pre-laid-out `DocLayout` at `(x, y)` with viewport culling; returns rendered height.
 float paint_markdown(UiCtx& ctx,
                      const DocLayout& layout,
@@ -128,7 +145,8 @@ measure_markdown(FontAtlas& atlas, const Document& doc, const MarkdownStyle& sty
                                      MarkdownCache& cache,
                                      std::string_view markdown,
                                      const MarkdownStyle& style,
-                                     float max_width);
+                                     float max_width,
+                                     const LayoutOptions& layout_options = {});
 
 /// Layout and render a parsed GFM Markdown document at `(x, y)` within `max_width`; returns height.
 float render_markdown(UiCtx& ctx,
@@ -152,6 +170,20 @@ float render_markdown(UiCtx& ctx,
                       float x,
                       float y,
                       float max_width,
-                      const PaintOptions& paint_options = {});
+                      const PaintOptions& paint_options = {},
+                      const LayoutOptions& layout_options = {});
+
+/// Layout and render Markdown with persistent per-document interaction (collapse/Mermaid toggle, hscroll, footnote jump).
+float render_interactive_markdown(UiCtx& ctx,
+                                  MarkdownCache& cache,
+                                  std::string_view markdown,
+                                  const MarkdownStyle& style,
+                                  float x,
+                                  float y,
+                                  float max_width,
+                                  std::uint64_t doc_key,
+                                  DocInteractionState& state,
+                                  ScrollState* scroll_state = nullptr,
+                                  float doc_content_y = 0.0F);
 
 }  // namespace orangutan::vkui::md

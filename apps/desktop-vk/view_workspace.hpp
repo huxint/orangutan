@@ -27,6 +27,7 @@ struct MemoryViewState {
   int new_scope_idx{0};
   float left_width{280.0F};
   std::string selected_note_id{};
+  md::DocInteractionState md_state{};
 };
 
 /// Render the full-page SQLite FTS5 Memory & Handbook notes view.
@@ -74,6 +75,7 @@ struct FilesViewState {
   bool cached_truncated{false};
   std::vector<md::CodeLine> cached_code_lines{};
   float tree_width{264.0F};
+  md::DocInteractionState md_state{};
 };
 
 /// Render the 2-pane Workspace Files Explorer with live Markdown and syntax-highlighted code preview.
