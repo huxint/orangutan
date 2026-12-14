@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -81,6 +82,7 @@ enum class RunRole : std::uint8_t {
   footnote_label,
   math_anchor,
   math_text,
+  diagram_anchor,
 };
 
 /// Positioned OpenType MATH glyph inside a laid-out Markdown block (STIX Two Math).
@@ -122,9 +124,14 @@ struct LaidDecor {
     code_fade,
     wavy_underline,
     math_shimmer,
+    line,
+    dashed_line,
+    triangle,
+    arc,
   };
   Kind kind{Kind::rect};
   Rect rect{};
+  std::array<float, 6> aux{};  ///< Local coords relative to (rect.x, rect.y) for line/dashed_line/triangle/arc.
   float radius{0.0F};
   Color fill{};
   Color border{};
@@ -143,6 +150,7 @@ struct LaidAction {
     open_url,
     jump_footnote,
     copy_math,
+    toggle_mermaid_source,
   };
   Kind kind{Kind::open_url};
   Rect rect{};
@@ -154,8 +162,9 @@ struct LaidAction {
 struct LaidBlock {
   float width{0.0F};               ///< Natural shrink-wrap width for bubble sizing.
   float height{0.0F};              ///< Exact block height.
-  float scroll_content_w{0.0F};    ///< > scroll_viewport_w when horizontally scrollable (e.g. wide table).
+  float scroll_content_w{0.0F};    ///< > scroll_viewport_w when horizontally scrollable (e.g. wide table/diagram).
   float scroll_viewport_w{0.0F};
+  float scroll_clip_top{1.0F};     ///< Local top Y offset for horizontal scroll viewport & edge fades.
   bool is_paragraph{false};
   bool is_streaming_code{false};
   std::string footnote_label{};      ///< Non-empty for FootnoteDef target blocks.

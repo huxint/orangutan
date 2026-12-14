@@ -83,6 +83,32 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
       }
       break;
     }
+    case LaidDecor::Kind::line:
+      ctx.dl.line(r.x + d.aux[0], r.y + d.aux[1], r.x + d.aux[2], r.y + d.aux[3], std::max(0.5F, d.border_w), d.fill);
+      break;
+    case LaidDecor::Kind::dashed_line:
+      ctx.dl.dashed_line(r.x + d.aux[0],
+                         r.y + d.aux[1],
+                         r.x + d.aux[2],
+                         r.y + d.aux[3],
+                         std::max(0.5F, d.border_w),
+                         d.fill,
+                         d.aux[4] > 0.0F ? d.aux[4] : 5.0F,
+                         d.aux[5] > 0.0F ? d.aux[5] : 4.0F);
+      break;
+    case LaidDecor::Kind::triangle:
+      ctx.dl.triangle(r.x + d.aux[0],
+                      r.y + d.aux[1],
+                      r.x + d.aux[2],
+                      r.y + d.aux[3],
+                      r.x + d.aux[4],
+                      r.y + d.aux[5],
+                      d.fill,
+                      d.radius);
+      break;
+    case LaidDecor::Kind::arc:
+      ctx.dl.arc(r.center_x(), r.center_y(), d.radius, d.aux[0], d.aux[1], std::max(0.5F, d.border_w), d.fill);
+      break;
   }
   static_cast<void>(style);
 }
@@ -247,7 +273,7 @@ void draw_run_with_reveal(UiCtx& ctx,
   }
 
   const float rx = (best_run->scroll_group == 1U ? (origin_x - sx) : origin_x) + best_run->box.x;
-  if (best_run->role == RunRole::math_anchor) {
+  if (best_run->role == RunRole::math_anchor || best_run->role == RunRole::diagram_anchor) {
     const float mid = rx + best_run->box.w * 0.5F;
     return doc_off + (mx < mid ? best_run->plain_begin : best_run->plain_end);
   }
@@ -280,7 +306,7 @@ void draw_run_selection_highlight(UiCtx& ctx,
   }
   float x0 = 0.0F;
   float x1 = 0.0F;
-  if (run.role == RunRole::math_anchor) {
+  if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
     const float span = static_cast<float>(std::max<std::uint32_t>(1U, r1 - r0));
     const float t0 = static_cast<float>(s0 - r0) / span;
     const float t1 = static_cast<float>(s1 - r0) / span;
@@ -495,9 +521,11 @@ float paint_markdown(UiCtx& ctx,
       draw_decor(ctx, d, x, by, style);
     }
 
-    // Horizontally scrolled interior (e.g. wide GFM tables, scroll_group == 1)
+    // Horizontally scrolled interior (e.g. wide GFM tables, display math, Mermaid diagrams, scroll_group == 1)
     if (has_hscroll) {
-      const Rect inner_clip{x + 1.0F, by + 1.0F, std::max(0.0F, blk.scroll_viewport_w - 2.0F), std::max(0.0F, blk.height - 2.0F)};
+      const float top_in = std::max(1.0F, blk.scroll_clip_top);
+      const Rect inner_clip{
+          x + 1.0F, by + top_in, std::max(0.0F, blk.scroll_viewport_w - 2.0F), std::max(0.0F, blk.height - top_in - 1.0F)};
       ctx.push_clip(inner_clip);
       for (const auto& d : blk.decor) {
         if (d.scroll_group != 1U) {
@@ -525,7 +553,7 @@ float paint_markdown(UiCtx& ctx,
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
         }
-        if (run.role == RunRole::math_anchor) {
+        if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
           continue;
         }
         Color col = run.color;
@@ -546,10 +574,12 @@ float paint_markdown(UiCtx& ctx,
 
       // Edge scroll fade indicators + Shift+wheel / click nudge affordances
       if (scroll_x > 1.0F) {
-        ctx.dl.rect(Rect{x + 1.0F, by + 1.0F, 16.0F, blk.height - 2.0F}, 0.0F, style.code_bg.with_alpha(0.65F));
+        ctx.dl.rect(Rect{x + 1.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)},
+                    0.0F,
+                    style.code_bg.with_alpha(0.65F));
       }
       if (scroll_x < max_scroll_x - 1.0F) {
-        ctx.dl.rect(Rect{x + blk.scroll_viewport_w - 17.0F, by + 1.0F, 16.0F, blk.height - 2.0F},
+        ctx.dl.rect(Rect{x + blk.scroll_viewport_w - 17.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)},
                     0.0F,
                     style.code_bg.with_alpha(0.65F));
       }
@@ -576,7 +606,7 @@ float paint_markdown(UiCtx& ctx,
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
       }
-      if (run.role == RunRole::math_anchor) {
+      if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
         continue;
       }
 
@@ -724,6 +754,22 @@ float paint_markdown(UiCtx& ctx,
                 }
               },
               CursorKind::pointer);
+          break;
+        }
+        case LaidAction::Kind::toggle_mermaid_source: {
+          if (!options.on_toggle_code_collapse) {
+            break;
+          }
+          const bool hov = ctx.is_hovered(r);
+          const Color bg = hov ? (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover)
+                               : Color{0.0F, 0.0F, 0.0F, 0.0F};
+          const Color fg = hov ? style.text : style.muted;
+          ctx.dl.rect(r, 5.0F, bg);
+          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
+          ctx.atlas.draw_text_centered_y(
+              ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
+          ctx.add_hit(
+              r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
           break;
         }
       }

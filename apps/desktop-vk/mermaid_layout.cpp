@@ -17,7 +17,7 @@
 namespace orangutan::vkui::mermaid {
 namespace {
 
-constexpr float kDiagramPad = 18.0F;
+constexpr float kDiagramPad = 14.0F;
 constexpr float kMaxNodeTextW = 168.0F;
 constexpr float kMaxEdgeLabelW = 136.0F;
 constexpr float kMaxSeqLabelW = 196.0F;
@@ -578,6 +578,39 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
   }
 }
 
+void scale_scene(DiagramScene& scene, float s) noexcept {
+  auto scale_rect = [s](Rect& r) noexcept {
+    r.x *= s;
+    r.y *= s;
+    r.w *= s;
+    r.h *= s;
+  };
+  for (auto& p : scene.primitives) {
+    scale_rect(p.rect);
+    p.radius *= s;
+    p.border_w = std::max(0.85F, p.border_w * s);
+    if (p.kind == DiagramPrimitive::Kind::line || p.kind == DiagramPrimitive::Kind::dashed_line ||
+        p.kind == DiagramPrimitive::Kind::triangle) {
+      for (float& v : p.aux) {
+        v *= s;
+      }
+    }
+  }
+  for (auto& l : scene.labels) {
+    scale_rect(l.box);
+    l.baseline *= s;
+    l.pt *= s;
+  }
+  for (auto& nb : scene.node_boxes) {
+    scale_rect(nb.rect);
+  }
+  for (auto& cb : scene.container_boxes) {
+    scale_rect(cb.rect);
+  }
+  scene.width *= s;
+  scene.height *= s;
+}
+
 // ---------------------------------------------------------------------------
 // Sugiyama Layered Graph Layout (Flowchart + State Diagram)
 // ---------------------------------------------------------------------------
@@ -1026,7 +1059,7 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
   }
 
   // Compute inter-layer gaps considering edge labels and subgraph title openings.
-  std::vector<float> layer_gap(layer_count, horizontal ? 56.0F : 44.0F);
+  std::vector<float> layer_gap(layer_count, horizontal ? 46.0F : 40.0F);
   for (const auto& le : ledges) {
     if (le.is_self_loop || le.label_wt.lines.empty() || le.chain.size() < 2U) {
       continue;
@@ -1034,7 +1067,7 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
     const std::size_t mid_seg = (le.chain.size() - 1U) / 2U;
     const std::size_t L = static_cast<std::size_t>(std::min(lnodes[le.chain[mid_seg]].layer, lnodes[le.chain[mid_seg + 1U]].layer));
     if (L + 1U < layer_count) {
-      const float needed = horizontal ? (le.label_wt.width + 34.0F) : (le.label_wt.height + 34.0F);
+      const float needed = horizontal ? (le.label_wt.width + 28.0F) : (le.label_wt.height + 30.0F);
       layer_gap[L] = std::max(layer_gap[L], needed);
     }
   }
@@ -1076,9 +1109,9 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
 
   // Secondary coordinate initial compact placement (centered per layer).
   auto sibling_gap = [&](std::size_t a, std::size_t b) -> float {
-    float g = (lnodes[a].is_dummy || lnodes[b].is_dummy) ? 18.0F : (horizontal ? 24.0F : 30.0F);
+    float g = (lnodes[a].is_dummy || lnodes[b].is_dummy) ? 18.0F : (horizontal ? 22.0F : 28.0F);
     if (lnodes[a].subgraph_id != lnodes[b].subgraph_id) {
-      g += 28.0F;  // Reserve clean corridor for subgraph container borders & padding!
+      g += 42.0F;  // Reserve clean corridor outside subgraph borders & title headers!
     }
     return g;
   };
@@ -1205,9 +1238,9 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
       }
     }
     if (any) {
-      const float pad_x = 18.0F;
-      const float pad_top = fc.subgraphs[s].title.empty() ? 16.0F : 34.0F;
-      const float pad_bot = 16.0F;
+      const float pad_x = 16.0F;
+      const float pad_top = fc.subgraphs[s].title.empty() ? 14.0F : 32.0F;
+      const float pad_bot = is_state ? 26.0F : 16.0F;
       const float title_w =
           fc.subgraphs[s].title.empty() ? 0.0F : (measurer.advance(fc.subgraphs[s].title, type::meta, FontStyle::semibold) + 28.0F);
       const float cur_w = (max_x - min_x) + pad_x * 2.0F;
@@ -1432,7 +1465,17 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
                    (pts[best_seg].y + pts[best_seg + 1U].y) * 0.5F};
       const float pw = le.label_wt.width + 12.0F;
       const float ph = le.label_wt.height + 6.0F;
-      Rect pill{mid.x - pw * 0.5F, mid.y - ph * 0.5F, pw, ph};
+      float pill_cx = mid.x;
+      float pill_cy = mid.y;
+      if (std::abs(parallel_offset) > 0.1F) {
+        const float sdx = pts[best_seg + 1U].x - pts[best_seg].x;
+        const float sdy = pts[best_seg + 1U].y - pts[best_seg].y;
+        const float sd = std::max(1e-4F, std::hypot(sdx, sdy));
+        const float push = (parallel_offset > 0.0F ? 1.0F : -1.0F) * (ph * 0.45F + 2.0F);
+        pill_cx += (-sdy / sd) * push;
+        pill_cy += (sdx / sd) * push;
+      }
+      Rect pill{pill_cx - pw * 0.5F, pill_cy - ph * 0.5F, pw, ph};
       // Nudge away from any previously placed edge label pill.
       for (int attempt = 0; attempt < 6; ++attempt) {
         bool hit = false;
@@ -1650,13 +1693,13 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
   std::unordered_map<std::size_t, std::vector<float>> frag_sec_y;
   std::unordered_map<std::size_t, float> frag_bot_y;
 
-  float cur_y = max_header_h + 24.0F;
+  float cur_y = max_header_h + 18.0F;
   for (std::size_t s = 0U; s < n_step; ++s) {
     // Fragments opening at step `s`
     for (std::size_t fi = 0U; fi < seq.fragments.size(); ++fi) {
       if (seq.fragments[fi].start_step == s) {
         frag_top_y[fi] = cur_y;
-        cur_y += 28.0F;
+        cur_y += 24.0F;
       }
     }
     // Fragment `else` / `and` / `option` dividers at step `s`
@@ -1664,7 +1707,7 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
       for (const auto& sec : seq.fragments[fi].sections) {
         if (sec.start_step == s) {
           frag_sec_y[fi].push_back(cur_y);
-          cur_y += 24.0F;
+          cur_y += 22.0F;
         }
       }
     }
@@ -1674,15 +1717,15 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
       const float lh = std::max(14.0F, step_wt[s].height);
       if (msg->from == msg->to) {
         step_mid[s] = cur_y + 8.0F;
-        cur_y += std::max(38.0F, lh + 22.0F);
+        cur_y += std::max(34.0F, lh + 18.0F);
       } else {
-        step_mid[s] = cur_y + lh + 6.0F;
-        cur_y = step_mid[s] + 16.0F;
+        step_mid[s] = cur_y + lh + 5.0F;
+        cur_y = step_mid[s] + 12.0F;
       }
     } else {
-      const float nh = std::max(28.0F, step_wt[s].height + 14.0F);
+      const float nh = std::max(26.0F, step_wt[s].height + 12.0F);
       step_mid[s] = cur_y + nh * 0.5F;
-      cur_y += nh + 14.0F;
+      cur_y += nh + 12.0F;
     }
     step_bot[s] = cur_y;
 
@@ -1711,7 +1754,7 @@ void translate_scene(DiagramScene& scene, float dx, float dy) noexcept {
 
   const float lifeline_top = max_header_h;
   const float lifeline_bot = std::max(cur_y + 10.0F, lifeline_top + 40.0F);
-  const bool draw_footer_boxes = (n_step >= 4U);
+  const bool draw_footer_boxes = (n_step >= 8U);
 
   // Helper: check if participant `p` has an active bar at step `s`, returning half-width offset.
   auto active_bar_offset = [&](std::size_t p, std::size_t s) -> float {
@@ -2030,17 +2073,28 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
   };
 }
 
-DiagramScene layout_mermaid(const MermaidDiagram& diagram, const DiagramPalette& palette, TextMeasurer& measurer) {
+DiagramScene layout_mermaid(const MermaidDiagram& diagram,
+                            const DiagramPalette& palette,
+                            TextMeasurer& measurer,
+                            float max_width) {
   if (!diagram.valid()) {
     return DiagramScene{};
   }
+  DiagramScene scene{};
   if (const auto* fc = std::get_if<FlowchartDiagram>(&diagram.data)) {
-    return layout_flowchart(*fc, palette, measurer);
+    scene = layout_flowchart(*fc, palette, measurer);
+  } else if (const auto* seq = std::get_if<SequenceDiagram>(&diagram.data)) {
+    scene = layout_sequence(*seq, palette, measurer);
   }
-  if (const auto* seq = std::get_if<SequenceDiagram>(&diagram.data)) {
-    return layout_sequence(*seq, palette, measurer);
+  // Gently fit moderately wide diagrams (up to ~1.30x viewport) via crisp vector scaling so 4-5 stage
+  // LR graphs display cleanly without right-edge clipping; larger diagrams keep full scale & scroll.
+  if (max_width > 40.0F && scene.width > max_width + 0.5F) {
+    const float ratio = max_width / scene.width;
+    if (ratio >= 0.76F) {
+      scale_scene(scene, ratio);
+    }
   }
-  return DiagramScene{};
+  return scene;
 }
 
 }  // namespace orangutan::vkui::mermaid

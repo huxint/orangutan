@@ -2900,3 +2900,103 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
     }));
   }
 }
+
+TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, streaming shimmer, and fallback",
+          "[unit][desktop-core][markdown][mermaid][layout]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("Closed Mermaid flowchart emits native vector primitives, Source/Copy actions, and toggles cleanly to source") {
+    const std::string src =
+        "```mermaid\n"
+        "flowchart LR\n"
+        "  A([Prompt]) --> B{Check}\n"
+        "  B -->|Yes| C[(SQLite)]\n"
+        "```\n";
+    const md::Document doc = md::parse(src);
+
+    // Default view: native rendered vector diagram.
+    const md::DocLayout diag_layout = md::layout_markdown(doc, style, 560.0F, measurer, cache);
+    REQUIRE(diag_layout.blocks.size() == 1U);
+    const auto& blk = *diag_layout.blocks[0];
+    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::triangle;
+    }));
+    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::line;
+    }));
+    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) {
+      return r.text == "mermaid · flowchart";
+    }));
+    REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.label == "Source";
+    }));
+    REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_code && a.payload.contains("flowchart LR");
+    }));
+    REQUIRE(md::extract_plain_text(diag_layout, 0U, diag_layout.total_plain_bytes).contains("flowchart LR"));
+
+    // Expanded (Source) view: syntax-highlighted code with Diagram button.
+    md::LayoutOptions opt{};
+    opt.is_code_expanded = [](std::size_t) { return true; };
+    const md::DocLayout src_layout = md::layout_markdown(doc, style, 560.0F, measurer, cache, opt);
+    const auto& sblk = *src_layout.blocks[0];
+    REQUIRE(std::ranges::none_of(sblk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::triangle;
+    }));
+    REQUIRE(std::ranges::any_of(sblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.label == "Diagram";
+    }));
+  }
+
+  SECTION("Wide Mermaid diagram enables horizontal scroll_group == 1 below header") {
+    const md::Document doc = md::parse(
+        "```mermaid\n"
+        "flowchart LR\n"
+        "  N1[Stage One] --> N2[Stage Two] --> N3[Stage Three] --> N4[Stage Four] --> N5[Stage Five]\n"
+        "```\n");
+    const md::DocLayout narrow = md::layout_markdown(doc, style, 260.0F, measurer, cache);
+    REQUIRE(narrow.blocks.size() == 1U);
+    REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
+    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(30.0F));
+    REQUIRE(std::ranges::any_of(narrow.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.scroll_group == 1U && d.kind == md::LaidDecor::Kind::triangle;
+    }));
+  }
+
+  SECTION("Unclosed streaming Mermaid block renders shimmer card and unsupported diagram falls back to code block") {
+    const md::Document stream_doc = md::parse("```mermaid\nflowchart TD\n  A --> B", {.streaming = true});
+    const md::DocLayout slaid = md::layout_markdown(stream_doc, style, 480.0F, measurer, cache);
+    REQUIRE(slaid.blocks.size() == 1U);
+    REQUIRE(slaid.blocks[0]->is_streaming_code);
+    REQUIRE(std::ranges::any_of(slaid.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::math_shimmer;
+    }));
+    REQUIRE(std::ranges::none_of(slaid.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::triangle;
+    }));
+    // Streaming preview text stays selectable so the live breathing caret anchors to the streaming tail.
+    REQUIRE(std::ranges::any_of(slaid.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.selectable && r.text.contains("A --> B");
+    }));
+
+    // Moderately wide diagram vector-scales smoothly to fit without clipping or horizontal overflow.
+    const md::Document mid_doc = md::parse("```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma] --> D[Delta]\n```\n");
+    const md::DocLayout fit = md::layout_markdown(mid_doc, style, 440.0F, measurer, cache);
+    REQUIRE(fit.blocks.size() == 1U);
+    REQUIRE(fit.blocks[0]->scroll_content_w == Catch::Approx(fit.blocks[0]->scroll_viewport_w));
+
+    const md::Document unsup_doc = md::parse("```mermaid\npie\n  \"A\" : 60\n  \"B\" : 40\n```\n");
+    const md::DocLayout ulaid = md::layout_markdown(unsup_doc, style, 480.0F, measurer, cache);
+    REQUIRE(ulaid.blocks.size() == 1U);
+    REQUIRE(std::ranges::any_of(ulaid.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.text == "mermaid · diagram";
+    }));
+    REQUIRE(std::ranges::none_of(ulaid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source;
+    }));
+  }
+}

@@ -9,6 +9,8 @@
 #include <utility>
 
 #include "math_layout.hpp"
+#include "mermaid_ast.hpp"
+#include "mermaid_layout.hpp"
 #include "text_shaping.hpp"
 
 namespace orangutan::vkui::md {
@@ -1107,11 +1109,292 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   return combined;
 }
 
+[[nodiscard]] bool is_mermaid_language(std::string_view lang) noexcept {
+  if (lang.size() != 7U) {
+    return false;
+  }
+  constexpr std::string_view kTarget = "mermaid";
+  for (std::size_t i = 0U; i < 7U; ++i) {
+    const unsigned char a = static_cast<unsigned char>(lang[i]);
+    const unsigned char lower = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a - 'A' + 'a') : a;
+    if (lower != static_cast<unsigned char>(kTarget[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] LaidBlock layout_mermaid_streaming(const CodeBlock& block,
+                                                 const MarkdownStyle& style,
+                                                 float eff_w,
+                                                 TextMeasurer& measurer) {
+  LaidBlock out{};
+  out.is_streaming_code = true;
+  out.plain = block.code;
+
+  const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
+  const FontMetrics cm = measurer.metrics(style.code_font_size, FontStyle::mono);
+  const float line_h = std::max(cm.line_height, style.code_font_size * 1.44F);
+
+  // Extract up to the latest 4 non-empty lines as a calm streaming preview.
+  std::vector<std::string_view> tail_lines;
+  std::size_t pos = 0U;
+  while (pos <= block.code.size()) {
+    const std::size_t nl = block.code.find('\n', pos);
+    const std::size_t end = (nl == std::string_view::npos) ? block.code.size() : nl;
+    std::string_view sv = std::string_view{block.code}.substr(pos, end - pos);
+    if (!sv.empty() && sv.back() == '\r') {
+      sv.remove_suffix(1U);
+    }
+    if (!sv.empty()) {
+      tail_lines.push_back(sv);
+    }
+    if (nl == std::string_view::npos) {
+      break;
+    }
+    pos = nl + 1U;
+  }
+  if (tail_lines.size() > 4U) {
+    tail_lines.erase(tail_lines.begin(), tail_lines.end() - 4);
+  }
+
+  const float body_h = kCodePadY * 2.0F + std::max(1.0F, static_cast<float>(tail_lines.size())) * line_h + 6.0F;
+  const float total_h = kCodeHeaderH + body_h;
+
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+      .radius = kCodeCardRadius,
+      .fill = style.code_bg,
+      .border = style.code_border,
+      .border_w = 1.0F,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
+      .radius = kCodeCardRadius - 1.0F,
+      .fill = style.code_header,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::divider,
+      .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
+      .fill = style.code_border,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::math_shimmer,
+      .rect = Rect{1.0F, kCodeHeaderH, std::max(0.0F, eff_w - 2.0F), 3.0F},
+      .radius = 1.5F,
+      .fill = style.quote_bar,
+  });
+
+  const std::string_view badge = "mermaid · streaming…";
+  out.runs.push_back(LaidRun{
+      .box = Rect{12.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
+      .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
+      .pt = type::meta,
+      .font = FontStyle::semibold,
+      .role = RunRole::marker,
+      .color = style.muted,
+      .text = std::string{badge},
+      .selectable = false,
+  });
+
+  const float max_line_w = std::max(40.0F, eff_w - kCodePadX * 2.0F);
+  float ly = kCodeHeaderH + kCodePadY + 3.0F;
+  out.plain.clear();
+  for (std::size_t idx = 0U; idx < tail_lines.size(); ++idx) {
+    const std::string_view sv = tail_lines[idx];
+    const std::string_view clipped = sv.size() > 96U ? sv.substr(0U, 96U) : sv;
+    if (idx > 0U) {
+      out.plain.push_back('\n');
+    }
+    const auto p_begin = static_cast<std::uint32_t>(out.plain.size());
+    out.plain.append(clipped);
+    const auto p_end = static_cast<std::uint32_t>(out.plain.size());
+    const float lw = std::min(max_line_w, measurer.advance(clipped, style.code_font_size, FontStyle::mono));
+    out.runs.push_back(LaidRun{
+        .box = Rect{kCodePadX, ly, lw, line_h},
+        .baseline = ly + cm.baseline_offset_for_center(line_h),
+        .pt = style.code_font_size,
+        .font = FontStyle::mono,
+        .role = RunRole::text,
+        .color = style.muted,
+        .text = std::string{clipped},
+        .plain_begin = p_begin,
+        .plain_end = p_end,
+        .selectable = true,
+    });
+    ly += line_h;
+  }
+
+  out.width = eff_w;
+  out.height = total_h;
+  return out;
+}
+
+[[nodiscard]] LaidBlock layout_mermaid_diagram(const CodeBlock& block,
+                                               const mermaid::MermaidDiagram& diag,
+                                               const MarkdownStyle& style,
+                                               float eff_w,
+                                               TextMeasurer& measurer) {
+  LaidBlock out{};
+  out.plain = block.code;
+
+  const bool dark_surface = style.code_bg.r < 0.5F;
+  const mermaid::DiagramPalette pal =
+      mermaid::DiagramPalette::for_theme(dark_surface, style.on_accent, style.quote_bar, style.code_bg);
+  const mermaid::DiagramScene scene = mermaid::layout_mermaid(diag, pal, measurer, eff_w);
+
+  const float body_h = std::max(64.0F, scene.height);
+  const float total_h = kCodeHeaderH + body_h;
+  const bool overflows = scene.width > eff_w + 0.5F;
+  const std::uint8_t sg = overflows ? 1U : 0U;
+  const float dx = overflows ? 0.0F : std::max(0.0F, (eff_w - scene.width) * 0.5F);
+  const float dy = kCodeHeaderH;
+
+  // Card frame & header bar
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+      .radius = kCodeCardRadius,
+      .fill = style.code_bg,
+      .border = style.code_border,
+      .border_w = 1.0F,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
+      .radius = kCodeCardRadius - 1.0F,
+      .fill = style.code_header,
+  });
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::divider,
+      .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
+      .fill = style.code_border,
+  });
+
+  // Header badge (`mermaid · flowchart`, `mermaid · sequence`, `mermaid · state`)
+  const std::string_view badge = mermaid::diagram_badge(diag.kind);
+  const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
+  out.runs.push_back(LaidRun{
+      .box = Rect{12.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
+      .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
+      .pt = type::meta,
+      .font = FontStyle::semibold,
+      .role = RunRole::marker,
+      .color = style.muted,
+      .text = std::string{badge},
+      .selectable = false,
+  });
+
+  // Header buttons: `Source` toggle + `Copy`
+  out.actions.push_back(LaidAction{
+      .kind = LaidAction::Kind::toggle_mermaid_source,
+      .rect = Rect{std::max(8.0F, eff_w - 130.0F), 4.0F, 58.0F, 22.0F},
+      .label = "Source",
+  });
+  out.actions.push_back(LaidAction{
+      .kind = LaidAction::Kind::copy_code,
+      .rect = Rect{std::max(8.0F, eff_w - 66.0F), 4.0F, 58.0F, 22.0F},
+      .payload = block.code,
+      .label = "Copy",
+  });
+
+  // Convert vector primitives into LaidDecor in exact back-to-front order.
+  out.decor.reserve(out.decor.size() + scene.primitives.size());
+  for (const auto& p : scene.primitives) {
+    LaidDecor d{
+        .rect = p.rect.translated(dx, dy),
+        .aux = p.aux,
+        .radius = p.radius,
+        .fill = p.fill,
+        .border = p.border,
+        .border_w = p.border_w,
+        .scroll_group = sg,
+    };
+    switch (p.kind) {
+      case mermaid::DiagramPrimitive::Kind::rect:
+        d.kind = LaidDecor::Kind::rect;
+        break;
+      case mermaid::DiagramPrimitive::Kind::circle:
+        d.kind = LaidDecor::Kind::circle;
+        break;
+      case mermaid::DiagramPrimitive::Kind::line:
+        d.kind = LaidDecor::Kind::line;
+        break;
+      case mermaid::DiagramPrimitive::Kind::dashed_line:
+        d.kind = LaidDecor::Kind::dashed_line;
+        break;
+      case mermaid::DiagramPrimitive::Kind::triangle:
+        d.kind = LaidDecor::Kind::triangle;
+        break;
+      case mermaid::DiagramPrimitive::Kind::arc:
+        d.kind = LaidDecor::Kind::arc;
+        break;
+    }
+    out.decor.push_back(d);
+  }
+
+  // Convert text labels into non-selectable runs drawn cleanly above primitives.
+  out.runs.reserve(out.runs.size() + scene.labels.size() + 1U);
+  for (const auto& lbl : scene.labels) {
+    out.runs.push_back(LaidRun{
+        .box = lbl.box.translated(dx, dy),
+        .baseline = lbl.baseline + dy,
+        .pt = lbl.pt,
+        .font = lbl.font,
+        .role = RunRole::marker,
+        .color = lbl.color,
+        .text = lbl.text,
+        .selectable = false,
+        .scroll_group = sg,
+    });
+  }
+
+  // Selectable anchor covering diagram interior so Ctrl+A / drag-select / Ctrl+C copies Mermaid source.
+  if (!out.plain.empty()) {
+    out.runs.push_back(LaidRun{
+        .box = Rect{1.0F, dy, std::max(16.0F, eff_w - 2.0F), body_h},
+        .baseline = dy + body_h * 0.5F,
+        .pt = style.code_font_size,
+        .font = FontStyle::mono,
+        .role = RunRole::diagram_anchor,
+        .color = style.text,
+        .text = block.code,
+        .plain_begin = 0U,
+        .plain_end = static_cast<std::uint32_t>(out.plain.size()),
+        .selectable = true,
+        .scroll_group = 0U,
+    });
+  }
+
+  out.width = eff_w;
+  out.height = total_h;
+  out.scroll_viewport_w = eff_w;
+  out.scroll_content_w = overflows ? scene.width : eff_w;
+  out.scroll_clip_top = kCodeHeaderH;
+  return out;
+}
+
 [[nodiscard]] LaidBlock layout_code_block(const CodeBlock& block,
                                           const MarkdownStyle& style,
                                           float eff_w,
                                           TextMeasurer& measurer,
                                           bool code_expanded) {
+  bool valid_mermaid_source_view = false;
+  if (is_mermaid_language(block.language)) {
+    if (!block.closed) {
+      return layout_mermaid_streaming(block, style, eff_w, measurer);
+    }
+    const mermaid::MermaidDiagram diag = mermaid::parse_mermaid(block.code);
+    if (diag.valid()) {
+      if (!code_expanded) {
+        return layout_mermaid_diagram(block, diag, style, eff_w, measurer);
+      }
+      valid_mermaid_source_view = true;
+    }
+  }
+
   LaidBlock out{};
   out.is_streaming_code = !block.closed;
 
@@ -1175,14 +1458,20 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       .selectable = false,
   });
 
-  // Copy button action in header (plus Collapse button when a long block has been expanded)
+  // Copy button action in header (plus Diagram toggle for Mermaid source view, or Collapse for expanded long blocks)
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
       .rect = Rect{eff_w - 66.0F, 4.0F, 58.0F, 22.0F},
       .payload = block.code,
       .label = "Copy",
   });
-  if (style.collapse_long_code && code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold) {
+  if (valid_mermaid_source_view) {
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::toggle_mermaid_source,
+        .rect = Rect{std::max(8.0F, eff_w - 134.0F), 4.0F, 64.0F, 22.0F},
+        .label = "Diagram",
+    });
+  } else if (style.collapse_long_code && code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_code_collapse,
         .rect = Rect{eff_w - 134.0F, 4.0F, 64.0F, 22.0F},

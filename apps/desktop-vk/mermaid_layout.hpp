@@ -99,8 +99,11 @@ struct DiagramScene {
 };
 
 /// Pure value layout: transforms a parsed `MermaidDiagram` into exact vector primitives & positioned labels.
+/// When `max_width > 0` and the natural width exceeds `max_width` moderately (up to ~1.28x), scales vector
+/// coordinates & typography cleanly to fit without horizontal clipping; wider diagrams remain scrollable.
 [[nodiscard]] DiagramScene layout_mermaid(const MermaidDiagram& diagram,
                                           const DiagramPalette& palette,
-                                          TextMeasurer& measurer);
+                                          TextMeasurer& measurer,
+                                          float max_width = 0.0F);
 
 }  // namespace orangutan::vkui::mermaid
