@@ -119,6 +119,21 @@ public:
                                          float size_pt,
                                          FontStyle style = FontStyle::regular);
 
+  // OpenType MATH table queries & direct glyph-ID rendering backed by embedded STIX Two Math.
+  [[nodiscard]] bool has_math_font() const noexcept;
+  [[nodiscard]] MathConstants math_constants(float size_pt);
+  [[nodiscard]] std::uint32_t math_glyph_for_codepoint(char32_t cp, int script_level = 0);
+  [[nodiscard]] MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float size_pt);
+  [[nodiscard]] std::vector<MathGlyphVariant>
+  math_glyph_variants(std::uint32_t glyph_id, float size_pt, bool vertical);
+  [[nodiscard]] MathGlyphAssembly math_glyph_assembly(std::uint32_t glyph_id, float size_pt, bool vertical);
+  void draw_math_glyph(DrawList& dl,
+                       std::uint32_t glyph_id,
+                       float x,
+                       float baseline_y,
+                       float size_pt,
+                       Color color);
+
   [[nodiscard]] bool dirty() const noexcept {
     return dirty_;
   }

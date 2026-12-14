@@ -15,7 +15,7 @@
 
 namespace orangutan::vkui::md {
 
-/// Adapter exposing `FontAtlas` as a `TextMeasurer` for pure Markdown layout.
+/// Adapter exposing `FontAtlas` as a `TextMeasurer` for pure Markdown & OpenType MATH layout.
 class FontAtlasMeasurer final : public TextMeasurer {
 public:
   explicit FontAtlasMeasurer(FontAtlas& atlas) noexcept : atlas_{atlas} {}
@@ -26,6 +26,27 @@ public:
 
   [[nodiscard]] FontMetrics metrics(float pt, FontStyle style) override {
     return atlas_.metrics(pt, style);
+  }
+
+  [[nodiscard]] MathConstants math_constants(float pt) override {
+    return atlas_.math_constants(pt);
+  }
+
+  [[nodiscard]] std::uint32_t math_glyph_for_codepoint(char32_t cp, int script_level) override {
+    return atlas_.math_glyph_for_codepoint(cp, script_level);
+  }
+
+  [[nodiscard]] MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float pt) override {
+    return atlas_.math_glyph_metrics(glyph_id, pt);
+  }
+
+  [[nodiscard]] std::vector<MathGlyphVariant>
+  math_glyph_variants(std::uint32_t glyph_id, float pt, bool vertical) override {
+    return atlas_.math_glyph_variants(glyph_id, pt, vertical);
+  }
+
+  [[nodiscard]] MathGlyphAssembly math_glyph_assembly(std::uint32_t glyph_id, float pt, bool vertical) override {
+    return atlas_.math_glyph_assembly(glyph_id, pt, vertical);
   }
 
 private:
