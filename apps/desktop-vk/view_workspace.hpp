@@ -25,7 +25,7 @@ struct MemoryViewState {
   TextEditor title_editor{true};
   TextEditor body_editor{false};
   int new_scope_idx{0};
-  float left_width{310.0F};
+  float left_width{280.0F};
   std::string selected_note_id{};
 };
 
@@ -44,6 +44,7 @@ void render_memory_view(UiCtx& ctx,
 /// Persistent UI state for the Routines & Scheduled Reminders full-page view.
 struct RoutinesViewState {
   ScrollState scroll{};
+  ScrollState reminders_scroll{};
   bool creating_routine{false};
   TextEditor routine_title{true};
   TextEditor routine_trigger{true};
@@ -72,7 +73,7 @@ struct FilesViewState {
   std::string cached_content{};
   bool cached_truncated{false};
   std::vector<md::CodeLine> cached_code_lines{};
-  float tree_width{272.0F};
+  float tree_width{264.0F};
 };
 
 /// Render the 2-pane Workspace Files Explorer with live Markdown and syntax-highlighted code preview.

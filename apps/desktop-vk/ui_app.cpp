@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <ranges>
 #include <string>
@@ -15,6 +16,9 @@
 namespace orangutan::vkui {
 namespace {
 
+constexpr float kShellRailWidth = 52.0F;
+constexpr float kHeaderBarHeight = 48.0F;
+
 constexpr std::uint64_t kSidebarScrollId = widget_id("shell.sidebar.scroll");
 constexpr std::uint64_t kSidebarSearchFocusId = widget_id("shell.sidebar.search");
 constexpr std::uint64_t kSidebarNewChannelFocusId = widget_id("shell.sidebar.new_channel");
@@ -22,7 +26,10 @@ constexpr std::uint64_t kSidebarSplitterId = widget_id("shell.splitter.sidebar")
 constexpr std::uint64_t kInspectorSplitterId = widget_id("shell.splitter.inspector");
 
 constexpr std::uint64_t kMemorySearchFocusId = widget_id("view.memory.search");
+constexpr std::uint64_t kMemoryNewTitleFocusId = widget_id("view.memory.new_title");
 constexpr std::uint64_t kFilesFilterFocusId = widget_id("view.files.filter");
+constexpr std::uint64_t kTasksNewTitleFocusId = widget_id("view.tasks.new_title");
+constexpr std::uint64_t kRoutineNewTitleFocusId = widget_id("view.routines.new_title");
 
 constexpr float kMinSidebarWidth = 190.0F;
 constexpr float kMaxSidebarWidth = 380.0F;
@@ -36,15 +43,55 @@ struct RailNavSpec {
   std::string_view tooltip;
 };
 
-constexpr std::array<RailNavSpec, 7> kPrimaryRailItems{{
+constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
     {.view = NavView::chat, .icon = IconKind::rail_chats, .tooltip = "Chats (Ctrl+1)"},
-    {.view = NavView::agents, .icon = IconKind::rail_agents, .tooltip = "Agents (Ctrl+2)"},
-    {.view = NavView::usage, .icon = IconKind::rail_usage, .tooltip = "Token Usage (Ctrl+3)"},
-    {.view = NavView::tasks, .icon = IconKind::rail_tasks, .tooltip = "Tasks (Ctrl+4)"},
-    {.view = NavView::memory, .icon = IconKind::rail_memory, .tooltip = "Memory (Ctrl+5)"},
-    {.view = NavView::routines, .icon = IconKind::rail_routines, .tooltip = "Routines (Ctrl+6)"},
-    {.view = NavView::files, .icon = IconKind::rail_files, .tooltip = "Files (Ctrl+7)"},
+    {.view = NavView::tasks, .icon = IconKind::rail_tasks, .tooltip = "Tasks (Ctrl+2)"},
+    {.view = NavView::agents, .icon = IconKind::rail_agents, .tooltip = "Agents (Ctrl+3)"},
+    {.view = NavView::usage, .icon = IconKind::rail_usage, .tooltip = "Usage (Ctrl+4)"},
+    {.view = NavView::files, .icon = IconKind::rail_files, .tooltip = "Files (Ctrl+5)"},
 }};
+
+[[nodiscard]] bool is_rail_item_active(NavView current, NavView item) noexcept {
+  if (item == NavView::tasks) {
+    return current == NavView::tasks || current == NavView::routines;
+  }
+  if (item == NavView::files) {
+    return current == NavView::files || current == NavView::memory;
+  }
+  return current == item;
+}
+
+[[nodiscard]] std::string_view compact_sidebar_title(const ConversationSummary& conv) noexcept {
+  if (conv.kind == ConversationKind::employee_dm) {
+    constexpr std::string_view kSep = " \xC2\xB7 ";
+    if (const std::size_t pos = conv.title.find(kSep); pos != std::string::npos && pos > 0U) {
+      return std::string_view{conv.title}.substr(0U, pos);
+    }
+  }
+  return conv.title;
+}
+
+[[nodiscard]] std::string_view compact_sidebar_preview(const ConversationSummary& conv,
+                                                       std::string_view short_title) noexcept {
+  std::string_view preview =
+      conv.preview_text.empty() ? std::string_view{conv.subtitle} : std::string_view{conv.preview_text};
+  if (conv.kind == ConversationKind::employee_dm && !short_title.empty() && preview.starts_with(short_title) &&
+      preview.size() > short_title.size() + 2U && preview.substr(short_title.size(), 2U) == ": ") {
+    return preview.substr(short_title.size() + 2U);
+  }
+  return preview;
+}
+
+[[nodiscard]] std::string workspace_basename(std::string_view ws_path) {
+  while (ws_path.size() > 1U && (ws_path.back() == '/' || ws_path.back() == '\\')) {
+    ws_path.remove_suffix(1U);
+  }
+  if (ws_path.empty() || ws_path == ".") {
+    return "workspace";
+  }
+  const std::string name = std::filesystem::path{ws_path}.filename().string();
+  return name.empty() ? "workspace" : name;
+}
 
 [[nodiscard]] char ascii_lower(char c) noexcept {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
@@ -478,24 +525,19 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           set_view(NavView::chat);
           return;
         case '2':
-          set_view(NavView::agents);
-          return;
-        case '3':
-          set_view(NavView::usage);
-          return;
-        case '4':
           set_view(NavView::tasks);
           return;
+        case '3':
+          set_view(NavView::agents);
+          return;
+        case '4':
+          set_view(NavView::usage);
+          return;
         case '5':
-          set_view(NavView::memory);
-          return;
-        case '6':
-          set_view(NavView::routines);
-          return;
-        case '7':
           set_view(NavView::files);
           return;
-        case '8':
+        case '6':
+        case ',':
           set_view(NavView::settings);
           return;
         case 'b':
@@ -775,28 +817,34 @@ void DesktopApp::tick(float dt_sec) {
 }
 
 // ---------------------------------------------------------------------------
-// Pane 1: Leftmost 56px Icon Rail
+// Pane 1: Leftmost 52px Icon Rail (5 Orthogonal Destinations + Utilities)
 // ---------------------------------------------------------------------------
 
 void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect area) {
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.rail);
 
-  // Top 34x34 rounded indigo brand mark ("O") — flat, crisp, zero shadow
-  const Rect brand{area.x + (area.w - 34.0F) * 0.5F, area.y + 13.0F, 34.0F, 34.0F};
+  const float usable_w = std::max(1.0F, area.w - 1.0F);
+
+  // Top 32x32 rounded brand squircle ("O") centered cleanly inside the 48px top zone
+  constexpr float kBrandSize = 32.0F;
+  const Rect brand{area.x + std::round((usable_w - kBrandSize) * 0.5F),
+                   area.y + (kHeaderBarHeight - kBrandSize) * 0.5F,
+                   kBrandSize,
+                   kBrandSize};
   const bool brand_hov = ctx.is_hovered(brand);
-  ctx.dl.rect(brand, 9.0F, brand_hov ? th.accent_hover : hex(0x5B68DF));
-  const float o_w = ctx.atlas.measure_text("O", 16.5F, FontStyle::bold);
+  ctx.dl.rect(brand, 9.0F, brand_hov ? th.accent_hover : th.accent);
+  const float o_w = ctx.atlas.measure_text("O", 16.0F, FontStyle::bold);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  brand.x + (brand.w - o_w) * 0.5F,
                                  brand.y,
                                  brand.h,
                                  "O",
-                                 16.5F,
-                                 hex(0xFFFFFF),
+                                 16.0F,
+                                 th.on_accent,
                                  FontStyle::bold);
   if (brand_hov) {
-    ctx.set_tooltip(brand, "Orangutan Desktop");
+    ctx.set_tooltip(brand, "Orangutan");
   }
   ctx.add_hit(
       brand,
@@ -805,38 +853,42 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
       },
       CursorKind::pointer);
 
-  // Sum unread count across conversations for the Chats indicator dot
   std::uint32_t total_unread = 0U;
   for (const auto& conv : snap.conversations) {
     total_unread += conv.unread_count;
   }
 
-  // 7 primary navigation icons (40x36 centered, 4px gap)
-  constexpr float kBtnW = 40.0F;
-  constexpr float kBtnH = 36.0F;
-  constexpr float kGapY = 4.0F;
-  const float btn_x = area.x + (area.w - kBtnW) * 0.5F;
-  float y = area.y + 60.0F;
+  // 5 orthogonal primary navigation icons (36x36 centered, 6px gap)
+  constexpr float kBtnSize = 36.0F;
+  constexpr float kGapY = 6.0F;
+  const float btn_x = area.x + std::round((usable_w - kBtnSize) * 0.5F);
+  float y = area.y + kHeaderBarHeight + 10.0F;
+
+  auto draw_active_indicator = [&ctx, &th, &area](Rect btn) {
+    ctx.dl.rect_radii(Rect{area.x, btn.y + 8.0F, 3.0F, btn.h - 16.0F}, 0.0F, 2.0F, 2.0F, 0.0F, th.accent);
+  };
 
   for (const RailNavSpec& spec : kPrimaryRailItems) {
-    const Rect btn{btn_x, y, kBtnW, kBtnH};
-    const bool active = (view_ == spec.view);
+    const Rect btn{btn_x, y, kBtnSize, kBtnSize};
+    const bool active = is_rail_item_active(view_, spec.view);
     const bool hovered = ctx.is_hovered(btn);
     const bool pressed = hovered && ctx.mouse_down;
 
     if (active) {
+      draw_active_indicator(btn);
       ctx.dl.rect(btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
     } else if (hovered || pressed) {
       ctx.dl.rect(btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
     }
 
     const Color icon_col = active ? th.accent : (hovered ? th.text : th.subtext);
-    ctx.dl.icon(spec.icon, btn.center_x(), btn.center_y(), 17.0F, icon_col);
+    ctx.dl.icon(spec.icon, btn.center_x(), btn.center_y(), 17.5F, icon_col);
 
     if (spec.view == NavView::chat && total_unread > 0U) {
-      const float dot_x = btn.x + btn.w - 9.5F;
-      const float dot_y = btn.y + 8.5F;
-      ctx.dl.circle(dot_x, dot_y, 4.5F, active ? th.accent_soft : th.rail);
+      const float dot_x = btn.x + btn.w - 7.5F;
+      const float dot_y = btn.y + 7.5F;
+      const Color cutout = active ? th.accent_soft : (hovered ? th.sidebar_hover : th.rail);
+      ctx.dl.circle(dot_x, dot_y, 4.4F, cutout);
       ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent);
     }
 
@@ -844,21 +896,21 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
       ctx.set_tooltip(btn, std::string{spec.tooltip});
     }
     ctx.add_hit(btn, [this, next = spec.view]() { set_view(next); }, CursorKind::pointer);
-    y += kBtnH + kGapY;
+    y += kBtnSize + kGapY;
   }
 
   // Bottom utility controls: theme toggle, settings, user avatar circle
   constexpr float kUserSize = 28.0F;
-  const float user_y = std::max(y + 88.0F, area.y + area.h - 14.0F - kUserSize);
-  const float settings_y = user_y - 10.0F - kBtnH;
-  const float theme_y = settings_y - kGapY - kBtnH;
+  const float user_y = std::max(y + 84.0F, area.y + area.h - 14.0F - kUserSize);
+  const float settings_y = user_y - 10.0F - kBtnSize;
+  const float theme_y = settings_y - kGapY - kBtnSize;
 
   if (theme_y > y + 8.0F) {
-    ctx.dl.divider(area.x + 16.0F, theme_y - 10.0F, area.w - 32.0F, th.line_soft, 1.0F);
+    ctx.dl.divider(area.x + 14.0F, theme_y - 10.0F, usable_w - 28.0F, th.line_soft, 1.0F);
   }
 
   // Theme toggle (sun in dark mode / moon in light mode)
-  const Rect theme_btn{btn_x, theme_y, kBtnW, kBtnH};
+  const Rect theme_btn{btn_x, theme_y, kBtnSize, kBtnSize};
   {
     const bool hovered = ctx.is_hovered(theme_btn);
     const bool pressed = hovered && ctx.mouse_down;
@@ -868,27 +920,28 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.dl.icon(dark_mode_ ? IconKind::sun : IconKind::moon,
                 theme_btn.center_x(),
                 theme_btn.center_y(),
-                16.5F,
+                17.0F,
                 hovered ? th.text : th.subtext);
     if (hovered) {
-      ctx.set_tooltip(theme_btn, "Toggle theme (Ctrl+Shift+T)");
+      ctx.set_tooltip(theme_btn, "Theme (Ctrl+Shift+T)");
     }
     ctx.add_hit(
         theme_btn,
         [this]() {
           dark_mode_ = !dark_mode_;
-          show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+          show_toast(dark_mode_ ? "Dark theme" : "Light theme");
         },
         CursorKind::pointer);
   }
 
   // Settings rail icon
-  const Rect settings_btn{btn_x, settings_y, kBtnW, kBtnH};
+  const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
   {
     const bool active = (view_ == NavView::settings);
     const bool hovered = ctx.is_hovered(settings_btn);
     const bool pressed = hovered && ctx.mouse_down;
     if (active) {
+      draw_active_indicator(settings_btn);
       ctx.dl.rect(settings_btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
     } else if (hovered || pressed) {
       ctx.dl.rect(settings_btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
@@ -896,16 +949,16 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.dl.icon(IconKind::rail_settings,
                 settings_btn.center_x(),
                 settings_btn.center_y(),
-                17.0F,
+                17.5F,
                 active ? th.accent : (hovered ? th.text : th.subtext));
     if (hovered) {
-      ctx.set_tooltip(settings_btn, "Settings (Ctrl+8)");
+      ctx.set_tooltip(settings_btn, "Settings (Ctrl+,)");
     }
     ctx.add_hit(settings_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
   }
 
-  // Neutral compact user circle ("H")
-  const Rect user_btn{area.x + (area.w - kUserSize) * 0.5F, user_y, kUserSize, kUserSize};
+  // Clean compact user avatar circle ("H")
+  const Rect user_btn{area.x + std::round((usable_w - kUserSize) * 0.5F), user_y, kUserSize, kUserSize};
   const bool user_hov = ctx.is_hovered(user_btn);
   ctx.dl.circle(user_btn.center_x(),
                 user_btn.center_y(),
@@ -923,7 +976,7 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
                                  th.text,
                                  FontStyle::semibold);
   if (user_hov) {
-    ctx.set_tooltip(user_btn, "Workspace Owner");
+    ctx.set_tooltip(user_btn, "Settings");
   }
   ctx.add_hit(user_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
 
@@ -944,8 +997,8 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
   const Color sidebar_bg = th.dark ? hex(0x11141C) : th.bg;
   ctx.dl.rect(area, 0.0F, sidebar_bg);
 
-  // 52px sleek header: 15px SemiBold "Chats" + subtle borderless hover circle buttons
-  const Rect header{area.x, area.y, area.w, kTopBarHeight};
+  // Unified 48px architectural header bar (forms one continuous beam with Chat & Inspector bars)
+  const Rect header{area.x, area.y, area.w, kHeaderBarHeight};
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  header.x + 14.0F,
                                  header.y,
@@ -975,7 +1028,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
           active_focus_id_ = kChatComposerFocusId;
         }
       },
-      "Filter chats (Ctrl+K)",
+      "Search (Ctrl+K)",
       sidebar_search_open_);
 
   draw_circle_chrome_button(
@@ -995,24 +1048,26 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
       "New channel",
       creating_channel_);
 
+  ctx.dl.divider(area.x, header.y + header.h - 1.0F, area.w, th.line, 1.0F);
   float top_y = header.y + header.h;
 
   // Optional inline search input
   if (sidebar_search_open_) {
-    const Rect search_rect{area.x + 10.0F, top_y, std::max(40.0F, area.w - 20.0F), 32.0F};
+    const Rect search_rect{area.x + 10.0F, top_y + 8.0F, std::max(40.0F, area.w - 20.0F), 30.0F};
     draw_search_input(ctx,
                       search_rect,
                       sidebar_search_editor_,
                       kSidebarSearchFocusId,
-                      "Filter chats…",
+                      "Search…",
                       ctx.active_focus_id == kSidebarSearchFocusId,
                       [this]() { set_focus(kSidebarSearchFocusId); });
-    top_y += 40.0F;
+    top_y += 46.0F;
+    ctx.dl.divider(area.x, top_y - 1.0F, area.w, th.line_soft, 1.0F);
   }
 
   // Optional inline new-channel creator (flat 1px border, zero shadow)
   if (creating_channel_) {
-    const Rect form{area.x + 10.0F, top_y, std::max(40.0F, area.w - 20.0F), 98.0F};
+    const Rect form{area.x + 10.0F, top_y + 8.0F, std::max(40.0F, area.w - 20.0F), 96.0F};
     ctx.dl.rect(form, 10.0F, th.panel, th.line, 1.0F);
     ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", 11.5F, th.subtext, FontStyle::semibold);
 
@@ -1044,11 +1099,8 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
         [this]() { submit_new_channel(); },
         std::nullopt,
         can_create);
-    top_y += form.h + 8.0F;
-  }
-
-  if (sidebar_scroll_.scroll_y > 2.0F || sidebar_search_open_ || creating_channel_) {
-    ctx.dl.divider(area.x, top_y, area.w, th.line_soft, 1.0F);
+    top_y += form.h + 16.0F;
+    ctx.dl.divider(area.x, top_y - 1.0F, area.w, th.line_soft, 1.0F);
   }
 
   // Partition conversations into Pinned, Employees (DMs), and Channels
@@ -1086,13 +1138,13 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
   sidebar_scroll_.step(ctx.dt_sec);
   ctx.push_clip(list_vp);
 
-  float y = list_vp.y + 2.0F - sidebar_scroll_.scroll_y;
+  float y = list_vp.y + 6.0F - sidebar_scroll_.scroll_y;
   const float start_y = y;
 
-  constexpr float kRowH = 52.0F;
+  constexpr float kRowH = 50.0F;
   constexpr float kRowGap = 2.0F;
   constexpr float kSectionH = 24.0F;
-  constexpr float kTitleTimeGap = 10.0F;
+  constexpr float kTitleTimeGap = 6.0F;
   const Color selected_border = th.dark ? lerp_color(th.accent_line, th.line, 0.35F) : th.accent_line;
 
   auto draw_conv_row = [this, &ctx, &snap, &th, &list_vp, sidebar_bg, selected_border](const ConversationSummary& conv,
@@ -1101,19 +1153,18 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
       return;
     }
 
-    const Rect row{list_vp.x + 10.0F, ry, std::max(40.0F, list_vp.w - 20.0F), kRowH};
+    const Rect row{list_vp.x + 8.0F, ry, std::max(40.0F, list_vp.w - 16.0F), kRowH};
     const bool is_selected = (conv.id == snap.active_conversation_id);
     const bool hovered = ctx.is_hovered(row);
     const Color row_bg = is_selected ? th.accent_soft : (hovered ? th.hover : sidebar_bg);
 
-    // Sleek selected row: soft accent_soft fill + crisp 1px accent_line hairline
     if (is_selected) {
-      ctx.dl.rect(row, 10.0F, th.accent_soft, selected_border, 1.0F);
+      ctx.dl.rect(row, 8.0F, th.accent_soft, selected_border, 1.0F);
     } else if (hovered) {
-      ctx.dl.rect(row, 10.0F, th.hover);
+      ctx.dl.rect(row, 8.0F, th.hover);
     }
 
-    const float av_cx = row.x + 22.0F;
+    const float av_cx = row.x + 20.0F;
     const float av_cy = row.center_y();
     if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
@@ -1135,14 +1186,14 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
       draw_avatar_channel(ctx, av_cx, av_cy, 28.0F, is_selected);
     }
 
-    const float tx = row.x + 44.0F;
-    const float right_edge = row.x + row.w - 10.0F;
+    const float tx = row.x + 41.0F;
+    const float right_edge = row.x + row.w - 8.0F;
     const float avail_w = std::max(24.0F, right_edge - tx);
 
-    // Line 1: title (left) + muted time label (right) on one exact shared baseline with >=10px gap
+    const std::string_view display_title = compact_sidebar_title(conv);
     const FontStyle title_style = is_selected ? FontStyle::semibold : FontStyle::medium;
     const FontMetrics title_fm = ctx.atlas.metrics(13.0F, title_style);
-    const float line1_baseline = row.y + 7.0F + title_fm.baseline_offset_for_center(19.0F);
+    const float line1_baseline = row.y + 6.0F + title_fm.baseline_offset_for_center(18.0F);
 
     float time_w = 0.0F;
     if (!conv.time_label.empty()) {
@@ -1160,20 +1211,25 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
       }
     }
     const float title_max_w = std::max(20.0F, avail_w - (time_w > 0.0F ? time_w + kTitleTimeGap : 0.0F));
-    ctx.atlas
-        .draw_text_baseline(ctx.dl, tx, line1_baseline, conv.title, 13.0F, th.text, title_style, title_max_w, true);
+    ctx.atlas.draw_text_baseline(ctx.dl,
+                                 tx,
+                                 line1_baseline,
+                                 display_title,
+                                 13.0F,
+                                 is_selected ? th.selected_text : th.text,
+                                 title_style,
+                                 title_max_w,
+                                 true);
 
-    // Line 2: ellipsis preview (left) + optional indigo unread pill (right)
     float unread_w = 0.0F;
     if (conv.unread_count > 0U) {
-      unread_w = draw_unread_pill(ctx, right_edge, row.y + 36.0F, static_cast<int>(conv.unread_count));
+      unread_w = draw_unread_pill(ctx, right_edge, row.y + 35.0F, static_cast<int>(conv.unread_count));
     }
-    const std::string_view preview =
-        conv.preview_text.empty() ? std::string_view{conv.subtitle} : std::string_view{conv.preview_text};
+    const std::string_view preview = compact_sidebar_preview(conv, display_title);
     const float preview_max_w = std::max(20.0F, avail_w - (unread_w > 0.0F ? unread_w + 10.0F : 0.0F));
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    tx,
-                                   row.y + 27.0F,
+                                   row.y + 26.0F,
                                    18.0F,
                                    preview,
                                    11.5F,
@@ -1419,6 +1475,249 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
 }
 
 // ---------------------------------------------------------------------------
+// Unified 48px Architectural Hubs: Tasks (Threads | Routines) & Files (Workspace | Memory)
+// ---------------------------------------------------------------------------
+
+void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+  if (canvas.w <= 40.0F || canvas.h <= kHeaderBarHeight) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const bool on_routines = (view_ == NavView::routines);
+
+  const Rect header{canvas.x, canvas.y, canvas.w, kHeaderBarHeight};
+  ctx.dl.rect(header, 0.0F, th.bg);
+
+  constexpr float kPadX = 20.0F;
+  constexpr float kCtrlH = 28.0F;
+  const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
+
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       header.x + kPadX,
+                                                       header.y,
+                                                       header.h,
+                                                       "Tasks",
+                                                       15.0F,
+                                                       th.text,
+                                                       FontStyle::semibold);
+
+  constexpr std::array<std::string_view, 2> kModeLabels{"Threads", "Routines"};
+  constexpr float kSegW = 158.0F;
+  const float seg_x = header.x + kPadX + title_w + 16.0F;
+  if (seg_x + kSegW + 110.0F < header.x + header.w) {
+    draw_segmented_control(
+        ctx,
+        Rect{seg_x, ctrl_y, kSegW, kCtrlH},
+        kModeLabels,
+        on_routines ? 1 : 0,
+        [this](int idx) { set_view(idx == 0 ? NavView::tasks : NavView::routines); },
+        12.0F);
+  }
+
+  const bool creating = on_routines ? routines_state_.creating_routine : tasks_state_.creating_task;
+  constexpr float kBtnW = 78.0F;
+  const Rect new_btn{header.x + header.w - kPadX - kBtnW, ctrl_y, kBtnW, kCtrlH};
+  draw_button(
+      ctx,
+      new_btn,
+      creating ? "Close" : "New",
+      creating ? ButtonVariant::secondary : ButtonVariant::primary,
+      [this, on_routines]() {
+        if (on_routines) {
+          routines_state_.creating_routine = !routines_state_.creating_routine;
+          if (routines_state_.creating_routine) {
+            routines_state_.routine_title.clear();
+            routines_state_.routine_trigger.clear();
+            routines_state_.scroll.scroll_to(0.0F, false);
+            set_focus(kRoutineNewTitleFocusId);
+          }
+        } else {
+          tasks_state_.creating_task = !tasks_state_.creating_task;
+          if (tasks_state_.creating_task) {
+            tasks_state_.new_task_title.clear();
+            set_focus(kTasksNewTitleFocusId);
+          }
+        }
+      },
+      creating ? IconKind::close : IconKind::plus);
+
+  std::string count_text;
+  if (on_routines) {
+    const auto active_n =
+        static_cast<std::size_t>(std::ranges::count_if(snap.routines, [](const RoutineView& r) { return r.enabled; }));
+    count_text = std::format("{} active", active_n);
+  } else {
+    std::size_t waiting_n = 0U;
+    std::size_t running_n = 0U;
+    for (const auto& t : snap.coding_threads) {
+      if (t.status == CodingThreadStatus::waiting_on_you) {
+        ++waiting_n;
+      } else if (t.status == CodingThreadStatus::running) {
+        ++running_n;
+      }
+    }
+    if (waiting_n > 0U && running_n > 0U) {
+      count_text = std::format("{} waiting · {} running", waiting_n, running_n);
+    } else if (waiting_n > 0U) {
+      count_text = std::format("{} waiting", waiting_n);
+    } else if (running_n > 0U) {
+      count_text = std::format("{} running", running_n);
+    } else {
+      count_text = std::format("{} threads", snap.coding_threads.size());
+    }
+  }
+
+  const float count_w = ctx.atlas.measure_text(count_text, 12.0F, FontStyle::regular);
+  const float count_left_min = seg_x + kSegW + 16.0F;
+  if (new_btn.x - 14.0F - count_w > count_left_min) {
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   new_btn.x - 14.0F - count_w,
+                                   header.y,
+                                   header.h,
+                                   count_text,
+                                   12.0F,
+                                   th.muted,
+                                   FontStyle::regular);
+  }
+
+  ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line, 1.0F);
+
+  const Rect body{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  if (on_routines) {
+    render_routines_view(ctx, bridge_, snap, body, routines_state_, [this](std::uint64_t fid) { set_focus(fid); });
+  } else {
+    render_tasks_view(
+        ctx,
+        bridge_,
+        snap,
+        body,
+        tasks_state_,
+        md_cache_,
+        [this](const std::string& conv_id) {
+          if (!conv_id.empty()) {
+            bridge_.select_conversation(conv_id);
+            bridge_.mark_conversation_read(conv_id);
+          }
+          set_view(NavView::chat);
+        },
+        [this](std::uint64_t fid) { set_focus(fid); });
+  }
+}
+
+void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+  if (canvas.w <= 40.0F || canvas.h <= kHeaderBarHeight) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const bool on_memory = (view_ == NavView::memory);
+
+  const Rect header{canvas.x, canvas.y, canvas.w, kHeaderBarHeight};
+  ctx.dl.rect(header, 0.0F, th.bg);
+
+  constexpr float kPadX = 20.0F;
+  constexpr float kCtrlH = 28.0F;
+  const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
+
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       header.x + kPadX,
+                                                       header.y,
+                                                       header.h,
+                                                       "Files",
+                                                       15.0F,
+                                                       th.text,
+                                                       FontStyle::semibold);
+
+  constexpr std::array<std::string_view, 2> kModeLabels{"Workspace", "Memory"};
+  constexpr float kSegW = 172.0F;
+  const float seg_x = header.x + kPadX + title_w + 16.0F;
+  if (seg_x + kSegW + 120.0F < header.x + header.w) {
+    draw_segmented_control(
+        ctx,
+        Rect{seg_x, ctrl_y, kSegW, kCtrlH},
+        kModeLabels,
+        on_memory ? 1 : 0,
+        [this](int idx) { set_view(idx == 0 ? NavView::files : NavView::memory); },
+        12.0F);
+  }
+
+  const float meta_left_min = seg_x + kSegW + 16.0F;
+  if (on_memory) {
+    const bool creating = memory_state_.creating_note;
+    constexpr float kBtnW = 102.0F;
+    const Rect new_btn{header.x + header.w - kPadX - kBtnW, ctrl_y, kBtnW, kCtrlH};
+    draw_button(
+        ctx,
+        new_btn,
+        creating ? "Close" : "New note",
+        creating ? ButtonVariant::secondary : ButtonVariant::primary,
+        [this]() {
+          memory_state_.creating_note = !memory_state_.creating_note;
+          if (memory_state_.creating_note) {
+            memory_state_.title_editor.clear();
+            memory_state_.body_editor.clear();
+            memory_state_.scroll.scroll_to(0.0F, true);
+            set_focus(kMemoryNewTitleFocusId);
+          }
+        },
+        creating ? IconKind::close : IconKind::plus);
+
+    const std::string count_text = std::format("{} {}", snap.notes.size(), snap.notes.size() == 1U ? "note" : "notes");
+    const float count_w = ctx.atlas.measure_text(count_text, 12.0F, FontStyle::regular);
+    if (new_btn.x - 14.0F - count_w > meta_left_min) {
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     new_btn.x - 14.0F - count_w,
+                                     header.y,
+                                     header.h,
+                                     count_text,
+                                     12.0F,
+                                     th.muted,
+                                     FontStyle::regular);
+    }
+  } else {
+    constexpr float kBtnW = 88.0F;
+    const Rect refresh_btn{header.x + header.w - kPadX - kBtnW, ctrl_y, kBtnW, kCtrlH};
+    draw_button(
+        ctx,
+        refresh_btn,
+        "Refresh",
+        ButtonVariant::secondary,
+        [this]() {
+          bridge_.refresh_workspace_files();
+          files_state_.cached_path.clear();
+          show_toast("Workspace refreshed");
+        },
+        IconKind::refresh);
+
+    const std::string repo = workspace_basename(snap.workspace_path);
+    const float avail_meta_w = std::max(0.0F, refresh_btn.x - 14.0F - meta_left_min);
+    if (avail_meta_w > 48.0F) {
+      const float repo_w = std::min(avail_meta_w, ctx.atlas.measure_text(repo, 12.0F, FontStyle::mono));
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     refresh_btn.x - 14.0F - repo_w,
+                                     header.y,
+                                     header.h,
+                                     repo,
+                                     12.0F,
+                                     th.muted,
+                                     FontStyle::mono,
+                                     avail_meta_w,
+                                     true);
+    }
+  }
+
+  ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line, 1.0F);
+
+  const Rect body{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  if (on_memory) {
+    render_memory_view(ctx, bridge_, snap, body, memory_state_, md_cache_, [this](std::uint64_t fid) {
+      set_focus(fid);
+    });
+  } else {
+    render_files_view(ctx, bridge_, snap, body, files_state_, md_cache_, [this](std::uint64_t fid) { set_focus(fid); });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Top-Level Frame Rendering
 // ---------------------------------------------------------------------------
 
@@ -1472,11 +1771,11 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
 
   dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h}, 0.0F, th.bg);
 
-  // Pane 1: Leftmost 56px Icon Rail
-  const Rect rail_rect{0.0F, 0.0F, std::min(kRailWidth, logical_w), logical_h};
+  // Pane 1: Leftmost 52px Icon Rail
+  const Rect rail_rect{0.0F, 0.0F, std::min(kShellRailWidth, logical_w), logical_h};
   render_icon_rail(ctx, snap, rail_rect);
 
-  // Remaining Canvas right of the 56px Icon Rail
+  // Remaining Canvas right of the 52px Icon Rail
   const Rect canvas{rail_rect.w, 0.0F, std::max(0.0F, logical_w - rail_rect.w), logical_h};
 
   switch (view_) {
@@ -1503,34 +1802,12 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       });
       break;
     case NavView::tasks:
-      render_tasks_view(
-          ctx,
-          bridge_,
-          snap,
-          canvas,
-          tasks_state_,
-          md_cache_,
-          [this](const std::string& conv_id) {
-            if (!conv_id.empty()) {
-              bridge_.select_conversation(conv_id);
-              bridge_.mark_conversation_read(conv_id);
-            }
-            set_view(NavView::chat);
-          },
-          [this](std::uint64_t fid) { set_focus(fid); });
-      break;
-    case NavView::memory:
-      render_memory_view(ctx, bridge_, snap, canvas, memory_state_, md_cache_, [this](std::uint64_t fid) {
-        set_focus(fid);
-      });
-      break;
     case NavView::routines:
-      render_routines_view(ctx, bridge_, snap, canvas, routines_state_, [this](std::uint64_t fid) { set_focus(fid); });
+      render_tasks_hub(ctx, snap, canvas);
       break;
     case NavView::files:
-      render_files_view(ctx, bridge_, snap, canvas, files_state_, md_cache_, [this](std::uint64_t fid) {
-        set_focus(fid);
-      });
+    case NavView::memory:
+      render_files_hub(ctx, snap, canvas);
       break;
     case NavView::settings: {
       SettingsCallbacks settings_cbs{

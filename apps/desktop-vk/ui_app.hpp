@@ -134,6 +134,8 @@ private:
   void render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect area);
   void render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect area);
   void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
+  void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
+  void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
 
   AgentBridge& bridge_;
   Theme light_{light_theme()};
@@ -148,7 +150,7 @@ private:
   float sidebar_width_{kSidebarWidth};
   float inspector_width_{kInspectorWidth};
 
-  // Persistent view states across all 8 views + right inspector + shared Markdown cache.
+  // Persistent view states across all 5 primary views (+ sub-modes), right inspector, and Markdown cache.
   ChatViewState chat_state_{};
   InspectorViewState inspector_state_{};
   UsageViewState usage_state_{};
