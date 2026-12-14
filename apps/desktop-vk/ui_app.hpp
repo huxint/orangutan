@@ -249,6 +249,7 @@ private:
   float drag_anchor_y_{0.0F};
   float drag_initial_scroll_{0.0F};
   CursorKind desired_cursor_{CursorKind::arrow};
+  TextSelection text_selection_{};
 
   std::string toast_text_{};
   float toast_timer_{0.0F};

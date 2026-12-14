@@ -86,6 +86,38 @@ struct ScrollState {
   }
 };
 
+/// App-wide read-only text selection over laid-out Markdown documents.
+struct TextSelection {
+  std::uint64_t doc_key{0ULL};
+  std::uint32_t anchor{0U};
+  std::uint32_t focus{0U};
+  std::uint32_t total_bytes{0U};
+  std::string selected_text{};
+  bool select_all_pending{false};
+  bool press_tracking{false};
+  float press_x{0.0F};
+  float press_y{0.0F};
+
+  [[nodiscard]] bool has_selection() const noexcept {
+    return doc_key != 0ULL && anchor != focus;
+  }
+  [[nodiscard]] std::uint32_t start() const noexcept {
+    return anchor < focus ? anchor : focus;
+  }
+  [[nodiscard]] std::uint32_t end() const noexcept {
+    return anchor < focus ? focus : anchor;
+  }
+  void clear() noexcept {
+    doc_key = 0ULL;
+    anchor = 0U;
+    focus = 0U;
+    total_bytes = 0U;
+    selected_text.clear();
+    select_all_pending = false;
+    press_tracking = false;
+  }
+};
+
 /// Clip-intersected Z-ordered click target registered during a frame.
 struct HitTarget {
   Rect rect{};
@@ -125,6 +157,7 @@ struct UiCtx {
   bool mouse_down{false};
   bool mouse_pressed{false};
   bool mouse_released{false};
+  bool double_clicked{false};
   bool shift_down{false};
   float wheel_dy{0.0F};
 
@@ -134,6 +167,8 @@ struct UiCtx {
   float drag_initial_scroll{0.0F};
 
   CursorKind desired_cursor{CursorKind::arrow};
+  TextSelection* text_selection{nullptr};
+  bool selection_hit_this_frame{false};
   std::optional<TooltipRequest> pending_tooltip{};
 
   std::string toast_text{};

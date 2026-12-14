@@ -1929,4 +1929,72 @@ std::string extract_plain_text(const DocLayout& layout, std::uint32_t begin, std
   return out;
 }
 
+std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, std::uint32_t byte_offset) noexcept {
+  if (utf8.empty()) {
+    return {0U, 0U};
+  }
+  const std::size_t n = utf8.size();
+  // Snap byte_offset to a UTF-8 codepoint start.
+  std::size_t target = std::min<std::size_t>(byte_offset, n);
+  if (target == n) {
+    --target;
+  }
+  while (target > 0U && (static_cast<unsigned char>(utf8[target]) & 0xC0U) == 0x80U) {
+    --target;
+  }
+
+  enum class CharClass : std::uint8_t { space, word, cjk, punct };
+  auto classify = [](char32_t cp) noexcept -> CharClass {
+    if (cp == U' ' || cp == U'\t' || cp == U'\n' || cp == U'\r') {
+      return CharClass::space;
+    }
+    if (is_cjk_script(cp)) {
+      return CharClass::cjk;
+    }
+    if (is_latin_or_digit(cp) || cp == U'_') {
+      return CharClass::word;
+    }
+    return CharClass::punct;
+  };
+
+  // Decode codepoints once to locate contiguous same-class span cleanly.
+  struct CpSpan {
+    std::uint32_t start{0};
+    std::uint32_t end{0};
+    CharClass cls{CharClass::punct};
+  };
+  std::vector<CpSpan> cps;
+  std::size_t pos = 0U;
+  std::size_t hit_idx = 0U;
+  while (pos < n) {
+    char32_t cp = 0;
+    const std::size_t len = decode_utf8_codepoint(utf8, pos, cp);
+    if (len == 0U) {
+      break;
+    }
+    if (pos <= target && target < pos + len) {
+      hit_idx = cps.size();
+    }
+    cps.push_back(CpSpan{
+        .start = static_cast<std::uint32_t>(pos),
+        .end = static_cast<std::uint32_t>(pos + len),
+        .cls = classify(cp),
+    });
+    pos += len;
+  }
+  if (cps.empty()) {
+    return {0U, 0U};
+  }
+  const CharClass cls = cps[hit_idx].cls;
+  std::size_t left = hit_idx;
+  std::size_t right = hit_idx;
+  while (left > 0U && cps[left - 1U].cls == cls) {
+    --left;
+  }
+  while (right + 1U < cps.size() && cps[right + 1U].cls == cls) {
+    ++right;
+  }
+  return {cps[left].start, cps[right].end};
+}
+
 }  // namespace orangutan::vkui::md

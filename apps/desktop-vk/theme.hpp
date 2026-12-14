@@ -125,6 +125,7 @@ struct Theme {
   // Selection & refined indigo accent
   Color selected{};
   Color selected_text{};
+  Color selection{};
 
   Color accent{};
   Color accent_hover{};
@@ -189,6 +190,7 @@ struct Theme {
       .line_strong = hex(0xCBD0DE),
       .selected = hex(0xEEF0FD),
       .selected_text = hex(0x434EC4),
+      .selection = hex(0x4F5BD5, 0.22F),
       .accent = hex(0x5A67D8),
       .accent_hover = hex(0x4D59C8),
       .accent_soft = hex(0xEEF0FD),
@@ -265,6 +267,7 @@ struct Theme {
       .line_strong = hex(0x3D465F),
       .selected = hex(0x222947),
       .selected_text = hex(0xBAC4FF),
+      .selection = hex(0x7E89F6, 0.32F),
       .accent = hex(0x6370E8),
       .accent_hover = hex(0x7480F2),
       .accent_soft = hex(0x212744),

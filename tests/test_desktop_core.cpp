@@ -1865,4 +1865,15 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     // Partial range across paragraph into table header.
     REQUIRE(md::extract_plain_text(laid, 6U, 14U) == "beta\nA\tB");
   }
+
+  SECTION("word_bounds_at isolates Latin identifiers, CJK runs, and whitespace cleanly") {
+    const std::string s = "run desktop_routines 测试123!";
+    const auto [w0, w1] = md::word_bounds_at(s, 6U);  // inside "desktop_routines"
+    REQUIRE(s.substr(w0, w1 - w0) == "desktop_routines");
+    // "run desktop_routines " = 21 bytes; "测试" = 6 bytes
+    const auto [c0, c1] = md::word_bounds_at(s, 21U);
+    REQUIRE(s.substr(c0, c1 - c0) == "测试");
+    const auto [n0, n1] = md::word_bounds_at(s, 28U);
+    REQUIRE(s.substr(n0, n1 - n0) == "123");
+  }
 }

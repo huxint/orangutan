@@ -558,7 +558,8 @@ void draw_thread_row(UiCtx& ctx,
     const float dy = detail_box.y + 28.0F;
     const std::string_view detail_txt = t.detail_markdown.empty() ? std::string_view{t.summary} : t.detail_markdown;
     if (!detail_txt.empty()) {
-      md::render_markdown(ctx, md_cache, detail_txt, md_style, detail_box.x + 10.0F, dy, detail_box.w - 20.0F);
+      md::render_markdown(
+          ctx, md_cache, detail_txt, md_style, detail_box.x + 10.0F, dy, detail_box.w - 20.0F, md::PaintOptions{.doc_key = widget_id("insp.th", widget_id(t.id))});
     }
 
     if (is_active) {

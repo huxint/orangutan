@@ -244,4 +244,7 @@ struct LayoutOptions {
 /// Pure helper: extract flat plain text over `[begin, end)` in document plain-text coordinates.
 [[nodiscard]] std::string extract_plain_text(const DocLayout& layout, std::uint32_t begin, std::uint32_t end);
 
+/// Pure helper: return UTF-8 word boundaries `[start, end)` around `byte_offset` for double-click selection.
+[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, std::uint32_t byte_offset) noexcept;
+
 }  // namespace orangutan::vkui::md

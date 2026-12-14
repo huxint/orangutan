@@ -1055,8 +1055,22 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
     }
   }
 
-  // 4. Focused TextEditor Editing & Navigation
+  // 4. Focused TextEditor Editing & Navigation (or Read-Only Markdown Selection Copy / Select-All)
   TextEditor* ed = active_editor_ptr();
+  if (ev.ctrl && !ev.alt && !ev.shift && ev.code == KeyCode::character) {
+    const char c = ascii_lower(ev.ch);
+    if (c == 'c' && (ed == nullptr || !ed->has_selection()) && text_selection_.has_selection()) {
+      if (on_set_clipboard_) {
+        on_set_clipboard_(text_selection_.selected_text);
+      }
+      show_toast("Copied selection");
+      return;
+    }
+    if (c == 'a' && ed == nullptr && text_selection_.doc_key != 0ULL) {
+      text_selection_.select_all_pending = true;
+      return;
+    }
+  }
   if (ed == nullptr) {
     return;
   }
@@ -2659,6 +2673,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .mouse_down = mouse_down_,
       .mouse_pressed = pending_mouse_pressed_,
       .mouse_released = pending_mouse_released_,
+      .double_clicked = pending_double_click_,
       .shift_down = shift_down_,
       .wheel_dy = pending_wheel_dy_,
       .active_focus_id = active_focus_id_,
@@ -2666,6 +2681,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .drag_anchor_y = drag_anchor_y_,
       .drag_initial_scroll = drag_initial_scroll_,
       .desired_cursor = CursorKind::arrow,
+      .text_selection = &text_selection_,
       .pending_tooltip = std::nullopt,
       .toast_text = toast_text_,
       .toast_timer = toast_timer_,
@@ -2787,8 +2803,14 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     pending_wheel_dy_ = 0.0F;
   }
 
+  // Clear read-only Markdown selection if the user clicked outside any selectable document.
+  if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !palette_open_) {
+    text_selection_.clear();
+  }
+
   // Dispatch click on mouse release only when the gesture was not consumed by a drag
   if (pending_mouse_released_) {
+    text_selection_.press_tracking = false;
     if (!drag_started_during_press_ && active_drag_id_ == 0ULL) {
       ctx.dispatch_click(mouse_release_x_, mouse_release_y_);
     }

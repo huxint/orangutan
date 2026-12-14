@@ -317,6 +317,7 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
       .line_strong = lerp_color(a.line_strong, b.line_strong, u),
       .selected = lerp_color(a.selected, b.selected, u),
       .selected_text = lerp_color(a.selected_text, b.selected_text, u),
+      .selection = lerp_color(a.selection, b.selection, u),
       .accent = lerp_color(a.accent, b.accent, u),
       .accent_hover = lerp_color(a.accent_hover, b.accent_hover, u),
       .accent_soft = lerp_color(a.accent_soft, b.accent_soft, u),

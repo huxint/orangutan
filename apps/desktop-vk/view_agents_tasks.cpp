@@ -1613,7 +1613,8 @@ void render_tasks_view(UiCtx& ctx,
         md_style.paragraph_spacing = 10.0F;
         md_style.block_spacing = 12.0F;
         md_style.soft_break_as_newline = false;
-        const float rendered_h = md::render_markdown(ctx, md_cache, sel.detail_markdown, md_style, dx, my, dw);
+        const float rendered_h = md::render_markdown(
+            ctx, md_cache, sel.detail_markdown, md_style, dx, my, dw, md::PaintOptions{.doc_key = widget_id("task.md", widget_id(sel.id))});
         my += rendered_h + 28.0F;
       } else {
         my += 28.0F;

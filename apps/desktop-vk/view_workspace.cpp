@@ -977,7 +977,8 @@ void render_memory_view(UiCtx& ctx,
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
         md_style.base_font_size = type::body;
-        const float md_h = md::render_markdown(ctx, md_cache, note.body, md_style, doc_x, ry, doc_w);
+        const float md_h = md::render_markdown(
+            ctx, md_cache, note.body, md_style, doc_x, ry, doc_w, md::PaintOptions{.doc_key = widget_id("mem.note", widget_id(note.id))});
         ry += md_h;
       }
 
@@ -1682,7 +1683,8 @@ void render_files_view(UiCtx& ctx,
         const float md_y = pvp.y + 20.0F - state.preview_scroll.scroll_y;
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
-        const float rendered_h = md::render_markdown(ctx, md_cache, state.cached_content, md_style, md_x, md_y, md_w);
+        const float rendered_h = md::render_markdown(
+            ctx, md_cache, state.cached_content, md_style, md_x, md_y, md_w, md::PaintOptions{.doc_key = widget_id("files.md", widget_id(state.selected_path))});
         content_h = rendered_h + 44.0F;
       } else {
         constexpr float kCodeFontSize = type::code;
