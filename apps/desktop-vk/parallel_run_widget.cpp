@@ -52,6 +52,29 @@ constexpr float kLevel2ArmEnd = 46.0F;
 constexpr float kLevel2IconOff = 55.0F;
 constexpr float kLevel2TextOff = 68.0F;
 
+[[nodiscard]] constexpr std::uint64_t hash_mix(std::uint64_t seed, std::uint64_t value) noexcept {
+  seed ^= value + 0x9E3779B97F4A7C15ULL + (seed << 6U) + (seed >> 2U);
+  return seed == 0ULL ? 1ULL : seed;
+}
+
+[[nodiscard]] std::uint64_t parallel_run_hash(const ParallelRunView& run) noexcept {
+  const std::string_view key = !run.id.empty()
+                                   ? std::string_view{run.id}
+                                   : (!run.title.empty() ? std::string_view{run.title} : std::string_view{run.query});
+  return widget_id(key);
+}
+
+[[nodiscard]] std::uint64_t
+parallel_branch_hash(std::uint64_t run_hash, const ParallelRunBranch& branch, std::size_t fallback_index) noexcept {
+  const std::uint64_t bid = !branch.id.empty() ? widget_id(branch.id) : static_cast<std::uint64_t>(fallback_index + 1U);
+  return hash_mix(run_hash, bid);
+}
+
+[[nodiscard]] float
+eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset preset = kSpringCrisp) noexcept {
+  return motion != nullptr ? motion->spring(id, target, preset, true) : target;
+}
+
 [[nodiscard]] Color outer_shell_bg(const Theme& th) noexcept {
   return th.dark ? hex(0x141720) : hex(0xF6F7FA);
 }
@@ -303,10 +326,15 @@ void draw_inline_pill_button(UiCtx& ctx,
                              Rect rect,
                              std::string_view label,
                              bool primary,
-                             std::function<void()> on_click) {
+                             std::uint64_t id,
+                             std::function<void()> on_click,
+                             bool interactive = true) {
   const Theme& th = ctx.theme;
-  const bool hovered = ctx.is_hovered(rect);
+  const bool hovered = interactive && ctx.is_hovered(rect);
   const bool pressed = hovered && ctx.mouse_down;
+  const float hov_t = interactive ? ctx.smooth(hash_mix(id, 1ULL), hovered ? 1.0F : 0.0F, 18.0F) : 0.0F;
+  const float press_t = interactive ? ctx.smooth(hash_mix(id, 2ULL), pressed ? 1.0F : 0.0F, 28.0F) : 0.0F;
+  const float active_t = std::max(hov_t, press_t);
 
   Color bg{};
   Color border{0.0F, 0.0F, 0.0F, 0.0F};
@@ -315,22 +343,31 @@ void draw_inline_pill_button(UiCtx& ctx,
   FontStyle style = FontStyle::medium;
 
   if (primary) {
-    bg = pressed ? lerp_color(th.accent_hover, th.text, 0.12F) : (hovered ? th.accent_hover : th.accent);
+    const Color bg_hov = lerp_color(th.accent, th.accent_hover, hov_t);
+    const Color bg_press = lerp_color(th.accent_hover, th.text, 0.12F);
+    bg = lerp_color(bg_hov, bg_press, press_t);
     fg = th.on_accent;
     style = FontStyle::semibold;
   } else {
-    bg = pressed ? th.red_soft : (hovered ? th.red_soft : (th.dark ? hex(0x1E2230) : th.surface));
-    border =
-        hovered ? th.red.with_alpha(th.dark ? 0.52F : 0.42F) : (th.dark ? th.line_strong.with_alpha(0.78F) : th.line);
+    const Color base_bg = th.dark ? hex(0x1E2230) : th.surface;
+    const Color base_border = th.dark ? th.line_strong.with_alpha(0.78F) : th.line;
+    const Color hot_border = th.red.with_alpha(th.dark ? 0.52F : 0.42F);
+    bg = lerp_color(base_bg, th.red_soft, active_t);
+    border = lerp_color(base_border, hot_border, active_t);
     border_w = 1.0F;
-    fg = hovered ? th.red : th.subtext;
+    fg = lerp_color(th.subtext, th.red, active_t);
     style = FontStyle::medium;
   }
 
-  ctx.dl.pill(rect, bg, border, border_w);
+  const float inset_px = 0.5F * press_t;
+  const Rect draw_r = inset_px > 0.01F ? rect.inset(inset_px, inset_px) : rect;
+  ctx.dl.pill(draw_r, bg, border, border_w);
   const float tw = ctx.atlas.measure_text(label, 11.5F, style);
-  ctx.atlas.draw_text_centered_y(ctx.dl, rect.x + (rect.w - tw) * 0.5F, rect.y, rect.h, label, 11.5F, fg, style);
-  ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+  ctx.atlas
+      .draw_text_centered_y(ctx.dl, draw_r.x + (draw_r.w - tw) * 0.5F, draw_r.y, draw_r.h, label, 11.5F, fg, style);
+  if (interactive) {
+    ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+  }
 }
 
 struct ReplayTimeline {
@@ -609,29 +646,45 @@ struct ResolvedRunFrame {
 }
 
 struct BranchLayout {
+  std::uint64_t branch_hash{0ULL};
   float y_offset{0.0F};
   float header_h{kBranchHeaderH};
+  float collapsed_h{0.0F};
+  float expanded_h{0.0F};
   float body_h{0.0F};
+  float expand_t{0.0F};
+  bool show_summary{false};
   std::vector<float> step_heights{};
   std::vector<bool> step_buttons_wrapped{};
 };
 
 struct CardLayout {
+  std::uint64_t run_hash{0ULL};
   float canvas_w{0.0F};
   float inner_w{0.0F};
   float query_h{20.0F};
   float split_y{0.0F};
   std::vector<BranchLayout> branches{};
+  float answer_top_y{0.0F};
   float answer_y{0.0F};
+  float answer_t{0.0F};
+  float answer_full_h{0.0F};
+  float answer_visible_h{0.0F};
   float answer_lead_h{0.0F};
   std::vector<float> answer_point_heights{};
+  std::vector<float> answer_point_ts{};
   float canvas_h{0.0F};
   float total_h{0.0F};
 };
 
-[[nodiscard]] CardLayout
-compute_card_layout(FontAtlas& atlas, const ParallelRunView& run, const ResolvedRunFrame& frame, float width) {
+[[nodiscard]] CardLayout compute_card_layout(FontAtlas& atlas,
+                                             MotionStore* motion,
+                                             const ParallelRunView& run,
+                                             const ParallelRunUiState& ui_state,
+                                             const ResolvedRunFrame& frame,
+                                             float width) {
   CardLayout lay{};
+  lay.run_hash = parallel_run_hash(run);
   lay.canvas_w = std::max(160.0F, width - kInnerInsetX * 2.0F);
   lay.inner_w = std::max(120.0F, lay.canvas_w - kCanvasPadX * 2.0F);
 
@@ -653,7 +706,17 @@ compute_card_layout(FontAtlas& atlas, const ParallelRunView& run, const Resolved
     y += kSplitRowH + 6.0F;
   }
 
-  // Branches
+  // Prime not-yet-spawned branches back toward 0 during live Replay so each branch unfolds smoothly on entry.
+  if (ui_state.replay_active && motion != nullptr) {
+    for (std::size_t bi = 0U; bi < run.branches.size(); ++bi) {
+      if (ui_state.replay_elapsed < run.branches[bi].start_offset_sec) {
+        const std::uint64_t bhash = parallel_branch_hash(lay.run_hash, run.branches[bi], bi);
+        static_cast<void>(eval_spring(motion, widget_id("prun.branch", bhash), 0.0F, kSpringCrisp));
+      }
+    }
+  }
+
+  // Branches (critically damped spring accordions kept bit-identical between measure and render)
   const float step_avail_w = std::max(60.0F, lay.inner_w - kLevel2TextOff);
   const float approval_btns_w = kDenyBtnW + kInlineBtnGap + kApproveBtnW + 14.0F;
 
@@ -661,15 +724,15 @@ compute_card_layout(FontAtlas& atlas, const ParallelRunView& run, const Resolved
   for (std::size_t bi = 0U; bi < frame.branches.size(); ++bi) {
     const auto& br = frame.branches[bi];
     BranchLayout bl{};
+    bl.branch_hash = parallel_branch_hash(lay.run_hash, *br.source, bi);
     bl.y_offset = y;
     y += bl.header_h;
 
-    if (!br.expanded) {
-      if (!br.source->summary.empty()) {
-        bl.body_h = kSummaryRowH;
-        y += bl.body_h;
-      }
-    } else if (!br.steps.empty()) {
+    bl.show_summary = !br.source->summary.empty() && (!ui_state.replay_active || br.status == RunStepStatus::done ||
+                                                      br.status == RunStepStatus::failed || !br.expanded);
+    bl.collapsed_h = bl.show_summary ? kSummaryRowH : 0.0F;
+
+    if (!br.steps.empty()) {
       bl.step_heights.reserve(br.steps.size());
       bl.step_buttons_wrapped.reserve(br.steps.size());
       for (const auto& st : br.steps) {
@@ -678,15 +741,21 @@ compute_card_layout(FontAtlas& atlas, const ParallelRunView& run, const Resolved
           const float sh = wrap_btns ? 58.0F : kApprovalStepRowH;
           bl.step_heights.push_back(sh);
           bl.step_buttons_wrapped.push_back(wrap_btns);
-          bl.body_h += sh + 3.0F;
+          bl.expanded_h += sh + 3.0F;
         } else {
           bl.step_heights.push_back(kStepRowH);
           bl.step_buttons_wrapped.push_back(false);
-          bl.body_h += kStepRowH;
+          bl.expanded_h += kStepRowH;
         }
       }
-      y += bl.body_h;
     }
+
+    const float target_expand = br.expanded ? 1.0F : 0.0F;
+    bl.expand_t = std::clamp(eval_spring(motion, widget_id("prun.branch", bl.branch_hash), target_expand, kSpringCrisp),
+                             0.0F,
+                             1.0F);
+    bl.body_h = bl.collapsed_h + (bl.expanded_h - bl.collapsed_h) * bl.expand_t;
+    y += bl.body_h;
 
     if (bi + 1U < frame.branches.size()) {
       y += kBranchGap;
@@ -694,33 +763,65 @@ compute_card_layout(FontAtlas& atlas, const ParallelRunView& run, const Resolved
     lay.branches.push_back(std::move(bl));
   }
 
-  // Answer synthesis section
-  if (frame.show_answer) {
-    y += 12.0F;
-    lay.answer_y = y;
-    y += 12.0F;  // space below hairline divider
-    y += 22.0F;  // Answer header row
+  // Answer synthesis section (smoothly reveals and collapses via kSpringCrisp)
+  const bool has_answer_content = !run.answer_lead.empty() || !run.answer_points.empty();
+  const float target_answer = (frame.show_answer && has_answer_content) ? 1.0F : 0.0F;
+  lay.answer_t =
+      std::clamp(eval_spring(motion, widget_id("prun.answer", lay.run_hash), target_answer, kSpringCrisp), 0.0F, 1.0F);
+
+  if (has_answer_content && lay.answer_t > 0.005F) {
+    lay.answer_top_y = y;
+    lay.answer_y = y + 12.0F;
+
+    float ans_h = 12.0F;  // gap above hairline divider
+    ans_h += 12.0F;       // space below hairline divider
+    ans_h += 22.0F;       // Answer header row
 
     if (!run.answer_lead.empty()) {
-      y += 6.0F;
+      ans_h += 6.0F;
       lay.answer_lead_h =
           std::max(19.0F, atlas.measure_wrapped(run.answer_lead, 13.0F, lay.inner_w, FontStyle::medium).height);
-      y += lay.answer_lead_h;
+      ans_h += lay.answer_lead_h;
     }
 
-    if (frame.visible_answer_points > 0U) {
-      y += 8.0F;
+    const std::size_t pts_target = frame.show_answer ? frame.visible_answer_points : run.answer_points.size();
+    if (!run.answer_points.empty()) {
       const float point_w = std::max(60.0F, lay.inner_w - 28.0F);
-      lay.answer_point_heights.reserve(frame.visible_answer_points);
-      for (std::size_t pi = 0U; pi < frame.visible_answer_points; ++pi) {
+      lay.answer_point_heights.reserve(run.answer_points.size());
+      lay.answer_point_ts.reserve(run.answer_points.size());
+      for (std::size_t pi = 0U; pi < run.answer_points.size(); ++pi) {
+        const float pt_target = (pi < pts_target) ? 1.0F : 0.0F;
+        const float pt_t = std::clamp(
+            eval_spring(motion, widget_id("prun.anspt", hash_mix(lay.run_hash, pi)), pt_target, kSpringCrisp),
+            0.0F,
+            1.0F);
         const float ph =
             std::max(20.0F, atlas.measure_wrapped(run.answer_points[pi], 13.0F, point_w, FontStyle::regular).height);
         lay.answer_point_heights.push_back(ph);
-        y += ph;
-        if (pi + 1U < frame.visible_answer_points) {
-          y += 6.0F;
-        }
+        lay.answer_point_ts.push_back(pt_t);
       }
+
+      if (lay.answer_point_ts[0] > 0.005F) {
+        ans_h += 8.0F * lay.answer_point_ts[0];
+      }
+      for (std::size_t pi = 0U; pi < run.answer_points.size(); ++pi) {
+        const float pt_t = lay.answer_point_ts[pi];
+        if (pt_t <= 0.005F) {
+          continue;
+        }
+        const float gap_after = (pi + 1U < run.answer_points.size() && lay.answer_point_ts[pi + 1U] > 0.005F)
+                                    ? (6.0F * lay.answer_point_ts[pi + 1U])
+                                    : 0.0F;
+        ans_h += lay.answer_point_heights[pi] * pt_t + gap_after;
+      }
+    }
+
+    lay.answer_full_h = ans_h;
+    lay.answer_visible_h = ans_h * lay.answer_t;
+    y += lay.answer_visible_h;
+  } else if (motion != nullptr && !frame.show_answer && !run.answer_points.empty()) {
+    for (std::size_t pi = 0U; pi < run.answer_points.size(); ++pi) {
+      static_cast<void>(eval_spring(motion, widget_id("prun.anspt", hash_mix(lay.run_hash, pi)), 0.0F, kSpringCrisp));
     }
   }
 
@@ -765,9 +866,10 @@ void step_parallel_run_ui(ParallelRunUiState& state, const ParallelRunView& run,
 float measure_parallel_run_card(FontAtlas& atlas,
                                 const ParallelRunView& run,
                                 const ParallelRunUiState& ui_state,
-                                float width) {
+                                float width,
+                                MotionStore* motion) {
   const ResolvedRunFrame frame = resolve_run_frame(run, ui_state);
-  const CardLayout lay = compute_card_layout(atlas, run, frame, width);
+  const CardLayout lay = compute_card_layout(atlas, motion, run, ui_state, frame, width);
   return lay.total_h;
 }
 
@@ -779,7 +881,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                bool animate) {
   const Theme& th = ctx.theme;
   const ResolvedRunFrame frame = resolve_run_frame(run, ui_state);
-  const CardLayout lay = compute_card_layout(ctx.atlas, run, frame, area.w);
+  const CardLayout lay = compute_card_layout(ctx.atlas, ctx.motion, run, ui_state, frame, area.w);
   const Rect shell{area.x, area.y, area.w, lay.total_h};
 
   const Color shell_bg = outer_shell_bg(th);
@@ -924,8 +1026,9 @@ float render_parallel_run_card(UiCtx& ctx,
                          std::max(40.0F, canvas_right - (br_mark_cx - 9.0F) + 4.0F),
                          bl.header_h};
       const bool hdr_hovered = ctx.is_hovered(hdr_hit);
-      if (hdr_hovered) {
-        ctx.dl.rect(hdr_hit, 7.0F, th.hover.with_alpha(th.dark ? 0.55F : 0.72F));
+      const float hdr_hov = ctx.smooth(widget_id("prun.branch.hov", bl.branch_hash), hdr_hovered ? 1.0F : 0.0F, 18.0F);
+      if (hdr_hov > 0.005F) {
+        ctx.dl.rect(hdr_hit, 7.0F, th.hover.with_alpha((th.dark ? 0.55F : 0.72F) * hdr_hov));
       }
 
       draw_branch_status_mark(ctx, br_mark_cx, br_cy, br.status, animate);
@@ -939,7 +1042,7 @@ float render_parallel_run_card(UiCtx& ctx,
                        ctx.time_sec,
                        animate,
                        br.just_finished ? 0.45F : 0.0F,
-                       hdr_hovered ? 0.85F : 0.0F);
+                       0.85F * hdr_hov);
 
       // Right-aligned tabular elapsed + chevron
       const float chev_cx = canvas_right - 5.0F;
@@ -972,10 +1075,24 @@ float render_parallel_run_card(UiCtx& ctx,
           },
           CursorKind::pointer);
 
-      // Nested Level-2 body
+      // Nested Level-2 body (clipped spring accordion cross-fading summary <-> step tree)
       const float spine2_x = br_mark_cx;
-      if (!br.expanded) {
-        if (!src.summary.empty()) {
+      const float expand_t = bl.expand_t;
+      const float summary_alpha = 1.0F - expand_t;
+      const bool clip_body = (expand_t > 0.01F && expand_t < 0.99F);
+      const float body_bottom = br_y + bl.header_h + bl.body_h;
+
+      if (bl.body_h > 0.5F && ((bl.show_summary && summary_alpha > 0.01F) || (!br.steps.empty() && expand_t > 0.01F))) {
+        if (clip_body) {
+          const float clip_top = br_cy + 7.5F;
+          ctx.push_clip(
+              Rect{canvas.x + 1.0F, clip_top, std::max(0.0F, canvas.w - 2.0F), std::max(0.0F, body_bottom - clip_top)});
+        }
+
+        const float prev_opacity = ctx.dl.opacity();
+
+        if (bl.show_summary && summary_alpha > 0.01F) {
+          ctx.dl.set_opacity(prev_opacity * summary_alpha);
           const float sum_y = br_y + bl.header_h;
           const float sum_cy = sum_y + kSummaryRowH * 0.5F;
           const Color sum_elbow_col = connector_color(th, canvas_bg, br.status);
@@ -994,175 +1111,199 @@ float render_parallel_run_card(UiCtx& ctx,
                                          FontStyle::regular,
                                          std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff)),
                                          true);
-        }
-      } else if (!br.steps.empty()) {
-        // Compute step row centers first and draw Level-2 elbows bottom-to-top for clean color shoulders.
-        std::vector<float> step_ys;
-        std::vector<float> step_cys;
-        step_ys.reserve(br.steps.size());
-        step_cys.reserve(br.steps.size());
-        float scan_y = br_y + bl.header_h;
-        for (std::size_t si = 0U; si < br.steps.size(); ++si) {
-          const float sh = (si < bl.step_heights.size()) ? bl.step_heights[si] : kStepRowH;
-          const bool wrap_btns = (si < bl.step_buttons_wrapped.size()) && bl.step_buttons_wrapped[si];
-          step_ys.push_back(scan_y);
-          step_cys.push_back(scan_y + (wrap_btns ? 15.0F : sh * 0.5F));
-          scan_y += sh + (br.steps[si].approval != nullptr ? 3.0F : 0.0F);
+          ctx.dl.set_opacity(prev_opacity);
         }
 
-        const float step_spine_root = br_cy + 8.0F;
-        for (std::size_t si = br.steps.size(); si-- > 0U;) {
-          const float seg_top =
-              (si == 0U) ? step_spine_root : std::max(step_spine_root, step_cys[si - 1U] - kElbowRadius);
-          const Color step_elbow_col = connector_color(th, canvas_bg, br.steps[si].status);
-          draw_tree_elbow(ctx.dl, spine2_x, seg_top, cx0 + kLevel2ArmEnd, step_cys[si], step_elbow_col);
-        }
+        if (!br.steps.empty() && expand_t > 0.01F) {
+          ctx.dl.set_opacity(prev_opacity * expand_t);
+          const bool steps_interactive = (expand_t > 0.35F);
 
-        for (std::size_t si = 0U; si < br.steps.size(); ++si) {
-          const auto& st = br.steps[si];
-          const float sh = (si < bl.step_heights.size()) ? bl.step_heights[si] : kStepRowH;
-          const bool wrap_btns = (si < bl.step_buttons_wrapped.size()) && bl.step_buttons_wrapped[si];
-          const float sy = step_ys[si];
-          const float row_cy = step_cys[si];
+          // Compute step row centers first and draw Level-2 elbows bottom-to-top for clean color shoulders.
+          std::vector<float> step_ys;
+          std::vector<float> step_cys;
+          step_ys.reserve(br.steps.size());
+          step_cys.reserve(br.steps.size());
+          float scan_y = br_y + bl.header_h;
+          for (std::size_t si = 0U; si < br.steps.size(); ++si) {
+            const float sh = (si < bl.step_heights.size()) ? bl.step_heights[si] : kStepRowH;
+            const bool wrap_btns = (si < bl.step_buttons_wrapped.size()) && bl.step_buttons_wrapped[si];
+            step_ys.push_back(scan_y);
+            step_cys.push_back(scan_y + (wrap_btns ? 15.0F : sh * 0.5F));
+            scan_y += sh + (br.steps[si].approval != nullptr ? 3.0F : 0.0F);
+          }
 
-          if (st.approval != nullptr) {
-            const PendingApprovalView& appr = *st.approval;
-            const Rect appr_box{cx0 + kLevel2IconOff - 9.0F,
-                                sy + 1.0F,
-                                std::max(60.0F, canvas_right - (cx0 + kLevel2IconOff - 9.0F)),
-                                sh - 2.0F};
-            ctx.dl.rect(appr_box,
-                        8.0F,
-                        th.amber_soft.with_alpha(th.dark ? 0.50F : 0.62F),
-                        th.amber.with_alpha(th.dark ? 0.34F : 0.28F),
-                        1.0F);
-            if (!appr.reason.empty() && ctx.is_hovered(appr_box)) {
-              ctx.set_tooltip(appr_box, appr.reason);
-            }
+          const float step_spine_root = br_cy + 8.0F;
+          for (std::size_t si = br.steps.size(); si-- > 0U;) {
+            const float seg_top =
+                (si == 0U) ? step_spine_root : std::max(step_spine_root, step_cys[si - 1U] - kElbowRadius);
+            const Color step_elbow_col = connector_color(th, canvas_bg, br.steps[si].status);
+            draw_tree_elbow(ctx.dl, spine2_x, seg_top, cx0 + kLevel2ArmEnd, step_cys[si], step_elbow_col);
+          }
 
-            ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff + 1.0F, row_cy, 12.5F, th.amber, 1.45F);
+          for (std::size_t si = 0U; si < br.steps.size(); ++si) {
+            const auto& st = br.steps[si];
+            const float sh = (si < bl.step_heights.size()) ? bl.step_heights[si] : kStepRowH;
+            const bool wrap_btns = (si < bl.step_buttons_wrapped.size()) && bl.step_buttons_wrapped[si];
+            const float sy = step_ys[si];
+            const float row_cy = step_cys[si];
 
-            const float approve_x = appr_box.x + appr_box.w - 6.0F - kApproveBtnW;
-            const float deny_x = approve_x - kInlineBtnGap - kDenyBtnW;
-            const float text_max_w = wrap_btns
-                                         ? std::max(40.0F, appr_box.x + appr_box.w - 10.0F - (cx0 + kLevel2TextOff))
-                                         : std::max(40.0F, deny_x - 10.0F - (cx0 + kLevel2TextOff));
-
-            ctx.atlas.draw_text_centered_y(ctx.dl,
-                                           cx0 + kLevel2TextOff,
-                                           sy,
-                                           wrap_btns ? 28.0F : sh,
-                                           st.label,
-                                           12.5F,
-                                           th.text,
-                                           FontStyle::medium,
-                                           text_max_w,
-                                           true);
-
-            const float btn_y = wrap_btns ? (sy + 28.0F) : (row_cy - kInlineBtnH * 0.5F);
-            const float btn_deny_x = wrap_btns ? (cx0 + kLevel2TextOff) : deny_x;
-            const float btn_approve_x = wrap_btns ? (btn_deny_x + kDenyBtnW + kInlineBtnGap) : approve_x;
-
-            draw_inline_pill_button(
-                ctx,
-                Rect{btn_deny_x, btn_y, kDenyBtnW, kInlineBtnH},
-                "Deny",
-                false,
-                [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
-                  ui_state.replay_active = false;
-                  bridge.resolve_approval(id, false);
-                  if (toast_cb) {
-                    toast_cb(target.empty() ? std::string{"Action denied"} : std::format("Denied {}", target));
-                  }
-                });
-
-            draw_inline_pill_button(
-                ctx,
-                Rect{btn_approve_x, btn_y, kApproveBtnW, kInlineBtnH},
-                "Approve",
-                true,
-                [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
-                  ui_state.replay_active = false;
-                  bridge.resolve_approval(id, true);
-                  if (toast_cb) {
-                    toast_cb(target.empty() ? std::string{"Action approved"} : std::format("Approved {}", target));
-                  }
-                });
-          } else {
-            const Color icon_col = [&]() noexcept {
-              switch (st.status) {
-                case RunStepStatus::running:
-                  return th.dark ? th.blue : th.accent;
-                case RunStepStatus::retrying:
-                case RunStepStatus::waiting_approval:
-                  return th.amber;
-                case RunStepStatus::failed:
-                  return th.red;
-                case RunStepStatus::done:
-                  return (st.icon == RunStepIcon::check) ? th.green
-                                                         : lerp_color(th.muted, th.green, th.dark ? 0.35F : 0.28F);
-                case RunStepStatus::pending:
-                  return th.muted;
+            if (st.approval != nullptr) {
+              const PendingApprovalView& appr = *st.approval;
+              const Rect appr_box{cx0 + kLevel2IconOff - 9.0F,
+                                  sy + 1.0F,
+                                  std::max(60.0F, canvas_right - (cx0 + kLevel2IconOff - 9.0F)),
+                                  sh - 2.0F};
+              ctx.dl.rect(appr_box,
+                          8.0F,
+                          th.amber_soft.with_alpha(th.dark ? 0.50F : 0.62F),
+                          th.amber.with_alpha(th.dark ? 0.34F : 0.28F),
+                          1.0F);
+              if (steps_interactive && !appr.reason.empty() && ctx.is_hovered(appr_box)) {
+                ctx.set_tooltip(appr_box, appr.reason);
               }
-              return th.muted;
-            }();
 
-            ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff, row_cy, 12.0F, icon_col, 1.40F);
+              ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff + 1.0F, row_cy, 12.5F, th.amber, 1.45F);
 
-            const float text_w = std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff));
-            if (st.status == RunStepStatus::running) {
-              draw_shimmer_text(ctx,
-                                cx0 + kLevel2TextOff,
-                                sy,
-                                sh,
-                                st.label,
-                                12.2F,
-                                FontStyle::medium,
-                                text_w,
-                                th.muted,
-                                th.text);
-            } else if (st.status == RunStepStatus::retrying || st.status == RunStepStatus::waiting_approval) {
+              const float approve_x = appr_box.x + appr_box.w - 6.0F - kApproveBtnW;
+              const float deny_x = approve_x - kInlineBtnGap - kDenyBtnW;
+              const float text_max_w = wrap_btns
+                                           ? std::max(40.0F, appr_box.x + appr_box.w - 10.0F - (cx0 + kLevel2TextOff))
+                                           : std::max(40.0F, deny_x - 10.0F - (cx0 + kLevel2TextOff));
+
               ctx.atlas.draw_text_centered_y(ctx.dl,
                                              cx0 + kLevel2TextOff,
                                              sy,
-                                             sh,
+                                             wrap_btns ? 28.0F : sh,
                                              st.label,
-                                             12.2F,
-                                             th.amber,
+                                             12.5F,
+                                             th.text,
                                              FontStyle::medium,
-                                             text_w,
+                                             text_max_w,
                                              true);
-            } else if (st.status == RunStepStatus::failed) {
-              ctx.atlas.draw_text_centered_y(ctx.dl,
-                                             cx0 + kLevel2TextOff,
-                                             sy,
-                                             sh,
-                                             st.label,
-                                             12.2F,
-                                             th.red,
-                                             FontStyle::medium,
-                                             text_w,
-                                             true);
+
+              const float btn_y = wrap_btns ? (sy + 28.0F) : (row_cy - kInlineBtnH * 0.5F);
+              const float btn_deny_x = wrap_btns ? (cx0 + kLevel2TextOff) : deny_x;
+              const float btn_approve_x = wrap_btns ? (btn_deny_x + kDenyBtnW + kInlineBtnGap) : approve_x;
+              const std::uint64_t appr_seed = hash_mix(bl.branch_hash, widget_id(appr.id));
+
+              draw_inline_pill_button(
+                  ctx,
+                  Rect{btn_deny_x, btn_y, kDenyBtnW, kInlineBtnH},
+                  "Deny",
+                  false,
+                  widget_id("prun.deny", appr_seed),
+                  [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
+                    ui_state.replay_active = false;
+                    bridge.resolve_approval(id, false);
+                    if (toast_cb) {
+                      toast_cb(target.empty() ? std::string{"Action denied"} : std::format("Denied {}", target));
+                    }
+                  },
+                  steps_interactive);
+
+              draw_inline_pill_button(
+                  ctx,
+                  Rect{btn_approve_x, btn_y, kApproveBtnW, kInlineBtnH},
+                  "Approve",
+                  true,
+                  widget_id("prun.approve", appr_seed),
+                  [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
+                    ui_state.replay_active = false;
+                    bridge.resolve_approval(id, true);
+                    if (toast_cb) {
+                      toast_cb(target.empty() ? std::string{"Action approved"} : std::format("Approved {}", target));
+                    }
+                  },
+                  steps_interactive);
             } else {
-              ctx.atlas.draw_text_centered_y(ctx.dl,
-                                             cx0 + kLevel2TextOff,
-                                             sy,
-                                             sh,
-                                             st.label,
-                                             12.2F,
-                                             th.subtext,
-                                             FontStyle::regular,
-                                             text_w,
-                                             true);
+              const Color icon_col = [&]() noexcept {
+                switch (st.status) {
+                  case RunStepStatus::running:
+                    return th.dark ? th.blue : th.accent;
+                  case RunStepStatus::retrying:
+                  case RunStepStatus::waiting_approval:
+                    return th.amber;
+                  case RunStepStatus::failed:
+                    return th.red;
+                  case RunStepStatus::done:
+                    return (st.icon == RunStepIcon::check) ? th.green
+                                                           : lerp_color(th.muted, th.green, th.dark ? 0.35F : 0.28F);
+                  case RunStepStatus::pending:
+                    return th.muted;
+                }
+                return th.muted;
+              }();
+
+              ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff, row_cy, 12.0F, icon_col, 1.40F);
+
+              const float text_w = std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff));
+              if (st.status == RunStepStatus::running) {
+                draw_shimmer_text(ctx,
+                                  cx0 + kLevel2TextOff,
+                                  sy,
+                                  sh,
+                                  st.label,
+                                  12.2F,
+                                  FontStyle::medium,
+                                  text_w,
+                                  th.muted,
+                                  th.text);
+              } else if (st.status == RunStepStatus::retrying || st.status == RunStepStatus::waiting_approval) {
+                ctx.atlas.draw_text_centered_y(ctx.dl,
+                                               cx0 + kLevel2TextOff,
+                                               sy,
+                                               sh,
+                                               st.label,
+                                               12.2F,
+                                               th.amber,
+                                               FontStyle::medium,
+                                               text_w,
+                                               true);
+              } else if (st.status == RunStepStatus::failed) {
+                ctx.atlas.draw_text_centered_y(ctx.dl,
+                                               cx0 + kLevel2TextOff,
+                                               sy,
+                                               sh,
+                                               st.label,
+                                               12.2F,
+                                               th.red,
+                                               FontStyle::medium,
+                                               text_w,
+                                               true);
+              } else {
+                ctx.atlas.draw_text_centered_y(ctx.dl,
+                                               cx0 + kLevel2TextOff,
+                                               sy,
+                                               sh,
+                                               st.label,
+                                               12.2F,
+                                               th.subtext,
+                                               FontStyle::regular,
+                                               text_w,
+                                               true);
+              }
             }
           }
+          ctx.dl.set_opacity(prev_opacity);
+        }
+
+        if (clip_body) {
+          ctx.pop_clip();
         }
       }
     }
   }
 
-  // 4. Answer Synthesis Section
-  if (frame.show_answer) {
+  // 4. Answer Synthesis Section (spring-damped entrance & smooth card breathing)
+  if (lay.answer_t > 0.005F && lay.answer_visible_h > 0.5F) {
+    const bool clip_answer = (lay.answer_t < 0.99F);
+    if (clip_answer) {
+      ctx.push_clip(
+          Rect{canvas.x + 1.0F, canvas.y + lay.answer_top_y, std::max(0.0F, canvas.w - 2.0F), lay.answer_visible_h});
+    }
+    const float prev_opacity = ctx.dl.opacity();
+    ctx.dl.set_opacity(prev_opacity * lay.answer_t);
+
     float ay = canvas.y + lay.answer_y;
     ctx.dl.divider(cx0, ay, lay.inner_w, th.line_soft, 1.0F);
     ay += 12.0F;
@@ -1192,13 +1333,18 @@ float render_parallel_run_card(UiCtx& ctx,
       ay += lay.answer_lead_h;
     }
 
-    if (frame.visible_answer_points > 0U) {
-      ay += 8.0F;
+    if (!lay.answer_point_ts.empty() && lay.answer_point_ts[0] > 0.005F) {
+      ay += 8.0F * lay.answer_point_ts[0];
       const float point_w = std::max(60.0F, lay.inner_w - 28.0F);
       const FontMetrics pt_fm = ctx.atlas.metrics(13.0F, FontStyle::regular);
       const float badge_center_off = pt_fm.ascent - pt_fm.cap_height * 0.5F;
-      for (std::size_t pi = 0U; pi < frame.visible_answer_points; ++pi) {
+      for (std::size_t pi = 0U; pi < lay.answer_point_ts.size() && pi < run.answer_points.size(); ++pi) {
+        const float pt_t = lay.answer_point_ts[pi];
+        if (pt_t <= 0.005F) {
+          continue;
+        }
         const float ph = (pi < lay.answer_point_heights.size()) ? lay.answer_point_heights[pi] : 20.0F;
+        ctx.dl.set_opacity(prev_opacity * lay.answer_t * pt_t);
         const Rect num_box{cx0, ay + badge_center_off - 9.0F, 18.0F, 18.0F};
         ctx.dl.rect(num_box, 5.0F, shell_bg, th.line, 1.0F);
         const std::string idx_str = std::to_string(pi + 1U);
@@ -1213,8 +1359,16 @@ float render_parallel_run_card(UiCtx& ctx,
                                        FontStyle::mono);
         ctx.atlas
             .draw_wrapped(ctx.dl, cx0 + 28.0F, ay, run.answer_points[pi], 13.0F, th.text, point_w, FontStyle::regular);
-        ay += ph + 6.0F;
+        const float gap_after = (pi + 1U < lay.answer_point_ts.size() && lay.answer_point_ts[pi + 1U] > 0.005F)
+                                    ? (6.0F * lay.answer_point_ts[pi + 1U])
+                                    : 0.0F;
+        ay += ph * pt_t + gap_after;
       }
+    }
+
+    ctx.dl.set_opacity(prev_opacity);
+    if (clip_answer) {
+      ctx.pop_clip();
     }
   }
 
@@ -1223,7 +1377,7 @@ float render_parallel_run_card(UiCtx& ctx,
   const float strip_cy = strip_y + kBottomStripH * 0.5F;
   const Color faint = faint_ink(th);
 
-  // High-contrast primary Replay / Stop pill on right
+  // High-contrast primary Replay / Stop pill on right with smooth hover & tactile press silk
   const std::string_view btn_label = ui_state.replay_active ? "Stop" : "Replay";
   const IconKind btn_icon = ui_state.replay_active ? IconKind::stop : IconKind::play;
   const float btn_tw = ctx.atlas.measure_text(btn_label, 12.2F, FontStyle::semibold);
@@ -1232,18 +1386,24 @@ float render_parallel_run_card(UiCtx& ctx,
   const bool btn_hovered = ctx.is_hovered(action_btn);
   const bool btn_pressed = btn_hovered && ctx.mouse_down;
 
-  const Color primary_bg = th.dark ? (btn_pressed ? hex(0xD5DBE8) : (btn_hovered ? hex(0xFFFFFF) : hex(0xEDF0F7)))
-                                   : (btn_pressed ? hex(0x0B0D12) : (btn_hovered ? hex(0x252B3B) : hex(0x14171F)));
+  const float btn_hov = ctx.smooth(widget_id("prun.replay.hov", lay.run_hash), btn_hovered ? 1.0F : 0.0F, 18.0F);
+  const float btn_press = ctx.smooth(widget_id("prun.replay.press", lay.run_hash), btn_pressed ? 1.0F : 0.0F, 28.0F);
+  const Color base_bg = th.dark ? hex(0xEDF0F7) : hex(0x14171F);
+  const Color hov_bg = th.dark ? hex(0xFFFFFF) : hex(0x252B3B);
+  const Color press_bg = th.dark ? hex(0xD5DBE8) : hex(0x0B0D12);
+  const Color primary_bg = lerp_color(lerp_color(base_bg, hov_bg, btn_hov), press_bg, btn_press);
   const Color primary_fg = th.dark ? hex(0x111318) : hex(0xFFFFFF);
 
-  ctx.dl.pill(action_btn, primary_bg);
+  const float press_inset = 0.5F * btn_press;
+  const Rect draw_btn = press_inset > 0.01F ? action_btn.inset(press_inset, press_inset) : action_btn;
+  ctx.dl.pill(draw_btn, primary_bg);
   const float content_w = 14.0F + btn_tw;
-  const float bx = action_btn.x + (action_btn.w - content_w) * 0.5F;
-  ctx.dl.icon(btn_icon, bx + 4.5F, action_btn.center_y(), 10.5F, primary_fg);
+  const float bx = draw_btn.x + (draw_btn.w - content_w) * 0.5F;
+  ctx.dl.icon(btn_icon, bx + 4.5F, draw_btn.center_y(), 10.5F, primary_fg);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  bx + 14.0F,
-                                 action_btn.y,
-                                 action_btn.h,
+                                 draw_btn.y,
+                                 draw_btn.h,
                                  btn_label,
                                  12.2F,
                                  primary_fg,
@@ -1310,8 +1470,11 @@ float render_trace_steps_tree(UiCtx& ctx,
   constexpr float kBodyPadTop = 8.0F;
   constexpr float kBodyPadBot = 10.0F;
 
-  const float total_h =
-      expanded ? (kHdrH + kBodyPadTop + static_cast<float>(steps.size()) * kRowH + kBodyPadBot) : kHdrH;
+  const float full_body_h = kBodyPadTop + static_cast<float>(steps.size()) * kRowH + kBodyPadBot;
+  const float trace_t =
+      std::clamp(ctx.spring(widget_id("tasks.trace.expand"), expanded ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float body_h = full_body_h * trace_t;
+  const float total_h = kHdrH + body_h;
   const Rect box{area.x, area.y, area.w, total_h};
   const Color box_bg = th.dark ? hex(0x141822) : hex(0xF7F8FB);
 
@@ -1319,8 +1482,9 @@ float render_trace_steps_tree(UiCtx& ctx,
 
   const Rect hdr_rect{box.x, box.y, box.w, kHdrH};
   const bool hdr_hovered = ctx.is_hovered(hdr_rect);
-  if (hdr_hovered) {
-    ctx.dl.rect(hdr_rect.inset(1.0F, 1.0F), 9.0F, th.hover.with_alpha(th.dark ? 0.45F : 0.60F));
+  const float hdr_hov = ctx.smooth(widget_id("tasks.trace.hdr.hov"), hdr_hovered ? 1.0F : 0.0F, 18.0F);
+  if (hdr_hov > 0.005F) {
+    ctx.dl.rect(hdr_rect.inset(1.0F, 1.0F), 9.0F, th.hover.with_alpha((th.dark ? 0.45F : 0.60F) * hdr_hov));
   }
 
   const float hdr_cy = hdr_rect.center_y();
@@ -1368,7 +1532,14 @@ float render_trace_steps_tree(UiCtx& ctx,
 
   ctx.add_hit(hdr_rect, [&expanded]() { expanded = !expanded; }, CursorKind::pointer);
 
-  if (expanded) {
+  if (trace_t > 0.01F && body_h > 0.5F) {
+    const bool clip_trace = (trace_t < 0.99F);
+    if (clip_trace) {
+      ctx.push_clip(Rect{box.x + 1.0F, box.y + kHdrH, std::max(0.0F, box.w - 2.0F), body_h});
+    }
+    const float prev_opacity = ctx.dl.opacity();
+    ctx.dl.set_opacity(prev_opacity * trace_t);
+
     ctx.dl.divider(box.x + 12.0F, box.y + kHdrH, std::max(0.0F, box.w - 24.0F), th.line_soft, 1.0F);
 
     const float body_top = box.y + kHdrH + kBodyPadTop;
@@ -1461,6 +1632,11 @@ float render_trace_steps_tree(UiCtx& ctx,
       }
 
       sy += kRowH;
+    }
+
+    ctx.dl.set_opacity(prev_opacity);
+    if (clip_trace) {
+      ctx.pop_clip();
     }
   }
 

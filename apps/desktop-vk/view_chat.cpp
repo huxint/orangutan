@@ -23,6 +23,11 @@ constexpr float kSearchStripHeight = 40.0F;
 constexpr float kApprovalBarHeight = 44.0F;
 constexpr float kComposerSingleLineH = 44.0F;
 
+[[nodiscard]] constexpr std::uint64_t hash_mix(std::uint64_t seed, std::uint64_t value) noexcept {
+  seed ^= value + 0x9E3779B97F4A7C15ULL + (seed << 6U) + (seed >> 2U);
+  return seed == 0ULL ? 1ULL : seed;
+}
+
 struct StatusStyle {
   Color bg{};
   Color fg{};
@@ -202,21 +207,23 @@ void draw_header_icon_button(UiCtx& ctx,
                              IconKind icon,
                              std::function<void()> on_click,
                              std::string_view tooltip,
-                             bool active) {
+                             bool active,
+                             std::uint64_t id) {
   const Theme& th = ctx.theme;
   const bool hovered = ctx.is_hovered(rect);
   const bool pressed = hovered && ctx.mouse_down;
   constexpr float kRadius = 7.0F;
 
-  if (pressed) {
-    ctx.dl.rect(rect, kRadius, th.dark ? th.hover : th.line_soft);
-  } else if (hovered) {
-    ctx.dl.rect(rect, kRadius, th.hover);
-  } else if (active) {
-    ctx.dl.rect(rect, kRadius, th.dark ? th.surface : th.panel);
+  const float hov_t = ctx.smooth(hash_mix(id, 1ULL), hovered ? 1.0F : 0.0F, 18.0F);
+  const float press_t = ctx.smooth(hash_mix(id, 2ULL), pressed ? 1.0F : 0.0F, 28.0F);
+  const Color rest_bg = active ? (th.dark ? th.surface : th.panel) : th.hover.with_alpha(0.0F);
+  const Color press_bg = th.dark ? th.hover : th.line_soft;
+  const Color bg = lerp_color(lerp_color(rest_bg, th.hover, hov_t), press_bg, press_t);
+  if (bg.a > 0.005F) {
+    ctx.dl.rect(rect, kRadius, bg);
   }
 
-  const Color fg = (active || hovered) ? th.text : th.subtext;
+  const Color fg = active ? th.text : lerp_color(th.subtext, th.text, std::max(hov_t, press_t));
   ctx.dl.icon(icon, rect.center_x(), rect.center_y(), 15.0F, fg);
 
   if (hovered && !tooltip.empty()) {
@@ -452,9 +459,12 @@ struct PendingHoverBar {
   const ChatMessage* msg{nullptr};
   Rect bubble{};
   float header_right_x{0.0F};
+  float alpha{1.0F};
+  std::uint64_t msg_hash{0ULL};
 };
 
 [[nodiscard]] MeasuredItem measure_timeline_item(FontAtlas& atlas,
+                                                 MotionStore* motion,
                                                  md::MarkdownCache& md_cache,
                                                  const md::MarkdownStyle& agent_md_style,
                                                  const md::MarkdownStyle& user_md_style,
@@ -557,7 +567,7 @@ struct PendingHoverBar {
     const ParallelRunUiState empty_ui{};
     const auto it = state.parallel_runs.find(msg.id);
     const ParallelRunUiState& ui = (it != state.parallel_runs.end()) ? it->second : empty_ui;
-    item.card_h = measure_parallel_run_card(atlas, *msg.parallel_run, ui, item.card_w);
+    item.card_h = measure_parallel_run_card(atlas, *msg.parallel_run, ui, item.card_w, motion);
     item.content_h = item.card_h + 14.0F;
     return item;
   }
@@ -590,8 +600,12 @@ void draw_floating_hover_bar(UiCtx& ctx,
                              const ChatCallbacks& cbs,
                              const PendingHoverBar& bar,
                              float min_y) {
+  if (bar.alpha <= 0.01F) {
+    return;
+  }
   const Theme& th = ctx.theme;
   const ChatMessage& msg = *bar.msg;
+  const bool interactive = (bar.alpha > 0.35F);
   constexpr float kBtn = 24.0F;
   constexpr float kGap = 3.0F;
   constexpr float kPadX = 6.0F;
@@ -601,8 +615,11 @@ void draw_floating_hover_bar(UiCtx& ctx,
   const float max_bx = std::max(bar.bubble.x + 8.0F, bar.bubble.x + bar.bubble.w - bar_w - 8.0F);
   const float preferred_bx = std::max(bar.bubble.x + 8.0F, bar.header_right_x + 10.0F);
   const float bx = std::clamp(preferred_bx, bar.bubble.x + 8.0F, max_bx);
-  const float by = std::max(bar.bubble.y - 16.0F, min_y);
+  const float by = std::max(bar.bubble.y - 16.0F, min_y) + (1.0F - bar.alpha) * 3.0F;
   const Rect pill{bx, by, bar_w, kBarH};
+
+  const float prev_opacity = ctx.dl.opacity();
+  ctx.dl.set_opacity(prev_opacity * bar.alpha);
 
   whisper_shadow(ctx, pill, kBarH * 0.5F);
   ctx.dl.pill(pill, th.raised, th.line, 1.0F);
@@ -624,24 +641,30 @@ void draw_floating_hover_bar(UiCtx& ctx,
       {"heart", "Love"},
       {"sparkles", "Insightful"},
   }};
-  for (const auto& [key, tip] : quick_rx) {
+  for (std::size_t ri = 0U; ri < quick_rx.size(); ++ri) {
+    const auto& [key, tip] = quick_rx[ri];
     const Rect r{x, y, kBtn, kBtn};
     const bool active = is_reacted(key);
-    const bool hovered = ctx.is_hovered(r);
+    const bool hovered = interactive && ctx.is_hovered(r);
+    const float rx_hov =
+        ctx.smooth(widget_id("chat.hbar.rx", hash_mix(bar.msg_hash, ri)), hovered ? 1.0F : 0.0F, 18.0F);
     if (active) {
-      ctx.dl.rect(r, 12.0F, reaction_accent(th, key).with_alpha(th.dark ? 0.22F : 0.14F));
-    } else if (hovered) {
-      ctx.dl.rect(r, 12.0F, th.hover);
+      const Color act_bg = reaction_accent(th, key).with_alpha((th.dark ? 0.22F : 0.14F) + 0.06F * rx_hov);
+      ctx.dl.rect(r, 12.0F, act_bg);
+    } else if (rx_hov > 0.005F) {
+      ctx.dl.rect(r, 12.0F, th.hover.with_alpha(rx_hov));
     }
-    const Color icon_col = active ? reaction_accent(th, key) : (hovered ? th.text : th.subtext);
+    const Color icon_col = active ? reaction_accent(th, key) : lerp_color(th.subtext, th.text, rx_hov);
     ctx.dl.icon(reaction_icon(key), r.center_x(), r.center_y(), 13.0F, icon_col);
     if (hovered) {
       ctx.set_tooltip(r, std::string{tip});
     }
-    ctx.add_hit(
-        r,
-        [&bridge, id = msg.id, k = std::string{key}]() { bridge.toggle_reaction(id, k); },
-        CursorKind::pointer);
+    if (interactive) {
+      ctx.add_hit(
+          r,
+          [&bridge, id = msg.id, k = std::string{key}]() { bridge.toggle_reaction(id, k); },
+          CursorKind::pointer);
+    }
     x += kBtn + kGap;
   }
 
@@ -652,36 +675,48 @@ void draw_floating_hover_bar(UiCtx& ctx,
   const Rect reply_r{x, y, kBtn, kBtn};
   const std::string sender_name{companion_profile(msg.speaker).name};
   const std::string snippet = collapse_preview_line(msg.text, 130U);
-  draw_icon_button(
-      ctx,
-      reply_r,
-      IconKind::reply,
-      [&state, on_focus = cbs.on_set_focus, sender_name, snippet]() {
-        state.replying_to_sender = sender_name;
-        state.replying_to_text = snippet;
-        if (on_focus) {
-          on_focus(kChatComposerFocusId);
-        }
-      },
-      "Quote reply",
-      false,
-      13.0F,
-      12.0F);
+  if (interactive) {
+    draw_icon_button(
+        ctx,
+        reply_r,
+        IconKind::reply,
+        [&state, on_focus = cbs.on_set_focus, sender_name, snippet]() {
+          state.replying_to_sender = sender_name;
+          state.replying_to_text = snippet;
+          if (on_focus) {
+            on_focus(kChatComposerFocusId);
+          }
+        },
+        "Quote reply",
+        false,
+        13.0F,
+        12.0F,
+        widget_id("chat.hbar.reply", bar.msg_hash));
+  } else {
+    ctx.dl.icon(IconKind::reply, reply_r.center_x(), reply_r.center_y(), 13.0F, th.subtext);
+  }
   x += kBtn + kGap;
 
   // Copy full markdown
   const Rect copy_r{x, y, kBtn, kBtn};
-  draw_icon_button(
-      ctx,
-      copy_r,
-      IconKind::copy,
-      [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
-        trigger_copy(copy_cb, toast_cb, text, "Copied message");
-      },
-      "Copy Markdown",
-      false,
-      13.0F,
-      12.0F);
+  if (interactive) {
+    draw_icon_button(
+        ctx,
+        copy_r,
+        IconKind::copy,
+        [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
+          trigger_copy(copy_cb, toast_cb, text, "Copied message");
+        },
+        "Copy Markdown",
+        false,
+        13.0F,
+        12.0F,
+        widget_id("chat.hbar.copy", bar.msg_hash));
+  } else {
+    ctx.dl.icon(IconKind::copy, copy_r.center_x(), copy_r.center_y(), 13.0F, th.subtext);
+  }
+
+  ctx.dl.set_opacity(prev_opacity);
 }
 
 void draw_empty_timeline_state(UiCtx& ctx,
@@ -909,13 +944,15 @@ void draw_quick_prompt_popover(UiCtx& ctx,
   ctx.dl.divider(box.x + 1.0F, box.y + kHeaderH, box.w - 2.0F, th.line_soft, 1.0F);
 
   float y = box.y + kHeaderH + 5.0F;
-  for (const auto& item : kQuickPrompts) {
+  for (std::size_t qi = 0U; qi < kQuickPrompts.size(); ++qi) {
+    const auto& item = kQuickPrompts[qi];
     const Rect row{box.x + 6.0F, y, box.w - 12.0F, kRowH - 2.0F};
     const bool hovered = ctx.is_hovered(row);
-    if (hovered) {
-      ctx.dl.rect(row, 8.0F, th.hover);
+    const float row_hov = ctx.smooth(widget_id("chat.quick_prompt", qi), hovered ? 1.0F : 0.0F, 18.0F);
+    if (row_hov > 0.005F) {
+      ctx.dl.rect(row, 8.0F, th.hover.with_alpha(row_hov));
     }
-    ctx.dl.icon(item.icon, row.x + 16.0F, row.center_y(), 14.0F, hovered ? th.accent : th.subtext);
+    ctx.dl.icon(item.icon, row.x + 16.0F, row.center_y(), 14.0F, lerp_color(th.subtext, th.accent, row_hov));
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    row.x + 34.0F,
                                    row.y,
@@ -1087,7 +1124,8 @@ void render_chat_view(UiCtx& ctx,
     if (!matches_search(msg, search_query)) {
       continue;
     }
-    MeasuredItem m = measure_timeline_item(ctx.atlas, md_cache, agent_md_style, user_md_style, msg, state, col_max_w);
+    MeasuredItem m =
+        measure_timeline_item(ctx.atlas, ctx.motion, md_cache, agent_md_style, user_md_style, msg, state, col_max_w);
     cursor_y += m.date_h;
     m.content_y = cursor_y;
     cursor_y += m.content_h;
@@ -1101,7 +1139,7 @@ void render_chat_view(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // 3. Render Clipped Scrollable Timeline
   // -------------------------------------------------------------------------
-  std::optional<PendingHoverBar> pending_hover_bar{};
+  std::vector<PendingHoverBar> pending_hover_bars{};
   const float min_hover_bar_y = timeline_rect.y + 8.0F;
 
   ctx.push_clip(timeline_rect);
@@ -1175,21 +1213,33 @@ void render_chat_view(UiCtx& ctx,
           }
         }
 
-        // Subtle copy button to the left on hover
+        // Subtle copy button to the left on hover (smooth opacity ease)
         const Rect user_hover_zone{bubble.x - 34.0F, bubble.y, bubble.w + 34.0F, bubble.h};
-        if (ctx.is_hovered(user_hover_zone)) {
+        const std::uint64_t user_msg_hash = widget_id(msg.id);
+        const float copy_alpha = ctx.smooth(widget_id("chat.user.copy", user_msg_hash),
+                                            ctx.is_hovered(user_hover_zone) ? 1.0F : 0.0F,
+                                            18.0F);
+        if (copy_alpha > 0.01F) {
           const Rect copy_r{bubble.x - 28.0F, bubble.y + 4.0F, 22.0F, 22.0F};
-          draw_icon_button(
-              ctx,
-              copy_r,
-              IconKind::copy,
-              [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
-                trigger_copy(copy_cb, toast_cb, text, "Copied message");
-              },
-              "Copy",
-              false,
-              12.0F,
-              6.0F);
+          const float prev_op = ctx.dl.opacity();
+          ctx.dl.set_opacity(prev_op * copy_alpha);
+          if (copy_alpha > 0.35F) {
+            draw_icon_button(
+                ctx,
+                copy_r,
+                IconKind::copy,
+                [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
+                  trigger_copy(copy_cb, toast_cb, text, "Copied message");
+                },
+                "Copy",
+                false,
+                12.0F,
+                6.0F,
+                widget_id("chat.user.copy_btn", user_msg_hash));
+          } else {
+            ctx.dl.icon(IconKind::copy, copy_r.center_x(), copy_r.center_y(), 12.0F, th.subtext);
+          }
+          ctx.dl.set_opacity(prev_op);
         }
 
         // Optional "N reply" indigo indicator beneath bubble
@@ -1270,25 +1320,42 @@ void render_chat_view(UiCtx& ctx,
         const auto& doc = md_cache.get_or_parse(msg.text);
         md::render_markdown(ctx, doc, agent_md_style, bubble.x + 16.0F, body_y, bubble.w - 32.0F);
 
-        // Hover zone covers bubble + top floating bar margin + bottom-right copy icon
+        // Hover zone covers bubble + top floating bar margin + bottom-right copy icon (smooth opacity fade)
+        const std::uint64_t msg_hash = widget_id(msg.id);
         const Rect hover_zone{bubble.x - 4.0F, bubble.y - 22.0F, bubble.w + 38.0F, bubble.h + 26.0F};
-        if (ctx.is_hovered(hover_zone)) {
-          pending_hover_bar = PendingHoverBar{.msg = &msg, .bubble = bubble, .header_right_x = hx};
+        const float bar_alpha =
+            ctx.smooth(widget_id("chat.hover_bar", msg_hash), ctx.is_hovered(hover_zone) ? 1.0F : 0.0F, 18.0F);
+        if (bar_alpha > 0.01F) {
+          pending_hover_bars.push_back(PendingHoverBar{
+              .msg = &msg,
+              .bubble = bubble,
+              .header_right_x = hx,
+              .alpha = bar_alpha,
+              .msg_hash = msg_hash,
+          });
 
           // Bottom-right outside subtle copy button (Cumora Screenshot 3)
           const Rect side_copy{bubble.x + bubble.w + 6.0F, bubble.y + bubble.h - 24.0F, 24.0F, 24.0F};
           if (side_copy.x + side_copy.w <= area.x + area.w - 10.0F) {
-            draw_icon_button(
-                ctx,
-                side_copy,
-                IconKind::copy,
-                [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
-                  trigger_copy(copy_cb, toast_cb, text, "Copied message");
-                },
-                "Copy",
-                false,
-                12.5F,
-                6.0F);
+            const float prev_op = ctx.dl.opacity();
+            ctx.dl.set_opacity(prev_op * bar_alpha);
+            if (bar_alpha > 0.35F) {
+              draw_icon_button(
+                  ctx,
+                  side_copy,
+                  IconKind::copy,
+                  [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, text = msg.text]() {
+                    trigger_copy(copy_cb, toast_cb, text, "Copied message");
+                  },
+                  "Copy",
+                  false,
+                  12.5F,
+                  6.0F,
+                  widget_id("chat.side_copy", msg_hash));
+            } else {
+              ctx.dl.icon(IconKind::copy, side_copy.center_x(), side_copy.center_y(), 12.5F, th.subtext);
+            }
+            ctx.dl.set_opacity(prev_op);
           }
         }
 
@@ -1306,7 +1373,7 @@ void render_chat_view(UiCtx& ctx,
           foot_y += 16.0F;
         }
 
-        // Reaction chips (crisp 22px pills)
+        // Reaction chips (crisp 22px pills with smooth hover silk)
         if (!msg.reactions.empty()) {
           float rx_x = msg_x;
           for (const auto& rx : msg.reactions) {
@@ -1321,22 +1388,20 @@ void render_chat_view(UiCtx& ctx,
             }
             const Rect chip{rx_x, foot_y, chip_w, 22.0F};
             const bool hovered = ctx.is_hovered(chip);
-            const Color bg = rx.user_reacted ? th.accent_soft : (hovered ? th.hover : th.surface);
-            const Color border = rx.user_reacted ? th.accent_line : (hovered ? th.line_strong : th.line_soft);
+            const std::uint64_t chip_id = widget_id("chat.rx.chip", hash_mix(msg_hash, widget_id(rx.key)));
+            const float chip_hov = ctx.smooth(chip_id, hovered ? 1.0F : 0.0F, 18.0F);
+            const Color active_hov_bg = lerp_color(th.accent_soft, th.accent, th.dark ? 0.14F : 0.08F);
+            const Color bg = rx.user_reacted ? lerp_color(th.accent_soft, active_hov_bg, chip_hov)
+                                             : lerp_color(th.surface, th.hover, chip_hov);
+            const Color border = rx.user_reacted ? lerp_color(th.accent_line, th.accent, 0.35F * chip_hov)
+                                                 : lerp_color(th.line_soft, th.line_strong, chip_hov);
+            const Color icon_col =
+                rx.user_reacted ? reaction_accent(th, rx.key) : lerp_color(th.subtext, th.text, chip_hov);
+            const Color cnt_col = rx.user_reacted ? th.selected_text : lerp_color(th.subtext, th.text, chip_hov);
             ctx.dl.pill(chip, bg, border, 1.0F);
-            ctx.dl.icon(reaction_icon(rx.key),
-                        chip.x + 13.0F,
-                        chip.center_y(),
-                        11.5F,
-                        rx.user_reacted ? reaction_accent(th, rx.key) : th.subtext);
-            ctx.atlas.draw_text_centered_y(ctx.dl,
-                                           chip.x + 22.5F,
-                                           chip.y,
-                                           chip.h,
-                                           cnt,
-                                           10.5F,
-                                           rx.user_reacted ? th.selected_text : th.subtext,
-                                           FontStyle::medium);
+            ctx.dl.icon(reaction_icon(rx.key), chip.x + 13.0F, chip.center_y(), 11.5F, icon_col);
+            ctx.atlas
+                .draw_text_centered_y(ctx.dl, chip.x + 22.5F, chip.y, chip.h, cnt, 10.5F, cnt_col, FontStyle::medium);
             ctx.add_hit(
                 chip,
                 [&bridge, id = msg.id, k = rx.key]() { bridge.toggle_reaction(id, k); },
@@ -1364,8 +1429,9 @@ void render_chat_view(UiCtx& ctx,
         const float suf_w = ctx.atlas.measure_text(suffix, 11.0F, FontStyle::regular);
         const float pill_w = std::min(col_max_w - 16.0F, pre_w + 22.0F + peer_w + suf_w + 38.0F);
         const Rect pill{col_x + (col_max_w - pill_w) * 0.5F, screen_y, pill_w, 28.0F};
-        const bool pill_hov = ctx.is_hovered(pill);
-        ctx.dl.pill(pill, pill_hov ? th.hover : th.panel, pill_hov ? th.line : th.line_soft, 1.0F);
+        const float pill_hov =
+            ctx.smooth(widget_id("chat.peer.pill", widget_id(msg.id)), ctx.is_hovered(pill) ? 1.0F : 0.0F, 18.0F);
+        ctx.dl.pill(pill, lerp_color(th.panel, th.hover, pill_hov), lerp_color(th.line_soft, th.line, pill_hov), 1.0F);
 
         float px = pill.x + 12.0F;
         ctx.atlas.draw_text_centered_y(ctx.dl, px, pill.y, pill.h, prefix, 11.5F, th.subtext, FontStyle::regular);
@@ -1521,8 +1587,9 @@ void render_chat_view(UiCtx& ctx,
         const float lw = ctx.atlas.measure_text(label, 11.5F, FontStyle::medium);
         const float pill_w = std::min(col_max_w - 16.0F, lw + 52.0F);
         const Rect pill{col_x + (col_max_w - pill_w) * 0.5F, screen_y, pill_w, 28.0F};
-        const bool pill_hov = ctx.is_hovered(pill);
-        ctx.dl.pill(pill, pill_hov ? th.hover : th.panel, pill_hov ? th.line : th.line_soft, 1.0F);
+        const float pill_hov =
+            ctx.smooth(widget_id("chat.routine.pill", widget_id(msg.id)), ctx.is_hovered(pill) ? 1.0F : 0.0F, 18.0F);
+        ctx.dl.pill(pill, lerp_color(th.panel, th.hover, pill_hov), lerp_color(th.line_soft, th.line, pill_hov), 1.0F);
 
         ctx.dl.icon(IconKind::clock, pill.x + 16.0F, pill.center_y(), 12.5F, th.muted);
         ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1604,9 +1671,10 @@ void render_chat_view(UiCtx& ctx,
         const float header_h = has_telemetry ? 54.0F : 40.0F;
         const Rect card{col_x, screen_y, item.card_w, item.card_h};
         const Rect header_r{card.x, card.y, card.w, header_h};
-        const bool hov = ctx.is_hovered(header_r);
+        const float hov =
+            ctx.smooth(widget_id("chat.trace.hdr", widget_id(msg.id)), ctx.is_hovered(header_r) ? 1.0F : 0.0F, 18.0F);
 
-        ctx.dl.rect(card, 12.0F, th.panel, hov ? th.line : th.line_soft, 1.0F);
+        ctx.dl.rect(card, 12.0F, th.panel, lerp_color(th.line_soft, th.line, hov), 1.0F);
 
         const float icon_y = card.y + 19.0F;
         ctx.dl.icon(is_agenda ? IconKind::refresh : IconKind::terminal,
@@ -1742,9 +1810,18 @@ void render_chat_view(UiCtx& ctx,
       }
     }
 
-    // Draw deferred floating hover action bar above all bubbles within the timeline clip.
-    if (pending_hover_bar.has_value()) {
-      draw_floating_hover_bar(ctx, bridge, state, cbs, *pending_hover_bar, min_hover_bar_y);
+    // Top-edge whisper dissolve scrim right beneath docked header (or search strip) when scrolled.
+    if (state.scroll.scroll_y > 2.0F) {
+      const float scrim_alpha = std::clamp(state.scroll.scroll_y / 24.0F, 0.0F, 1.0F);
+      ctx.dl.rect_gradient(Rect{area.x, timeline_top, area.w, 14.0F},
+                           0.0F,
+                           th.bg.with_alpha(scrim_alpha),
+                           th.bg.with_alpha(0.0F));
+    }
+
+    // Draw deferred floating hover action bars above all bubbles & top scrim within the timeline clip.
+    for (const auto& bar : pending_hover_bars) {
+      draw_floating_hover_bar(ctx, bridge, state, cbs, bar, min_hover_bar_y);
     }
   }
 
@@ -1854,7 +1931,8 @@ void render_chat_view(UiCtx& ctx,
         }
       },
       "Search in chat",
-      state.search_open);
+      state.search_open,
+      widget_id("chat.hdr.search"));
 
   draw_header_icon_button(
       ctx,
@@ -1866,7 +1944,8 @@ void render_chat_view(UiCtx& ctx,
         }
       },
       cbs.inspector_open ? "Hide inspector" : "Show inspector",
-      cbs.inspector_open);
+      cbs.inspector_open,
+      widget_id("chat.hdr.inspector"));
 
   // Optional docked search bar cleanly below the 48px top header
   if (state.search_open) {
@@ -1928,9 +2007,9 @@ void render_chat_view(UiCtx& ctx,
     const float tw = ctx.atlas.measure_text(text, 12.0F, FontStyle::medium);
     const float wp_w = std::min(col_max_w - 60.0F, tw + 42.0F);
     const Rect wp{area.x + (area.w - wp_w) * 0.5F, bottom_stack_top - 42.0F, wp_w, 32.0F};
-    const bool hov = ctx.is_hovered(wp);
+    const float hov = ctx.smooth(widget_id("chat.waiting.pill"), ctx.is_hovered(wp) ? 1.0F : 0.0F, 18.0F);
     whisper_shadow(ctx, wp, 16.0F);
-    ctx.dl.pill(wp, hov ? th.hover : th.raised, th.line, 1.0F);
+    ctx.dl.pill(wp, lerp_color(th.raised, th.hover, hov), th.line, 1.0F);
 
     if (snap.busy) {
       const float spin = std::fmod(ctx.time_sec * 0.85F, 1.0F);
@@ -1963,8 +2042,14 @@ void render_chat_view(UiCtx& ctx,
     const float fab_y = bottom_stack_top - fab_size - 10.0F;
     const Rect fab{fab_x, fab_y, fab_size, fab_size};
     const bool hov = ctx.is_hovered(fab);
+    const float fab_hov = ctx.smooth(widget_id("chat.scroll_fab"), hov ? 1.0F : 0.0F, 18.0F);
     whisper_shadow(ctx, fab, fab_size * 0.5F);
-    ctx.dl.circle(fab.center_x(), fab.center_y(), fab_size * 0.5F, hov ? th.hover : th.raised, th.line, 1.0F);
+    ctx.dl.circle(fab.center_x(),
+                  fab.center_y(),
+                  fab_size * 0.5F,
+                  lerp_color(th.raised, th.hover, fab_hov),
+                  th.line,
+                  1.0F);
     ctx.dl.icon(IconKind::arrow_down, fab.center_x(), fab.center_y(), 14.0F, th.text);
     if (hov) {
       ctx.set_tooltip(fab, "Jump to latest");
@@ -2044,14 +2129,15 @@ void render_chat_view(UiCtx& ctx,
   if (show_model_chip) {
     const Rect chip{send_btn.x - 8.0F - model_chip_w, controls_cy - 11.0F, model_chip_w, 22.0F};
     const bool chip_hov = ctx.is_hovered(chip);
-    ctx.dl.pill(chip, chip_hov ? th.hover : th.panel);
+    const float chip_t = ctx.smooth(widget_id("chat.composer.model_chip"), chip_hov ? 1.0F : 0.0F, 18.0F);
+    ctx.dl.pill(chip, lerp_color(th.panel, th.hover, chip_t));
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    chip.x + 8.0F,
                                    chip.y,
                                    chip.h,
                                    model_chip_text,
                                    11.0F,
-                                   chip_hov ? th.subtext : th.muted,
+                                   lerp_color(th.muted, th.subtext, chip_t),
                                    FontStyle::medium,
                                    chip.w - 16.0F,
                                    true);

@@ -27,7 +27,8 @@ void step_parallel_run_ui(ParallelRunUiState& state, const ParallelRunView& run,
 [[nodiscard]] float measure_parallel_run_card(FontAtlas& atlas,
                                               const ParallelRunView& run,
                                               const ParallelRunUiState& ui_state,
-                                              float width);
+                                              float width,
+                                              MotionStore* motion = nullptr);
 
 /// Renders the nested dual-layer parallel run execution tree card and returns its rendered height.
 float render_parallel_run_card(UiCtx& ctx,

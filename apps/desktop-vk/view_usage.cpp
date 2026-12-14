@@ -240,19 +240,25 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
   return static_cast<float>(rows) * kRowH;
 }
 
-struct HoverPopoverInfo {
-  bool visible{false};
-  Rect anchor{};
-  int bucket_index{-1};
-};
+constexpr float kPopoverWidth = 244.0F;
+
+[[nodiscard]] float compute_popover_target_x(Rect bounds, Rect anchor) noexcept {
+  float px = anchor.x + anchor.w + 12.0F;
+  if (px + kPopoverWidth > bounds.x + bounds.w - 12.0F) {
+    px = anchor.x - kPopoverWidth - 12.0F;
+  }
+  return std::clamp(px, bounds.x + 10.0F, std::max(bounds.x + 10.0F, bounds.x + bounds.w - kPopoverWidth - 10.0F));
+}
 
 void draw_bucket_popover(UiCtx& ctx,
                          Rect bounds,
                          const UsageRangeSeries& series,
                          int bucket_idx,
                          Rect anchor,
+                         float draw_x,
+                         float alpha,
                          bool is_cost) {
-  if (bucket_idx < 0 || static_cast<std::size_t>(bucket_idx) >= series.buckets.size()) {
+  if (alpha <= 0.01F || bucket_idx < 0 || static_cast<std::size_t>(bucket_idx) >= series.buckets.size()) {
     return;
   }
   const UsageBucket& bucket = series.buckets[static_cast<std::size_t>(bucket_idx)];
@@ -289,7 +295,7 @@ void draw_bucket_popover(UiCtx& ctx,
   const double hatched_total = is_cost ? total_hatched_cost : static_cast<double>(bucket.total_hatched_tokens);
   const bool show_hatched_footer = hatched_total > 0.0;
 
-  constexpr float kPopW = 244.0F;
+  constexpr float kPopW = kPopoverWidth;
   constexpr float kPadX = 14.0F;
   constexpr float kPadY = 12.0F;
   constexpr float kHeaderH = 22.0F;
@@ -298,17 +304,16 @@ void draw_bucket_popover(UiCtx& ctx,
   const float footer_h = show_hatched_footer ? 24.0F : 0.0F;
   const float pop_h = kPadY * 2.0F + kHeaderH + 10.0F + body_h + footer_h;
 
-  float px = anchor.x + anchor.w + 12.0F;
-  if (px + kPopW > bounds.x + bounds.w - 12.0F) {
-    px = anchor.x - kPopW - 12.0F;
-  }
-  px = std::clamp(px, bounds.x + 10.0F, std::max(bounds.x + 10.0F, bounds.x + bounds.w - kPopW - 10.0F));
+  const float px = std::clamp(draw_x, bounds.x + 6.0F, std::max(bounds.x + 6.0F, bounds.x + bounds.w - kPopW - 6.0F));
 
   float py = anchor.y + 8.0F;
   if (py + pop_h > bounds.y + bounds.h - 10.0F) {
     py = bounds.y + bounds.h - pop_h - 10.0F;
   }
   py = std::max(bounds.y + 10.0F, py);
+
+  const float prev_opacity = ctx.dl.opacity();
+  ctx.dl.set_opacity(prev_opacity * std::clamp(alpha, 0.0F, 1.0F));
 
   const Rect box{px, py, kPopW, pop_h};
   const Color pop_shadow = th.dark ? hex(0x000000, 0.28F) : hex(0x161922, 0.045F);
@@ -344,60 +349,67 @@ void draw_bucket_popover(UiCtx& ctx,
 
   if (shown_rows == 0U) {
     ctx.atlas.draw_text_centered_y(ctx.dl, box.x + kPadX, y, 20.0F, "No activity", 11.5F, th.muted, FontStyle::regular);
-    return;
+  } else {
+    for (std::size_t i = 0U; i < shown_rows; ++i) {
+      const auto& row = rows[i];
+      const std::string val_str =
+          is_cost ? format_cost_row(row.value) : format_tokens_row(static_cast<std::uint64_t>(row.value));
+      const float vw = ctx.atlas.measure_text(val_str, 11.5F, FontStyle::medium);
+
+      ctx.dl.rect(Rect{box.x + kPadX, y + (kRowH - 8.0F) * 0.5F, 8.0F, 8.0F}, 2.5F, row.color);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     box.x + kPadX + 14.0F,
+                                     y,
+                                     kRowH,
+                                     row.name,
+                                     11.8F,
+                                     th.subtext,
+                                     FontStyle::medium,
+                                     std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
+                                     true);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     box.x + kPopW - kPadX - vw,
+                                     y,
+                                     kRowH,
+                                     val_str,
+                                     11.5F,
+                                     th.text,
+                                     FontStyle::medium);
+      y += kRowH;
+    }
+
+    if (show_hatched_footer) {
+      y += 4.0F;
+      ctx.dl.divider(box.x + kPadX, y, kPopW - kPadX * 2.0F, th.line_soft, 1.0F);
+      y += 4.0F;
+      const std::string hatch_str =
+          is_cost ? format_cost_row(hatched_total) : format_tokens_row(static_cast<std::uint64_t>(hatched_total));
+      const float hw = ctx.atlas.measure_text(hatch_str, 11.0F, FontStyle::medium);
+      ctx.dl.rect_hatched(Rect{box.x + kPadX, y + 4.0F, 8.0F, 8.0F},
+                          2.0F,
+                          th.muted.with_alpha(0.75F),
+                          th.chart_hatch_stripe,
+                          3.5F);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     box.x + kPadX + 14.0F,
+                                     y,
+                                     16.0F,
+                                     "Coding threads",
+                                     11.0F,
+                                     th.muted,
+                                     FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     box.x + kPopW - kPadX - hw,
+                                     y,
+                                     16.0F,
+                                     hatch_str,
+                                     11.0F,
+                                     th.subtext,
+                                     FontStyle::medium);
+    }
   }
 
-  for (std::size_t i = 0U; i < shown_rows; ++i) {
-    const auto& row = rows[i];
-    const std::string val_str =
-        is_cost ? format_cost_row(row.value) : format_tokens_row(static_cast<std::uint64_t>(row.value));
-    const float vw = ctx.atlas.measure_text(val_str, 11.5F, FontStyle::medium);
-
-    ctx.dl.rect(Rect{box.x + kPadX, y + (kRowH - 8.0F) * 0.5F, 8.0F, 8.0F}, 2.5F, row.color);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   box.x + kPadX + 14.0F,
-                                   y,
-                                   kRowH,
-                                   row.name,
-                                   11.8F,
-                                   th.subtext,
-                                   FontStyle::medium,
-                                   std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
-                                   true);
-    ctx.atlas
-        .draw_text_centered_y(ctx.dl, box.x + kPopW - kPadX - vw, y, kRowH, val_str, 11.5F, th.text, FontStyle::medium);
-    y += kRowH;
-  }
-
-  if (show_hatched_footer) {
-    y += 4.0F;
-    ctx.dl.divider(box.x + kPadX, y, kPopW - kPadX * 2.0F, th.line_soft, 1.0F);
-    y += 4.0F;
-    const std::string hatch_str =
-        is_cost ? format_cost_row(hatched_total) : format_tokens_row(static_cast<std::uint64_t>(hatched_total));
-    const float hw = ctx.atlas.measure_text(hatch_str, 11.0F, FontStyle::medium);
-    ctx.dl.rect_hatched(Rect{box.x + kPadX, y + 4.0F, 8.0F, 8.0F},
-                        2.0F,
-                        th.muted.with_alpha(0.75F),
-                        th.chart_hatch_stripe,
-                        3.5F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   box.x + kPadX + 14.0F,
-                                   y,
-                                   16.0F,
-                                   "Coding threads",
-                                   11.0F,
-                                   th.muted,
-                                   FontStyle::regular);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   box.x + kPopW - kPadX - hw,
-                                   y,
-                                   16.0F,
-                                   hatch_str,
-                                   11.0F,
-                                   th.subtext,
-                                   FontStyle::medium);
-  }
+  ctx.dl.set_opacity(prev_opacity);
 }
 
 }  // namespace
@@ -550,7 +562,6 @@ void render_usage_view(UiCtx& ctx,
   const float inner_w = std::max(120.0F, content_w - kCardPadX * 2.0F);
   const float legend_h = measure_legend_height(legend_items, inner_w);
 
-  HoverPopoverInfo popover{};
   int next_hovered = -1;
 
   ctx.push_clip(viewport);
@@ -626,10 +637,12 @@ void render_usage_view(UiCtx& ctx,
       const bool col_hovered = ctx.is_hovered(col_rect);
       if (col_hovered) {
         next_hovered = static_cast<int>(i);
-        popover.visible = true;
-        popover.bucket_index = static_cast<int>(i);
-        popover.anchor = col_rect;
-        ctx.dl.rect(col_rect, 3.0F, th.accent.with_alpha(th.dark ? 0.14F : 0.07F));
+      }
+      const std::uint64_t col_id =
+          widget_id("usage.chart.col", static_cast<std::uint64_t>(state.range) * 64ULL + static_cast<std::uint64_t>(i));
+      const float col_hov = ctx.smooth(col_id, col_hovered ? 1.0F : 0.0F, 18.0F);
+      if (col_hov > 0.005F) {
+        ctx.dl.rect(col_rect, 3.0F, th.accent.with_alpha((th.dark ? 0.14F : 0.07F) * col_hov));
       }
 
       if (bucket.per_agent.empty()) {
@@ -763,8 +776,10 @@ void render_usage_view(UiCtx& ctx,
       }
       const Rect row_rect{cx - 8.0F, ay + 2.0F, inner_w + 16.0F, kAgentRowHeight - 4.0F};
       const bool row_hovered = ctx.is_hovered(row_rect);
-      if (row_hovered) {
-        ctx.dl.rect(row_rect, 7.0F, th.hover.with_alpha(0.75F));
+      const std::uint64_t row_id = widget_id("usage.agent.row", static_cast<std::uint64_t>(row.companion_id));
+      const float row_hov = ctx.smooth(row_id, row_hovered ? 1.0F : 0.0F, 18.0F);
+      if (row_hov > 0.005F) {
+        ctx.dl.rect(row_rect, 7.0F, th.hover.with_alpha(0.75F * row_hov));
       }
 
       // Left: 20px mini 2D mascot + medium agent name
@@ -775,7 +790,7 @@ void render_usage_view(UiCtx& ctx,
                                      row_rect.h,
                                      row.agent_name,
                                      13.0F,
-                                     row_hovered ? th.accent : th.text,
+                                     lerp_color(th.text, th.accent, row_hov),
                                      FontStyle::medium,
                                      std::max(24.0F, left_col_w - 32.0F),
                                      true);
@@ -850,14 +865,40 @@ void render_usage_view(UiCtx& ctx,
 
   ctx.pop_clip();
 
-  state.hovered_bucket = next_hovered;
   const float total_content_h = cursor_y - start_y + 20.0F;
   state.scroll.set_bounds(total_content_h, viewport.h);
   ctx.register_scroll_region(viewport, &state.scroll);
   draw_scrollbar(ctx, viewport, state.scroll, kUsageScrollId);
 
-  if (popover.visible) {
-    draw_bucket_popover(ctx, area, series, popover.bucket_index, popover.anchor, is_cost);
+  constexpr std::uint64_t kPopoverXId = widget_id("usage.popover.x");
+  constexpr std::uint64_t kPopoverAlphaId = widget_id("usage.popover.a");
+
+  const bool has_hover = (next_hovered >= 0);
+  if (has_hover) {
+    state.hovered_bucket = next_hovered;
+  }
+  const bool valid_cached =
+      state.hovered_bucket >= 0 && static_cast<std::size_t>(state.hovered_bucket) < bucket_count && raw_max > 0.0;
+  if (!valid_cached) {
+    state.hovered_bucket = -1;
+  }
+
+  const float prev_alpha = ctx.motion != nullptr ? ctx.motion->peek_smooth(kPopoverAlphaId).value_or(0.0F) : 0.0F;
+  const float pop_alpha =
+      std::clamp(ctx.smooth(kPopoverAlphaId, (has_hover && valid_cached) ? 1.0F : 0.0F, 18.0F), 0.0F, 1.0F);
+
+  if (valid_cached && pop_alpha > 0.01F) {
+    const float slot_w = plot_rect.w / static_cast<float>(bucket_count);
+    const float col_x = plot_rect.x + static_cast<float>(state.hovered_bucket) * slot_w;
+    const Rect anchor{col_x, plot_rect.y, slot_w, plot_rect.h};
+    const float target_x = compute_popover_target_x(area, anchor);
+    if (ctx.motion != nullptr && has_hover && prev_alpha < 0.08F) {
+      ctx.motion->snap_spring(kPopoverXId, target_x);
+    }
+    const float spring_x = ctx.spring(kPopoverXId, target_x, kSpringSnappy);
+    draw_bucket_popover(ctx, area, series, state.hovered_bucket, anchor, spring_x, pop_alpha, is_cost);
+  } else if (!has_hover) {
+    state.hovered_bucket = -1;
   }
 }
 

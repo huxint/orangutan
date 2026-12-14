@@ -433,14 +433,16 @@ void render_agents_view(UiCtx& ctx,
       const Rect row{left_pane.x, ly, left_pane.w, kRowH};
       const bool is_selected = (selected != nullptr && agent.id == selected->id);
       const bool hovered = ctx.is_hovered(row);
+      const std::uint64_t row_id = widget_id("agents.roster.row", static_cast<std::uint64_t>(agent.id));
+      const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
 
       Color row_bg = left_bg;
       if (is_selected) {
         row_bg = th.selected;
         ctx.dl.rect(row, 0.0F, row_bg);
         ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
-      } else if (hovered) {
-        row_bg = hover_bg;
+      } else if (hov_t > 0.005F) {
+        row_bg = lerp_color(left_bg, hover_bg, hov_t);
         ctx.dl.rect(row, 0.0F, row_bg);
       }
 
@@ -557,8 +559,16 @@ void render_agents_view(UiCtx& ctx,
       const float av_cx = ix + kHeroAvatarSize * 0.5F;
       const float av_cy = iy + kHeroAvatarSize * 0.5F;
       const Rect avatar_hit{ix - 2.0F, iy - 2.0F, kHeroAvatarSize + 4.0F, kHeroAvatarSize + 4.0F};
-      if (ctx.is_hovered(avatar_hit)) {
-        ctx.dl.circle(av_cx, av_cy, kHeroAvatarSize * 0.56F, prof.accent.with_alpha(th.dark ? 0.16F : 0.10F));
+      const bool av_hovered = ctx.is_hovered(avatar_hit);
+      const float av_hov =
+          ctx.smooth(widget_id("agents.hero.av", static_cast<std::uint64_t>(sel.id)), av_hovered ? 1.0F : 0.0F, 18.0F);
+      if (av_hov > 0.005F) {
+        ctx.dl.circle(av_cx,
+                      av_cy,
+                      kHeroAvatarSize * 0.56F,
+                      prof.accent.with_alpha((th.dark ? 0.16F : 0.10F) * av_hov));
+      }
+      if (av_hovered) {
         ctx.set_tooltip(avatar_hit, std::format("Say hi to {}", display_name));
       }
       draw_avatar_companion(ctx,
@@ -695,9 +705,11 @@ void render_agents_view(UiCtx& ctx,
         const Rect chip_rect{chip_x, chip_y, cw, 28.0F};
         const bool active_m = (static_cast<int>(mi) == state.editing_model_idx);
         const bool hov = ctx.is_hovered(chip_rect);
-        const Color bg = active_m ? th.accent_soft : (hov ? th.hover : th.surface);
-        const Color border = active_m ? th.accent_line : (hov ? th.line_strong : th.line);
-        const Color fg = active_m ? th.accent : (hov ? th.text : th.subtext);
+        const float chip_hov =
+            ctx.smooth(widget_id("agents.model.chip", widget_id(models[mi])), (!active_m && hov) ? 1.0F : 0.0F, 18.0F);
+        const Color bg = active_m ? th.accent_soft : lerp_color(th.surface, th.hover, chip_hov);
+        const Color border = active_m ? th.accent_line : lerp_color(th.line, th.line_strong, chip_hov);
+        const Color fg = active_m ? th.accent : lerp_color(th.subtext, th.text, chip_hov);
         ctx.dl.rect(chip_rect, 7.0F, bg, border, 1.0F);
         ctx.atlas.draw_text_centered_y(ctx.dl,
                                        chip_rect.x + 10.0F,
@@ -809,11 +821,13 @@ void render_agents_view(UiCtx& ctx,
           const ThreadStatusMeta meta = thread_status_meta(th, t.status);
           const Rect trow{ix, iy, content_w, kThreadRowH};
           const bool thov = ctx.is_hovered(trow);
-          if (thov) {
-            ctx.dl.rect(trow.inset(0.0F, 2.0F), 6.0F, th.hover.with_alpha(0.65F));
-            if (!t.summary.empty()) {
-              ctx.set_tooltip(trow, t.summary);
-            }
+          const std::uint64_t trow_id = widget_id("agents.recent.row", widget_id(t.id));
+          const float thov_t = ctx.smooth(trow_id, thov ? 1.0F : 0.0F, 18.0F);
+          if (thov_t > 0.005F) {
+            ctx.dl.rect(trow.inset(0.0F, 2.0F), 6.0F, th.hover.with_alpha(0.65F * thov_t));
+          }
+          if (thov && !t.summary.empty()) {
+            ctx.set_tooltip(trow, t.summary);
           }
 
           ctx.dl.circle(trow.x + 8.0F, trow.center_y(), 3.2F, meta.fg);
@@ -1059,7 +1073,13 @@ void render_tasks_view(UiCtx& ctx,
         const Rect chip{chip_x, chip_y, cw, kChipH};
         const bool sel = (state.new_task_assignee == cid);
         const bool hov = ctx.is_hovered(chip);
-        ctx.dl.pill(chip, sel ? th.accent_soft : (hov ? th.hover : th.surface), sel ? th.accent_line : th.line, 1.0F);
+        const float chip_hov = ctx.smooth(widget_id("tasks.new.assignee", static_cast<std::uint64_t>(cid)),
+                                          (!sel && hov) ? 1.0F : 0.0F,
+                                          18.0F);
+        ctx.dl.pill(chip,
+                    sel ? th.accent_soft : lerp_color(th.surface, th.hover, chip_hov),
+                    sel ? th.accent_line : lerp_color(th.line, th.line_strong, chip_hov),
+                    1.0F);
         draw_avatar_companion(ctx, chip.x + 12.0F, chip.center_y(), 15.0F, cid, CompanionMood::idle, false);
         ctx.atlas.draw_text_centered_y(ctx.dl,
                                        chip.x + 22.0F,
@@ -1280,12 +1300,14 @@ void render_tasks_view(UiCtx& ctx,
         const Rect row{list_x, ly, list_vp.w, kRowH};
         const bool is_selected = (t.id == state.selected_thread_id);
         const bool hovered = ctx.is_hovered(row);
+        const std::uint64_t row_id = widget_id("tasks.thread.row", widget_id(t.id));
+        const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
 
         if (is_selected) {
           ctx.dl.rect(row, 0.0F, th.selected);
           ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
-        } else if (hovered) {
-          ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.72F));
+        } else if (hov_t > 0.005F) {
+          ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.72F * hov_t));
         }
 
         const float cx = row.x + 14.0F;
