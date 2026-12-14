@@ -956,6 +956,22 @@ struct AgentBridge::Impl {
     sync_agent_totals_locked();
   }
 
+  bool resolve_parallel_runs_locked(std::string_view approval_id, bool allow) {
+    bool updated = false;
+    for (auto& [cid, list] : conv_messages) {
+      if (resolve_parallel_run_approval(list, approval_id, allow)) {
+        updated = true;
+        if (cid == state.active_conversation_id) {
+          state.messages = list;
+        }
+      }
+    }
+    if (resolve_parallel_run_approval(state.messages, approval_id, allow)) {
+      updated = true;
+    }
+    return updated;
+  }
+
   void wire_hooks() {
     auto& bus = assembly->hook_bus();
 
@@ -1017,6 +1033,7 @@ struct AgentBridge::Impl {
                 if (state.pending_approval && state.pending_approval->id == aid) {
                   state.pending_approval.reset();
                 }
+                static_cast<void>(resolve_parallel_runs_locked(aid, approved));
                 state.waiting_agent_banner.clear();
                 for (auto& a : state.agents) {
                   if (a.id == CompanionId::pebble) {
@@ -1111,6 +1128,8 @@ struct AgentBridge::Impl {
 
                   // Record workspace-modifying tools as live coding threads.
                   if (ta->tool_name == "FileWrite" || ta->tool_name == "ShellExec" || ta->tool_name == "FileEdit") {
+                    const float elapsed = std::max(0.1F, static_cast<float>(dur_ms) / 1000.0F);
+                    const float split = elapsed * 0.35F;
                     state.coding_threads.insert(
                         state.coding_threads.begin(),
                         CodingThreadView{
@@ -1125,6 +1144,25 @@ struct AgentBridge::Impl {
                             .assignee = who,
                             .detail_markdown = excerpt,
                             .conversation_id = active_turn_conv_id,
+                            .trace_steps =
+                                {
+                                    ParallelRunStep{
+                                        .label = "Evaluating workspace permission rule",
+                                        .status = RunStepStatus::done,
+                                        .icon = RunStepIcon::shield,
+                                        .start_offset_sec = 0.0F,
+                                        .done_offset_sec = split,
+                                    },
+                                    ParallelRunStep{
+                                        .label = std::format("{} · {}", ta->tool_name, target),
+                                        .status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed,
+                                        .icon =
+                                            ta->tool_name == "ShellExec" ? RunStepIcon::terminal : RunStepIcon::file,
+                                        .start_offset_sec = split,
+                                        .done_offset_sec = elapsed,
+                                    },
+                                },
+                            .elapsed_sec = elapsed,
                         });
                     if (state.coding_threads.size() > 32U) {
                       state.coding_threads.resize(32U);
@@ -1635,6 +1673,7 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
   }
   std::string conv_id;
   const std::string assistant_msg_id = make_id();
+  std::string parallel_msg_id;
   CompanionId lead = CompanionId::oran;
   const auto turn_start_ms = now_ms();
   const auto ts_label = format_clock_12h(turn_start_ms);
@@ -1678,6 +1717,27 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         .quoted_sender = std::move(quoted_sender),
         .quoted_text = std::move(quoted_text),
     });
+    if (impl_->state.demo_mode && should_emit_demo_parallel_run(text)) {
+      parallel_msg_id = make_id();
+      ParallelRunView live_run = make_demo_parallel_run(text, lead, "pr-" + parallel_msg_id, false);
+      const auto branch_count = static_cast<std::uint32_t>(live_run.branches.size());
+      const std::string phase = live_run.phase;
+      const std::string title = live_run.title;
+      list.push_back(ChatMessage{
+          .id = parallel_msg_id,
+          .is_user = false,
+          .speaker = lead,
+          .text = live_run.query,
+          .streaming = true,
+          .kind = ChatItemKind::parallel_run,
+          .timestamp_label = ts_label,
+          .tool_name = title,
+          .tool_summary = std::format("{} parallel branches running", branch_count),
+          .turns_count = branch_count,
+          .status = phase,
+          .parallel_run = std::move(live_run),
+      });
+    }
     list.push_back(ChatMessage{
         .id = assistant_msg_id,
         .is_user = false,
@@ -1707,7 +1767,8 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
 
   asio::co_spawn(
       *impl_->strand,
-      [this, conv_id, assistant_msg_id, text, lead, turn_start_ms, cancel]() -> async::Awaitable<void> {
+      [this, conv_id, assistant_msg_id, parallel_msg_id, text, lead, turn_start_ms, cancel]()
+          -> async::Awaitable<void> {
         struct UiSink final : provider::EventSink {
           Impl* self;
           std::string conv_id;
@@ -1797,6 +1858,7 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
           std::lock_guard lock{impl_->mu};
           auto& msgs = impl_->conv_messages[conv_id];
           std::string response_preview;
+          std::uint64_t turn_tokens = 0U;
           for (auto& m : msgs) {
             if (m.id == assistant_msg_id) {
               if (m.text.empty() || !ok) {
@@ -1813,8 +1875,40 @@ void AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
                 m.ctx_limit_tokens = impl_->state.settings.context_budget;
                 m.cache_hit_pct = 92.4;
               }
+              turn_tokens = m.ctx_used_tokens;
               response_preview = truncate_utf8(m.text, 54U);
               break;
+            }
+          }
+
+          if (!parallel_msg_id.empty()) {
+            for (auto& m : msgs) {
+              if (m.id == parallel_msg_id) {
+                ParallelRunView final_run = make_demo_parallel_run(text, lead, "pr-" + parallel_msg_id, true);
+                if (!ok && !final_run.branches.empty()) {
+                  auto& last_branch = final_run.branches.back();
+                  last_branch.status = RunStepStatus::failed;
+                  last_branch.summary = "Interrupted before completion";
+                  if (!last_branch.steps.empty()) {
+                    last_branch.steps.back().status = RunStepStatus::failed;
+                  }
+                  final_run.answer_lead = "Run interrupted before completion:";
+                }
+                if (turn_tokens > 0U) {
+                  final_run.total_tokens = turn_tokens;
+                }
+                m.streaming = false;
+                m.timestamp_label = format_clock_12h(end_ms);
+                m.ctx_used_tokens = final_run.total_tokens;
+                m.ctx_limit_tokens = impl_->state.settings.context_budget;
+                m.latency_ms = static_cast<std::uint32_t>(final_run.total_elapsed_sec * 1000.0F);
+                m.tool_summary = std::format("{} parallel branches · {} sources",
+                                             final_run.branches.size(),
+                                             final_run.sources_count);
+                m.status = ok ? final_run.phase : "error";
+                m.parallel_run = std::move(final_run);
+                break;
+              }
             }
           }
 
@@ -1937,11 +2031,38 @@ void AgentBridge::stop_active_turn() {
 }
 
 void AgentBridge::resolve_approval(std::string approval_id, bool approve) {
+  if (approval_id.empty()) {
+    return;
+  }
   {
     std::lock_guard lock{impl_->mu};
-    if (impl_->showcase_pinned && impl_->state.pending_approval && impl_->state.pending_approval->id == approval_id) {
-      impl_->state.pending_approval.reset();
-      impl_->state.waiting_agent_banner.clear();
+    const bool matches_pending =
+        impl_->state.pending_approval.has_value() && impl_->state.pending_approval->id == approval_id;
+    const bool updated_parallel = impl_->resolve_parallel_runs_locked(approval_id, approve);
+    if (impl_->showcase_pinned && (matches_pending || updated_parallel)) {
+      if (matches_pending) {
+        impl_->state.pending_approval.reset();
+        impl_->state.waiting_agent_banner.clear();
+      }
+      for (auto& a : impl_->state.agents) {
+        if (a.id == CompanionId::pebble) {
+          a.status = AgentOnlineStatus::online;
+          a.current_task = approve ? "Written RELEASE_CHECKLIST.md" : "Write denied by user";
+        }
+      }
+      for (auto& st : impl_->state.subtasks) {
+        if (st.id == "st2") {
+          st.status = approve ? "done" : "waiting";
+          st.detail = approve ? "已写入 RELEASE_CHECKLIST.md" : "写入已由用户拒绝";
+        }
+      }
+      for (auto& tl : impl_->state.computer.recent_tools) {
+        if (tl.id == "tl-2") {
+          tl.status = approve ? "done" : "denied";
+          tl.output_excerpt = approve ? "Written RELEASE_CHECKLIST.md" : "Write denied by user";
+          tl.duration_ms = approve ? 42U : 0U;
+        }
+      }
       impl_->state.active_mood = approve ? CompanionMood::celebrating : CompanionMood::idle;
       impl_->state.status_line = approve ? "已确认写入 RELEASE_CHECKLIST.md" : "已拒绝本次写入操作";
       return;
@@ -1967,6 +2088,33 @@ void AgentBridge::resolve_approval(std::string approval_id, bool approve) {
         co_return;
       },
       asio::detached);
+}
+
+void AgentBridge::resolve_approval(bool approve) {
+  std::string approval_id;
+  {
+    std::lock_guard lock{impl_->mu};
+    if (impl_->state.pending_approval.has_value()) {
+      approval_id = impl_->state.pending_approval->id;
+    } else {
+      for (const auto& m : impl_->state.messages) {
+        if (m.kind == ChatItemKind::parallel_run && m.parallel_run.has_value()) {
+          for (const auto& br : m.parallel_run->branches) {
+            if (br.inline_approval.has_value()) {
+              approval_id = br.inline_approval->id;
+              break;
+            }
+          }
+        }
+        if (!approval_id.empty()) {
+          break;
+        }
+      }
+    }
+  }
+  if (!approval_id.empty()) {
+    resolve_approval(std::move(approval_id), approve);
+  }
 }
 
 void AgentBridge::add_memory_note(std::string title, std::string body, std::string scope) {
@@ -2220,6 +2368,11 @@ void AgentBridge::settle_coding_thread(std::string thread_id) {
     if (t.id == thread_id) {
       t.status = CodingThreadStatus::settled;
       t.time_ago = "just now";
+      for (auto& step : t.trace_steps) {
+        if (step.status != RunStepStatus::done && step.status != RunStepStatus::failed) {
+          step.status = RunStepStatus::done;
+        }
+      }
       break;
     }
   }
@@ -2252,6 +2405,17 @@ void AgentBridge::add_coding_thread(std::string title, CompanionId assignee, std
           .assignee = assignee,
           .detail_markdown = {},
           .conversation_id = impl_->state.active_conversation_id,
+          .trace_steps =
+              {
+                  ParallelRunStep{
+                      .label = "Queued coding thread in desktop workspace",
+                      .status = RunStepStatus::pending,
+                      .icon = RunStepIcon::file,
+                      .start_offset_sec = 0.0F,
+                      .done_offset_sec = 0.0F,
+                  },
+              },
+          .elapsed_sec = 0.0F,
       });
 }
 
@@ -2536,7 +2700,24 @@ void AgentBridge::seed_showcase_state() {
       },
   };
 
-  // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Agenda Turn, Peer Exchange, Routine Trigger)
+  // Pending Pebble approval gate is initialized first so the inline parallel run branch stays synced.
+  impl_->state.pending_approval = PendingApprovalView{
+      .id = "appr-demo",
+      .action_name = "FileWrite",
+      .target = "RELEASE_CHECKLIST.md",
+      .reason = "小蕨请求将整理好的发布清单写入当前工作区",
+  };
+  impl_->state.waiting_agent_banner = "Pebble is waiting for an answer";
+
+  // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Agenda Turn, Peer Exchange,
+  //    Routine Trigger, and Live Parallel Run Tree)
+  ParallelRunView showcase_run = make_showcase_parallel_run(impl_->state.pending_approval);
+  const std::string showcase_run_phase = showcase_run.phase;
+  const std::string showcase_run_title = showcase_run.title;
+  const std::uint64_t showcase_run_tokens = showcase_run.total_tokens;
+  const auto showcase_run_latency_ms = static_cast<std::uint32_t>(showcase_run.total_elapsed_sec * 1000.0F);
+  const auto showcase_run_branches = static_cast<std::uint32_t>(showcase_run.branches.size());
+
   std::vector<ChatMessage> desktop_timeline{
       ChatMessage{
           .id = "m-agenda-1",
@@ -2697,6 +2878,24 @@ void AgentBridge::seed_showcase_state() {
           .latency_ms = 940U,
           .reactions = {MessageReaction{.key = "thumbs_up", .count = 1U, .user_reacted = false}},
       },
+      ChatMessage{
+          .id = "m-parallel-1",
+          .is_user = false,
+          .speaker = CompanionId::oran,
+          .text = "Desktop v2.0 is ready to ship.",
+          .streaming = false,
+          .kind = ChatItemKind::parallel_run,
+          .timestamp_label = "03:47 PM",
+          .ctx_used_tokens = showcase_run_tokens,
+          .ctx_limit_tokens = 1'000'000U,
+          .cache_hit_pct = 99.6,
+          .latency_ms = showcase_run_latency_ms,
+          .tool_name = showcase_run_title,
+          .tool_summary = "3 parallel branches · 9 sources · 17.6k tokens",
+          .turns_count = showcase_run_branches,
+          .status = showcase_run_phase,
+          .parallel_run = std::move(showcase_run),
+      },
   };
 
   impl_->state.messages = desktop_timeline;
@@ -2804,13 +3003,6 @@ void AgentBridge::seed_showcase_state() {
                   .status = "done",
                   .detail = "已加入提醒与 Routines"},
   };
-  impl_->state.pending_approval = PendingApprovalView{
-      .id = "appr-demo",
-      .action_name = "FileWrite",
-      .target = "RELEASE_CHECKLIST.md",
-      .reason = "小蕨请求将整理好的发布清单写入当前工作区",
-  };
-  impl_->state.waiting_agent_banner = "Pebble is waiting for an answer";
 
   // 4. Coding Threads (Waiting on you + Running + Settled — matching Cumora Screenshots 0 & 1)
   impl_->state.coding_threads = {
@@ -3001,6 +3193,7 @@ void AgentBridge::seed_showcase_state() {
           .conversation_id = cid,
       },
   };
+  apply_showcase_coding_thread_traces(impl_->state.coding_threads);
 
   // 5. Routines & Automated Triggers (matching Cumora Screenshot 4)
   impl_->state.routines = {

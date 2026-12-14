@@ -49,6 +49,7 @@ public:
   void toggle_reaction(std::string msg_id, std::string reaction_key);
   void stop_active_turn();
   void resolve_approval(std::string approval_id, bool approve);
+  void resolve_approval(bool approve);
 
   void add_memory_note(std::string title, std::string body, std::string scope = "personal");
   void delete_memory_note(std::string id, std::string scope = "personal");

@@ -1,9 +1,11 @@
-// tests/test_desktop_core.cpp — Unit tests for pure desktop Markdown AST & UTF-8 TextEditor.
+// tests/test_desktop_core.cpp — Unit tests for pure desktop Markdown AST, UTF-8 TextEditor,
+// and Parallel Run / CodingThread trace value models.
 
 #define CATCH_CONFIG_MAIN
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -11,6 +13,7 @@
 
 #include <catch2/catch_all.hpp>
 
+#include "desktop_model.hpp"
 #include "markdown_ast.hpp"
 #include "text_editor.hpp"
 
@@ -982,5 +985,270 @@ TEST_CASE("TextEditor empty-buffer boundary safety, multiline Shift selection, a
     REQUIRE(ed.selected_text() == "foo\n");
     ed.move_end(true);
     REQUIRE(ed.selected_text() == "foo\nbar");
+  }
+}
+
+// ===========================================================================
+// Parallel Run Visualization & CodingThread Trace tests
+// ===========================================================================
+
+TEST_CASE("ParallelRunView showcase population has 3 staggered branches, monotonic steps, and synced approval",
+          "[unit][desktop-core][parallel-run]") {
+  using namespace orangutan::vkui;
+
+  const PendingApprovalView pending{
+      .id = "appr-demo",
+      .action_name = "FileWrite",
+      .target = "RELEASE_CHECKLIST.md",
+      .reason = "小蕨请求将整理好的发布清单写入当前工作区",
+  };
+
+  SECTION("Showcase run with pending approval waits on Pebble branch") {
+    const ParallelRunView run = make_showcase_parallel_run(pending);
+    REQUIRE(run.title == "Release check");
+    REQUIRE(run.query == "Verify Vulkan SDF icons, C++26 test suites, and gate RELEASE_CHECKLIST.md write");
+    REQUIRE(run.phase == "waiting");
+    REQUIRE(run.total_elapsed_sec == Catch::Approx(11.9F));
+    REQUIRE(run.sources_count == 9U);
+    REQUIRE(run.total_tokens == 17600U);
+    REQUIRE(run.answer_lead == "Desktop v2.0 is ready to ship:");
+    REQUIRE(run.answer_points.size() == 3U);
+
+    REQUIRE(run.branches.size() == 3U);
+
+    const auto& fern = run.branches[0];
+    REQUIRE(fern.agent == CompanionId::fern);
+    REQUIRE(fern.status == RunStepStatus::done);
+    REQUIRE(fern.start_offset_sec == Catch::Approx(1.4F));
+    REQUIRE(fern.elapsed_sec == Catch::Approx(4.7F));
+    REQUIRE(fern.steps.size() == 3U);
+    REQUIRE_FALSE(fern.inline_approval.has_value());
+
+    const auto& scout = run.branches[1];
+    REQUIRE(scout.agent == CompanionId::scout);
+    REQUIRE(scout.status == RunStepStatus::done);
+    REQUIRE(scout.start_offset_sec == Catch::Approx(1.7F));
+    REQUIRE(scout.elapsed_sec == Catch::Approx(6.0F));
+    REQUIRE(scout.steps.size() == 4U);
+    REQUIRE(scout.steps[1].icon == RunStepIcon::retry);
+    REQUIRE(scout.steps[1].status == RunStepStatus::done);
+    REQUIRE(scout.steps[1].start_offset_sec == Catch::Approx(3.2F));
+    REQUIRE(scout.steps[1].done_offset_sec == Catch::Approx(4.5F));
+    REQUIRE_FALSE(scout.inline_approval.has_value());
+
+    const auto& pebble = run.branches[2];
+    REQUIRE(pebble.agent == CompanionId::pebble);
+    REQUIRE(pebble.status == RunStepStatus::waiting_approval);
+    REQUIRE(pebble.start_offset_sec == Catch::Approx(2.0F));
+    REQUIRE(pebble.elapsed_sec == Catch::Approx(4.3F));
+    REQUIRE(pebble.summary == "Awaiting write approval");
+    REQUIRE(pebble.steps.size() == 3U);
+    REQUIRE(pebble.steps[0].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[1].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[2].status == RunStepStatus::waiting_approval);
+    REQUIRE(pebble.steps[2].icon == RunStepIcon::shield);
+    REQUIRE(pebble.inline_approval.has_value());
+    REQUIRE(pebble.inline_approval->id == "appr-demo");
+    REQUIRE(pebble.inline_approval->target == "RELEASE_CHECKLIST.md");
+
+    // Staggered branch start offsets and monotonic step timings for smooth Replay animation.
+    REQUIRE(fern.start_offset_sec < scout.start_offset_sec);
+    REQUIRE(scout.start_offset_sec < pebble.start_offset_sec);
+    for (const auto& br : run.branches) {
+      float cursor = br.start_offset_sec;
+      for (const auto& step : br.steps) {
+        REQUIRE_FALSE(step.label.empty());
+        REQUIRE(step.start_offset_sec >= cursor);
+        REQUIRE(step.done_offset_sec >= step.start_offset_sec);
+        REQUIRE(step.done_offset_sec <= run.total_elapsed_sec);
+        cursor = step.done_offset_sec;
+      }
+      REQUIRE(br.steps.back().done_offset_sec - br.start_offset_sec == Catch::Approx(br.elapsed_sec));
+    }
+  }
+
+  SECTION("Showcase run without pending approval starts settled") {
+    const ParallelRunView run = make_showcase_parallel_run(std::nullopt);
+    REQUIRE(run.phase == "done");
+    REQUIRE(run.branches.size() == 3U);
+    const auto& pebble = run.branches[2];
+    REQUIRE(pebble.status == RunStepStatus::done);
+    REQUIRE(pebble.summary == "Written RELEASE_CHECKLIST.md");
+    REQUIRE_FALSE(pebble.inline_approval.has_value());
+    REQUIRE(
+        std::ranges::all_of(pebble.steps, [](const ParallelRunStep& s) { return s.status == RunStepStatus::done; }));
+  }
+}
+
+TEST_CASE("resolve_parallel_run_approval updates inline approval branch cleanly for allow and deny",
+          "[unit][desktop-core][parallel-run]") {
+  using namespace orangutan::vkui;
+
+  const PendingApprovalView pending{
+      .id = "appr-demo",
+      .action_name = "FileWrite",
+      .target = "RELEASE_CHECKLIST.md",
+      .reason = "Write release checklist to workspace",
+  };
+
+  auto make_timeline = [&pending]() {
+    ParallelRunView run = make_showcase_parallel_run(pending);
+    return std::vector<ChatMessage>{
+        ChatMessage{
+            .id = "m-user",
+            .is_user = true,
+            .text = "Run release check",
+            .kind = ChatItemKind::message,
+        },
+        ChatMessage{
+            .id = "m-parallel-1",
+            .is_user = false,
+            .speaker = CompanionId::oran,
+            .text = "Desktop v2.0 is ready to ship.",
+            .kind = ChatItemKind::parallel_run,
+            .status = run.phase,
+            .parallel_run = std::move(run),
+        },
+    };
+  };
+
+  SECTION("Unmatched or empty approval IDs leave state unchanged") {
+    auto msgs = make_timeline();
+    REQUIRE_FALSE(resolve_parallel_run_approval(msgs, "", true));
+    REQUIRE_FALSE(resolve_parallel_run_approval(msgs, "appr-unknown", true));
+    REQUIRE(msgs[1].status == "waiting");
+    REQUIRE(msgs[1].parallel_run->phase == "waiting");
+    REQUIRE(msgs[1].parallel_run->branches[2].status == RunStepStatus::waiting_approval);
+    REQUIRE(msgs[1].parallel_run->branches[2].inline_approval.has_value());
+  }
+
+  SECTION("Approving resolves Pebble branch to done and transitions phase to done") {
+    auto msgs = make_timeline();
+    REQUIRE(resolve_parallel_run_approval(msgs, "appr-demo", true));
+    REQUIRE(msgs[1].status == "done");
+
+    const auto& run = *msgs[1].parallel_run;
+    REQUIRE(run.phase == "done");
+    REQUIRE(run.branches[0].status == RunStepStatus::done);
+    REQUIRE(run.branches[1].status == RunStepStatus::done);
+
+    const auto& pebble = run.branches[2];
+    REQUIRE(pebble.status == RunStepStatus::done);
+    REQUIRE_FALSE(pebble.inline_approval.has_value());
+    REQUIRE(pebble.summary == "Written RELEASE_CHECKLIST.md");
+    REQUIRE(pebble.steps[0].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[1].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[2].status == RunStepStatus::done);
+
+    // Resolving again is a clean no-op.
+    REQUIRE_FALSE(resolve_parallel_run_approval(msgs, "appr-demo", false));
+  }
+
+  SECTION("Denying resolves Pebble branch and gated step to failed and transitions phase to done") {
+    auto msgs = make_timeline();
+    REQUIRE(resolve_parallel_run_approval(msgs, "appr-demo", false));
+    REQUIRE(msgs[1].status == "done");
+
+    const auto& run = *msgs[1].parallel_run;
+    REQUIRE(run.phase == "done");
+
+    const auto& pebble = run.branches[2];
+    REQUIRE(pebble.status == RunStepStatus::failed);
+    REQUIRE_FALSE(pebble.inline_approval.has_value());
+    REQUIRE(pebble.summary == "Write denied by user");
+    REQUIRE(pebble.steps[0].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[1].status == RunStepStatus::done);
+    REQUIRE(pebble.steps[2].status == RunStepStatus::failed);
+  }
+}
+
+TEST_CASE("Demo parallel run heuristics and builder emit valid multi-branch trees",
+          "[unit][desktop-core][parallel-run]") {
+  using namespace orangutan::vkui;
+
+  REQUIRE_FALSE(should_emit_demo_parallel_run("hi"));
+  REQUIRE_FALSE(should_emit_demo_parallel_run("你好"));
+  REQUIRE_FALSE(should_emit_demo_parallel_run("thanks"));
+
+  REQUIRE(should_emit_demo_parallel_run("Verify Vulkan shaders, run all tests, and gate release write"));
+  REQUIRE(should_emit_demo_parallel_run("帮我排查构建状态并整理发布方案"));
+
+  const ParallelRunView working =
+      make_demo_parallel_run("Audit build targets and write RELEASE_CHECKLIST.md", CompanionId::oran, "pr-live", false);
+  REQUIRE(working.phase == "working");
+  REQUIRE(working.branches.size() == 3U);
+  REQUIRE(std::ranges::all_of(working.branches,
+                              [](const ParallelRunBranch& b) { return b.status == RunStepStatus::running; }));
+
+  std::string long_cjk;
+  for (int i = 0; i < 40; ++i) {
+    long_cjk.append("并行验证测试");
+  }
+  const ParallelRunView settled = make_demo_parallel_run(long_cjk, CompanionId::moss, "pr-cjk", true);
+  REQUIRE(settled.phase == "done");
+  REQUIRE(settled.branches.size() >= 2U);
+  REQUIRE(is_valid_utf8_string(settled.query));
+  REQUIRE_FALSE(settled.answer_lead.empty());
+  REQUIRE(settled.answer_points.size() >= 2U);
+  for (const auto& br : settled.branches) {
+    REQUIRE(br.status == RunStepStatus::done);
+    REQUIRE_FALSE(br.steps.empty());
+    float cursor = br.start_offset_sec;
+    for (const auto& st : br.steps) {
+      REQUIRE(st.status == RunStepStatus::done);
+      REQUIRE(st.start_offset_sec >= cursor);
+      REQUIRE(st.done_offset_sec >= st.start_offset_sec);
+      REQUIRE(st.done_offset_sec <= settled.total_elapsed_sec);
+      cursor = st.done_offset_sec;
+    }
+  }
+}
+
+TEST_CASE("CodingThreadView showcase trace_steps and elapsed_sec satisfy timing and status invariants",
+          "[unit][desktop-core][parallel-run]") {
+  using namespace orangutan::vkui;
+
+  std::vector<CodingThreadView> threads{
+      CodingThreadView{.id = "ct-36", .status = CodingThreadStatus::waiting_on_you, .pr_tag = "#36"},
+      CodingThreadView{.id = "ct-221", .status = CodingThreadStatus::waiting_on_you, .pr_tag = "#221"},
+      CodingThreadView{.id = "ct-228", .status = CodingThreadStatus::running, .pr_tag = "#228"},
+      CodingThreadView{.id = "ct-219", .status = CodingThreadStatus::settled, .pr_tag = "#219"},
+      CodingThreadView{.id = "ct-217", .status = CodingThreadStatus::settled, .pr_tag = "#217"},
+      CodingThreadView{.id = "ct-214", .status = CodingThreadStatus::settled, .pr_tag = "#214"},
+      CodingThreadView{.id = "ct-210", .status = CodingThreadStatus::settled, .pr_tag = "#210"},
+      CodingThreadView{.id = "ct-206", .status = CodingThreadStatus::settled, .pr_tag = "#206"},
+      CodingThreadView{.id = "ct-201", .status = CodingThreadStatus::settled, .pr_tag = "#201"},
+      CodingThreadView{.id = "ct-198", .status = CodingThreadStatus::settled, .pr_tag = "#198"},
+  };
+
+  apply_showcase_coding_thread_traces(threads);
+
+  // Hero threads (#36, #221, #228, #219) carry 4-step living execution traces.
+  REQUIRE(threads[0].trace_steps.size() == 4U);
+  REQUIRE(threads[0].trace_steps.back().status == RunStepStatus::waiting_approval);
+  REQUIRE(threads[1].trace_steps.size() == 4U);
+  REQUIRE(threads[1].trace_steps.back().status == RunStepStatus::waiting_approval);
+  REQUIRE(threads[2].trace_steps.size() == 4U);
+  REQUIRE(threads[2].trace_steps.back().status == RunStepStatus::running);
+  REQUIRE(std::ranges::any_of(threads[2].trace_steps,
+                              [](const ParallelRunStep& s) { return s.icon == RunStepIcon::retry; }));
+  REQUIRE(threads[3].trace_steps.size() == 4U);
+  REQUIRE(std::ranges::all_of(threads[3].trace_steps,
+                              [](const ParallelRunStep& s) { return s.status == RunStepStatus::done; }));
+
+  for (const auto& t : threads) {
+    INFO("thread=" << t.pr_tag);
+    REQUIRE(t.elapsed_sec > 0.0F);
+    REQUIRE(t.trace_steps.size() >= 3U);
+    REQUIRE(t.trace_steps.size() <= 4U);
+    float cursor = 0.0F;
+    for (const auto& step : t.trace_steps) {
+      REQUIRE_FALSE(step.label.empty());
+      REQUIRE(step.start_offset_sec >= cursor);
+      REQUIRE(step.done_offset_sec >= step.start_offset_sec);
+      REQUIRE(step.done_offset_sec <= t.elapsed_sec);
+      cursor = step.done_offset_sec;
+    }
+    REQUIRE(t.trace_steps.back().done_offset_sec == Catch::Approx(t.elapsed_sec));
   }
 }
