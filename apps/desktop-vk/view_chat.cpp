@@ -444,6 +444,7 @@ void draw_quote_card(UiCtx& ctx,
 
 struct MeasuredItem {
   const ChatMessage* msg{nullptr};
+  MessageRender* cached_md{nullptr};
   float date_h{0.0F};
   float content_y{0.0F};
   float content_h{0.0F};
@@ -463,14 +464,147 @@ struct PendingHoverBar {
   std::uint64_t msg_hash{0ULL};
 };
 
+[[nodiscard]] MessageRender& resolve_message_render(ChatViewState& state,
+                                                    FontAtlas& atlas,
+                                                    md::MarkdownCache& md_cache,
+                                                    const md::MarkdownStyle& style,
+                                                    const ChatMessage& msg,
+                                                    float avail_w,
+                                                    float time_sec) {
+  MessageRender& entry = state.msg_cache[msg.id];
+  const std::uint64_t h = md::fnv1a_64(msg.text);
+  const std::uint64_t sh = style.style_hash();
+
+  const bool text_changed =
+      (entry.text_hash != h) || (entry.text_size != msg.text.size()) || (entry.was_streaming != msg.streaming);
+  const bool layout_changed =
+      text_changed || std::abs(entry.width - avail_w) > 0.5F || (entry.style_hash != sh) ||
+      (entry.applied_epoch != entry.layout_epoch);
+
+  if (text_changed) {
+    if (msg.streaming) {
+      // Incremental streaming parse isolated from global LRU cache.
+      entry.doc = md::parse_appended(entry.doc, msg.text, md::ParseOptions{.streaming = true});
+    } else if (entry.was_streaming) {
+      entry.doc = md::parse_appended(entry.doc, msg.text, md::ParseOptions{.streaming = false});
+    } else {
+      entry.doc = md::parse(msg.text, md::ParseOptions{.streaming = false});
+    }
+    entry.text_hash = h;
+    entry.text_size = msg.text.size();
+    entry.was_streaming = msg.streaming;
+  }
+
+  if (layout_changed) {
+    md::FontAtlasMeasurer measurer{atlas};
+    md::LayoutOptions lopt{};
+    if (!entry.code_expanded.empty()) {
+      lopt.is_code_expanded = [&entry](std::size_t bi) {
+        const auto it = entry.code_expanded.find(bi);
+        return it != entry.code_expanded.end() && it->second;
+      };
+    }
+    entry.layout = md::layout_markdown(entry.doc, style, avail_w, measurer, md_cache.layout_cache(), lopt);
+    entry.width = avail_w;
+    entry.style_hash = sh;
+    entry.applied_epoch = entry.layout_epoch;
+
+    if (msg.streaming && !state.reduce_motion && entry.layout.total_plain_bytes > entry.last_plain_bytes) {
+      entry.reveal.push_back(RevealCheckpoint{
+          .plain_end = entry.layout.total_plain_bytes,
+          .arrived_time = time_sec,
+      });
+    }
+    entry.last_plain_bytes = entry.layout.total_plain_bytes;
+  }
+
+  // Prune reveal checkpoints whose fade window has fully elapsed.
+  if (!entry.reveal.empty()) {
+    constexpr float kRevealWindow = 0.22F;
+    while (entry.reveal.size() > 1U && (time_sec - entry.reveal.front().arrived_time) > kRevealWindow) {
+      entry.reveal.erase(entry.reveal.begin());
+    }
+    if (!msg.streaming && (time_sec - entry.reveal.back().arrived_time) > kRevealWindow) {
+      entry.reveal.clear();
+    }
+  }
+
+  return entry;
+}
+
+[[nodiscard]] md::PaintOptions build_message_paint_options(ChatViewState& state,
+                                                           MessageRender& cached,
+                                                           const ChatMessage& msg,
+                                                           float item_content_y,
+                                                           float body_offset_in_item,
+                                                           float time_sec) {
+  md::PaintOptions opts{};
+  opts.doc_key = widget_id(msg.id);
+  opts.on_toggle_code_collapse = [&cached](std::size_t bi) {
+    cached.code_expanded[bi] = !cached.code_expanded[bi];
+    ++cached.layout_epoch;
+  };
+  opts.get_table_scroll_x = [&cached](std::size_t bi) -> float {
+    const auto it = cached.table_scroll_x.find(bi);
+    return it != cached.table_scroll_x.end() ? it->second : 0.0F;
+  };
+  opts.set_table_scroll_x = [&cached](std::size_t bi, float sx) {
+    cached.table_scroll_x[bi] = sx;
+  };
+  opts.on_jump_footnote = [&state, &cached, item_content_y, body_offset_in_item](std::string_view label) {
+    for (std::size_t bi = 0U; bi < cached.layout.blocks.size(); ++bi) {
+      if (cached.layout.blocks[bi]->footnote_label == label) {
+        state.scroll.scroll_to(item_content_y + body_offset_in_item + cached.layout.block_y[bi] - 24.0F, false);
+        break;
+      }
+    }
+  };
+  if (!state.reduce_motion && !cached.reveal.empty()) {
+    opts.byte_alpha = [&cached, time_sec](std::uint32_t byte_pos) -> float {
+      constexpr float kFadeSec = 0.16F;
+      for (const auto& cp : cached.reveal) {
+        if (byte_pos < cp.plain_end) {
+          const float age = std::max(0.0F, time_sec - cp.arrived_time);
+          return std::clamp(age / kFadeSec, 0.0F, 1.0F);
+        }
+      }
+      return 1.0F;
+    };
+  }
+  return opts;
+}
+
+void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_x, float origin_y) {
+  const float pulse = 0.32F + 0.68F * std::abs(std::sin(ctx.time_sec * 4.5F));
+  float cx = origin_x;
+  float cy = origin_y;
+  float ch = ctx.atlas.metrics(type::body, FontStyle::regular).line_height * 0.85F;
+
+  for (std::size_t bi = layout.blocks.size(); bi > 0U; --bi) {
+    const auto& blk = *layout.blocks[bi - 1U];
+    for (std::size_t ri = blk.runs.size(); ri > 0U; --ri) {
+      const auto& r = blk.runs[ri - 1U];
+      if (r.selectable) {
+        cx = origin_x + r.box.x + r.box.w + 2.0F;
+        cy = origin_y + layout.block_y[bi - 1U] + r.box.y + 1.0F;
+        ch = std::max(12.0F, r.box.h - 2.0F);
+        ctx.dl.rect(Rect{cx, cy, 2.0F, ch}, 1.0F, ctx.theme.accent.with_alpha(pulse));
+        return;
+      }
+    }
+  }
+  ctx.dl.rect(Rect{cx, cy + 2.0F, 2.0F, ch}, 1.0F, ctx.theme.accent.with_alpha(pulse));
+}
+
 [[nodiscard]] MeasuredItem measure_timeline_item(FontAtlas& atlas,
                                                  MotionStore* motion,
                                                  md::MarkdownCache& md_cache,
                                                  const md::MarkdownStyle& agent_md_style,
                                                  const md::MarkdownStyle& user_md_style,
                                                  const ChatMessage& msg,
-                                                 const ChatViewState& state,
-                                                 float col_w) {
+                                                 ChatViewState& state,
+                                                 float col_w,
+                                                 float time_sec) {
   MeasuredItem item{};
   item.msg = &msg;
   item.date_h = msg.date_group.empty() ? 0.0F : 32.0F;
@@ -482,11 +616,12 @@ struct PendingHoverBar {
     if (!msg.quoted_text.empty()) {
       item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_bubble_w - kPadX * 2.0F);
     }
-    const auto& doc = md_cache.get_or_parse(msg.text);
-    const auto md_box = md::measure_markdown_box(atlas, doc, user_md_style, max_bubble_w - kPadX * 2.0F);
-    const float inner_w = std::max(md_box.width, item.quote.width);
+    MessageRender& cached =
+        resolve_message_render(state, atlas, md_cache, user_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec);
+    item.cached_md = &cached;
+    const float inner_w = std::max(cached.layout.width, item.quote.width);
     item.bubble_w = std::clamp(inner_w + kPadX * 2.0F, 72.0F, max_bubble_w);
-    const float body_h = std::max(md_box.height, 18.0F);
+    const float body_h = std::max(cached.layout.height, 18.0F);
     item.bubble_h = kPadY * 2.0F + (item.quote.height > 0.0F ? item.quote.height + 8.0F : 0.0F) + body_h;
     const float reply_h = msg.reply_count > 0U ? 22.0F : 0.0F;
     item.content_h = item.bubble_h + reply_h + 12.0F;
@@ -500,12 +635,19 @@ struct PendingHoverBar {
     if (!msg.quoted_text.empty()) {
       item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_bubble_w - kPadX * 2.0F);
     }
-    const auto& doc = md_cache.get_or_parse(msg.text);
-    const auto md_box = md::measure_markdown_box(atlas, doc, agent_md_style, max_bubble_w - kPadX * 2.0F);
-    const float inner_w = std::max(md_box.width, item.quote.width);
+    MessageRender& cached =
+        resolve_message_render(state, atlas, md_cache, agent_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec);
+    item.cached_md = &cached;
+    const float inner_w = std::max(cached.layout.width, item.quote.width);
     item.bubble_w = std::clamp(inner_w + kPadX * 2.0F, 128.0F, max_bubble_w);
-    const float body_h = std::max(md_box.height, 18.0F);
-    item.bubble_h = kPadY * 2.0F + (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
+    const float body_h = std::max(cached.layout.height, 18.0F);
+    const float raw_bubble_h = kPadY * 2.0F + (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
+    if (msg.streaming && motion != nullptr && !state.reduce_motion) {
+      item.bubble_h =
+          motion->spring(widget_id("chat.stream.h", widget_id(msg.id)), raw_bubble_h, kSpringCrisp, true);
+    } else {
+      item.bubble_h = raw_bubble_h;
+    }
     const float telemetry_h = msg.ctx_used_tokens > 0U ? 16.0F : 0.0F;
     const float reactions_h = msg.reactions.empty() ? 0.0F : 26.0F;
     item.content_h = 22.0F + item.bubble_h + telemetry_h + reactions_h + 12.0F;
@@ -1029,9 +1171,10 @@ void render_chat_view(UiCtx& ctx,
     }
   }
 
-  // Reset scroll pinning cleanly when switching rooms.
+  // Reset scroll pinning and per-message layout cache cleanly when switching rooms.
   if (state.last_conversation_id != snap.active_conversation_id) {
     state.last_conversation_id = snap.active_conversation_id;
+    state.msg_cache.clear();
     state.scroll.scroll_to_bottom(true);
     state.quick_prompt_menu_open = false;
   }
@@ -1126,8 +1269,8 @@ void render_chat_view(UiCtx& ctx,
     if (!matches_search(msg, search_query)) {
       continue;
     }
-    MeasuredItem m =
-        measure_timeline_item(ctx.atlas, ctx.motion, md_cache, agent_md_style, user_md_style, msg, state, col_max_w);
+    MeasuredItem m = measure_timeline_item(
+        ctx.atlas, ctx.motion, md_cache, agent_md_style, user_md_style, msg, state, col_max_w, ctx.time_sec);
     cursor_y += m.date_h;
     m.content_y = cursor_y;
     cursor_y += m.content_h;
@@ -1196,8 +1339,11 @@ void render_chat_view(UiCtx& ctx,
           body_y += item.quote.height + 8.0F;
         }
 
-        const auto& doc = md_cache.get_or_parse(msg.text);
-        md::render_markdown(ctx, doc, user_md_style, bubble.x + 15.0F, body_y, bubble.w - 30.0F);
+        if (item.cached_md != nullptr) {
+          const auto paint_opts = build_message_paint_options(
+              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
+          md::paint_markdown(ctx, item.cached_md->layout, user_md_style, bubble.x + 15.0F, body_y, paint_opts);
+        }
 
         // Muted timestamp optically aligned to left of bubble bottom line
         if (!msg.timestamp_label.empty()) {
@@ -1321,8 +1467,16 @@ void render_chat_view(UiCtx& ctx,
           body_y += item.quote.height + 10.0F;
         }
 
-        const auto& doc = md_cache.get_or_parse(msg.text);
-        md::render_markdown(ctx, doc, agent_md_style, bubble.x + 16.0F, body_y, bubble.w - 32.0F);
+        if (item.cached_md != nullptr) {
+          const auto paint_opts = build_message_paint_options(
+              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
+          ctx.push_clip(bubble);
+          md::paint_markdown(ctx, item.cached_md->layout, agent_md_style, bubble.x + 16.0F, body_y, paint_opts);
+          if (msg.streaming) {
+            draw_streaming_caret(ctx, item.cached_md->layout, bubble.x + 16.0F, body_y);
+          }
+          ctx.pop_clip();
+        }
 
         // Hover zone covers bubble + top floating bar margin + bottom-right copy icon (smooth opacity fade)
         const std::uint64_t msg_hash = widget_id(msg.id);
@@ -2041,24 +2195,44 @@ void render_chat_view(UiCtx& ctx,
   }
 
   if (!state.scroll.is_at_bottom(12.0F)) {
-    const float fab_size = 34.0F;
-    const float fab_x = std::min(area.x + area.w - fab_size - 16.0F, col_x + col_max_w - fab_size);
-    const float fab_y = bottom_stack_top - fab_size - 10.0F;
-    const Rect fab{fab_x, fab_y, fab_size, fab_size};
-    const bool hov = ctx.is_hovered(fab);
-    const float fab_hov = ctx.smooth(widget_id("chat.scroll_fab"), hov ? 1.0F : 0.0F, 18.0F);
-    whisper_shadow(ctx, fab, fab_size * 0.5F);
-    ctx.dl.circle(fab.center_x(),
-                  fab.center_y(),
-                  fab_size * 0.5F,
-                  lerp_color(th.raised, th.hover, fab_hov),
-                  th.line,
-                  1.0F);
-    ctx.dl.icon(IconKind::arrow_down, fab.center_x(), fab.center_y(), 14.0F, th.text);
-    if (hov) {
-      ctx.set_tooltip(fab, "Jump to latest");
+    const bool any_streaming = snap.busy || std::ranges::any_of(snap.messages, [](const ChatMessage& m) {
+                                 return m.streaming;
+                               });
+    if (any_streaming) {
+      constexpr std::string_view kNewLabel = "New content";
+      const float lw = ctx.atlas.measure_text(kNewLabel, type::meta, FontStyle::semibold);
+      const float pill_w = lw + 34.0F;
+      const float pill_h = 30.0F;
+      const float pill_x = std::min(area.x + area.w - pill_w - 16.0F, col_x + col_max_w - pill_w);
+      const float pill_y = bottom_stack_top - pill_h - 10.0F;
+      const Rect pill{pill_x, pill_y, pill_w, pill_h};
+      const bool hov = ctx.is_hovered(pill);
+      const float hov_t = ctx.smooth(widget_id("chat.scroll_fab"), hov ? 1.0F : 0.0F, 18.0F);
+      whisper_shadow(ctx, pill, pill_h * 0.5F);
+      ctx.dl.pill(pill, lerp_color(th.accent, th.accent_hover, hov_t));
+      ctx.dl.icon(IconKind::arrow_down, pill.x + 14.0F, pill.center_y(), 12.5F, th.on_accent);
+      ctx.atlas.draw_text_centered_y(ctx.dl, pill.x + 24.0F, pill.y, pill.h, kNewLabel, type::meta, th.on_accent, FontStyle::semibold);
+      ctx.add_hit(pill, [&state]() { state.scroll.scroll_to_bottom(false); }, CursorKind::pointer);
+    } else {
+      const float fab_size = 34.0F;
+      const float fab_x = std::min(area.x + area.w - fab_size - 16.0F, col_x + col_max_w - fab_size);
+      const float fab_y = bottom_stack_top - fab_size - 10.0F;
+      const Rect fab{fab_x, fab_y, fab_size, fab_size};
+      const bool hov = ctx.is_hovered(fab);
+      const float fab_hov = ctx.smooth(widget_id("chat.scroll_fab"), hov ? 1.0F : 0.0F, 18.0F);
+      whisper_shadow(ctx, fab, fab_size * 0.5F);
+      ctx.dl.circle(fab.center_x(),
+                    fab.center_y(),
+                    fab_size * 0.5F,
+                    lerp_color(th.raised, th.hover, fab_hov),
+                    th.line,
+                    1.0F);
+      ctx.dl.icon(IconKind::arrow_down, fab.center_x(), fab.center_y(), 14.0F, th.text);
+      if (hov) {
+        ctx.set_tooltip(fab, "Jump to latest");
+      }
+      ctx.add_hit(fab, [&state]() { state.scroll.scroll_to_bottom(false); }, CursorKind::pointer);
     }
-    ctx.add_hit(fab, [&state]() { state.scroll.scroll_to_bottom(false); }, CursorKind::pointer);
   }
 
   // -------------------------------------------------------------------------

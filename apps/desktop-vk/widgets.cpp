@@ -70,12 +70,13 @@ constexpr float kPi = 3.14159265F;
 // ---------------------------------------------------------------------------
 
 void ScrollState::set_bounds(float content_height, float viewport_height) noexcept {
+  const float prev_max = max_y;
   const float next_max = std::max(0.0F, content_height - viewport_height);
-  const bool settled = std::abs(target_y - scroll_y) < 1.0F && std::abs(velocity_y) < 4.0F;
   max_y = next_max;
   if (pinned_to_bottom) {
     target_y = max_y;
-    if (settled) {
+    // Snap immediately on first layout (from 0) or when shrinking; ease smoothly when growing (e.g. streaming).
+    if ((prev_max <= 0.5F && scroll_y <= 0.5F) || max_y < scroll_y) {
       scroll_y = max_y;
       velocity_y = 0.0F;
     }
@@ -150,6 +151,10 @@ void ScrollState::step(float dt_sec) noexcept {
 
 bool ScrollState::is_at_bottom(float tolerance) const noexcept {
   return max_y <= 0.5F || scroll_y >= max_y - tolerance;
+}
+
+bool ScrollState::is_animating() const noexcept {
+  return std::abs(target_y - scroll_y) > 0.25F || std::abs(velocity_y) > 2.0F;
 }
 
 // ---------------------------------------------------------------------------

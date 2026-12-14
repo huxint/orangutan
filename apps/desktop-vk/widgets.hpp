@@ -80,6 +80,7 @@ struct ScrollState {
   void step(float dt_sec) noexcept;
 
   [[nodiscard]] bool is_at_bottom(float tolerance = 8.0F) const noexcept;
+  [[nodiscard]] bool is_animating() const noexcept;
   [[nodiscard]] bool can_scroll() const noexcept {
     return max_y > 0.5F;
   }

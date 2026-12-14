@@ -23,6 +23,29 @@ inline constexpr std::uint64_t kChatComposerFocusId = widget_id("chat.composer")
 /// Stable widget focus ID for the in-chat message search input.
 inline constexpr std::uint64_t kChatSearchFocusId = widget_id("chat.search");
 
+/// Arrival checkpoint for streaming glyph fade-in (plain-text bytes up to `plain_end` arrived at `arrived_time`).
+struct RevealCheckpoint {
+  std::uint32_t plain_end{0};
+  float arrived_time{0.0F};
+};
+
+/// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
+struct MessageRender {
+  std::uint64_t text_hash{0};
+  std::size_t text_size{0};
+  bool was_streaming{false};
+  std::uint64_t style_hash{0};
+  float width{0.0F};
+  std::uint64_t layout_epoch{0};
+  std::uint64_t applied_epoch{0};
+  md::Document doc{};
+  md::DocLayout layout{};
+  std::vector<RevealCheckpoint> reveal{};
+  std::uint32_t last_plain_bytes{0};
+  std::unordered_map<std::size_t, bool> code_expanded{};
+  std::unordered_map<std::size_t, float> table_scroll_x{};
+};
+
 /// Persistent view state for the main conversation timeline and composer.
 struct ChatViewState {
   ScrollState scroll{.pinned_to_bottom = true};
@@ -33,8 +56,10 @@ struct ChatViewState {
   std::string replying_to_text{};
   std::unordered_set<std::string> expanded_exchanges{};
   std::unordered_map<std::string, ParallelRunUiState> parallel_runs{};
+  std::unordered_map<std::string, MessageRender> msg_cache{};
   bool quick_prompt_menu_open{false};
   bool inspector_open{true};
+  bool reduce_motion{false};
   std::string last_conversation_id{};
   std::array<float, 6> pet_bounces{};
 };

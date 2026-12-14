@@ -749,7 +749,7 @@ struct VisualCodeToken {
 struct VisualCodeLine {
   std::size_t source_line_1based{0};  ///< 1-based line number on first wrapped line, 0 on continuation lines.
   char diff_sign{' '};                ///< '+', '-', or ' '.
-  std::vector<VisualCodeToken> tokens;
+  std::vector<VisualCodeToken> tokens{};
 };
 
 [[nodiscard]] std::vector<VisualCodeLine>
