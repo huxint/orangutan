@@ -17,44 +17,7 @@
 
 namespace orangutan::vkui::md {
 
-/// Pure text-measurement interface so Markdown and Math layout run independently of FreeType/Vulkan in tests.
-class TextMeasurer {
-public:
-  virtual ~TextMeasurer() = default;
-  [[nodiscard]] virtual float advance(std::string_view utf8, float pt, FontStyle style) = 0;
-  [[nodiscard]] virtual FontMetrics metrics(float pt, FontStyle style) = 0;
-
-  // OpenType MATH queries with deterministic STIX-proportional defaults for pure unit tests.
-  [[nodiscard]] virtual MathConstants math_constants(float pt) {
-    return MathConstants::default_for_pt(pt);
-  }
-  [[nodiscard]] virtual std::uint32_t math_glyph_for_codepoint(char32_t cp, int /*script_level*/) {
-    return static_cast<std::uint32_t>(cp);
-  }
-  [[nodiscard]] virtual MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float pt) {
-    const float adv = pt * 0.56F;
-    return MathGlyphMetrics{
-        .glyph_id = glyph_id,
-        .advance = adv,
-        .ascent = pt * 0.68F,
-        .descent = pt * 0.18F,
-        .ink_top = pt * 0.68F,
-        .ink_bottom = -pt * 0.18F,
-        .x_min = 0.0F,
-        .x_max = adv,
-        .italic_correction = 0.0F,
-        .top_accent_x = adv * 0.5F,
-    };
-  }
-  [[nodiscard]] virtual std::vector<MathGlyphVariant>
-  math_glyph_variants(std::uint32_t glyph_id, float pt, bool /*vertical*/) {
-    return {MathGlyphVariant{.glyph_id = glyph_id, .advance = pt * 0.94F}};
-  }
-  [[nodiscard]] virtual MathGlyphAssembly
-  math_glyph_assembly(std::uint32_t /*glyph_id*/, float /*pt*/, bool /*vertical*/) {
-    return {};
-  }
-};
+using TextMeasurer = orangutan::vkui::TextMeasurer;
 
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
 struct MarkdownStyle {

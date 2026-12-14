@@ -21,6 +21,7 @@
 #include "markdown_ast.hpp"
 #include "markdown_layout.hpp"
 #include "math_ast.hpp"
+#include "math_layout.hpp"
 #include "motion.hpp"
 #include "settings_registry.hpp"
 #include "text_editor.hpp"
@@ -1872,7 +1873,7 @@ TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary ac
 
 namespace {
 
-class FixedAdvanceMeasurer final : public md::TextMeasurer {
+class FixedAdvanceMeasurer : public md::TextMeasurer {
 public:
   float advance(std::string_view utf8, float pt, orangutan::vkui::FontStyle) override {
     const float scale = pt / 14.0F;
@@ -2326,5 +2327,146 @@ TEST_CASE("TeX math parser builds accurate ASTs for fractions, scripts, matrices
 
     const MathDocument d3 = parse_math("}}}\\right)\\end{pmatrix}\\");
     REQUIRE_FALSE(d3.body.empty());
+  }
+}
+
+namespace {
+
+/// Measurer with realistic discrete variants and 3-part vertical assembly for `(` / `)` / `√`.
+class FakeMathAssemblyMeasurer final : public FixedAdvanceMeasurer {
+public:
+  static constexpr std::uint32_t kVariantBase = 0x1000000U;
+  static constexpr std::uint32_t kAssemblyBase = 0x2000000U;
+
+  std::vector<orangutan::vkui::MathGlyphVariant>
+  math_glyph_variants(std::uint32_t glyph_id, float pt, bool vertical) override {
+    if (vertical && (glyph_id == U'(' || glyph_id == U')' || glyph_id == U'\u221A')) {
+      return {
+          {.glyph_id = glyph_id, .advance = pt * 1.0F},
+          {.glyph_id = kVariantBase + glyph_id, .advance = pt * 1.8F},
+      };
+    }
+    return FixedAdvanceMeasurer::math_glyph_variants(glyph_id, pt, vertical);
+  }
+
+  orangutan::vkui::MathGlyphAssembly
+  math_glyph_assembly(std::uint32_t glyph_id, float pt, bool vertical) override {
+    if (vertical && (glyph_id == U'(' || glyph_id == U')' || glyph_id == U'\u221A')) {
+      return orangutan::vkui::MathGlyphAssembly{
+          .parts =
+              {
+                  {.glyph_id = kAssemblyBase + 1U, .start_connector = 0.0F, .end_connector = pt * 0.25F, .full_advance = pt * 1.2F, .is_extender = false},
+                  {.glyph_id = kAssemblyBase + 2U, .start_connector = pt * 0.50F, .end_connector = pt * 0.50F, .full_advance = pt * 1.0F, .is_extender = true},
+                  {.glyph_id = kAssemblyBase + 3U, .start_connector = pt * 0.25F, .end_connector = 0.0F, .full_advance = pt * 1.2F, .is_extender = false},
+              },
+          .italic_correction = 0.0F,
+      };
+    }
+    return {};
+  }
+
+  orangutan::vkui::MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float pt) override {
+    if (glyph_id >= kAssemblyBase) {
+      const float h = (glyph_id == kAssemblyBase + 2U) ? (pt * 1.0F) : (pt * 1.2F);
+      return {.glyph_id = glyph_id, .advance = pt * 0.5F, .ascent = h, .descent = 0.0F, .ink_top = h, .ink_bottom = 0.0F, .x_min = 0.0F, .x_max = pt * 0.5F, .top_accent_x = pt * 0.25F};
+    }
+    if (glyph_id >= kVariantBase) {
+      return {.glyph_id = glyph_id, .advance = pt * 0.55F, .ascent = pt * 1.25F, .descent = pt * 0.55F, .ink_top = pt * 1.25F, .ink_bottom = -pt * 0.55F, .x_min = 0.0F, .x_max = pt * 0.55F, .top_accent_x = pt * 0.275F};
+    }
+    return FixedAdvanceMeasurer::math_glyph_metrics(glyph_id, pt);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("TeX math box-model layout satisfies OpenType MATH geometry, spacing, and assembly contracts",
+          "[unit][desktop-core][math][layout]") {
+  using namespace orangutan::vkui;
+  using namespace orangutan::vkui::math;
+
+  FakeMathAssemblyMeasurer measurer;
+  constexpr float kPt = 16.0F;
+  const MathConstants mc = measurer.math_constants(kPt);
+
+  SECTION("Fractions center the bar on math axis and separate numerator/denominator vertically") {
+    const MathLayoutResult disp = layout_math("\\frac{a}{b}", kPt, /*display_mode=*/true, measurer);
+    const MathLayoutResult inl = layout_math("\\frac{a}{b}", kPt, /*display_mode=*/false, measurer);
+
+    REQUIRE(disp.body.rules.size() == 1U);
+    const Rect bar = disp.body.rules[0];
+    const float bar_center_y = bar.y + bar.h * 0.5F;
+    REQUIRE(bar_center_y == Catch::Approx(-mc.axis_height).margin(0.05F));
+
+    REQUIRE(disp.body.glyphs.size() == 2U);
+    const auto& g_num = disp.body.glyphs[0];
+    const auto& g_den = disp.body.glyphs[1];
+    // Y-down coordinates: numerator baseline is strictly above bar top; denominator strictly below bar bottom.
+    REQUIRE(g_num.baseline_y < bar.y);
+    REQUIRE(g_den.baseline_y > bar.y + bar.h);
+
+    // Display fraction uses larger child pt (text style) than inline fraction (script style).
+    REQUIRE(disp.body.height() > inl.body.height());
+    REQUIRE(g_num.pt > inl.body.glyphs[0].pt);
+  }
+
+  SECTION("Display large operators stack limits vertically while inline and \\nolimits place side scripts") {
+    const MathLayoutResult disp = layout_math("\\sum_{i}^{n}", kPt, true, measurer);
+    const MathLayoutResult inl = layout_math("\\sum_{i}^{n}", kPt, false, measurer);
+    const MathLayoutResult nolim = layout_math("\\sum\\nolimits_{i}^{n}", kPt, true, measurer);
+
+    REQUIRE(disp.body.glyphs.size() == 3U);
+    const auto& d_op = disp.body.glyphs[0];
+    const auto& d_sup = disp.body.glyphs[1];
+    const auto& d_sub = disp.body.glyphs[2];
+    REQUIRE(d_sup.baseline_y < d_op.baseline_y);
+    REQUIRE(d_sub.baseline_y > d_op.baseline_y);
+
+    // Inline and \nolimits place superscript & subscript to the right of the operator.
+    REQUIRE(inl.body.glyphs.size() == 3U);
+    REQUIRE(inl.body.glyphs[1].x > inl.body.glyphs[0].x);
+    REQUIRE(inl.body.glyphs[2].x > inl.body.glyphs[0].x);
+    REQUIRE(nolim.body.glyphs[1].x > nolim.body.glyphs[0].x);
+    REQUIRE(disp.body.height() > inl.body.height());
+  }
+
+  SECTION("TeX binary-to-unary minus rule and relational spacing produce exact mu differences") {
+    const float mu = kPt / 18.0F;
+    const MathLayoutResult unary = layout_math("-x", kPt, true, measurer);
+    const MathLayoutResult binary = layout_math("a-x", kPt, true, measurer);
+    const MathLayoutResult single = layout_math("a", kPt, true, measurer);
+    // Binary '-' adds 4mu before and 4mu after (8mu total), while unary '-x' adds 0mu.
+    REQUIRE(binary.body.width - single.body.width - unary.body.width == Catch::Approx(8.0F * mu).margin(0.1F));
+
+    const MathLayoutResult rel = layout_math("x=y", kPt, true, measurer);
+    const MathLayoutResult ord3 = layout_math("xay", kPt, true, measurer);
+    // Relation '=' adds 5mu before and 5mu after (10mu total).
+    REQUIRE(rel.body.width - ord3.body.width == Catch::Approx(10.0F * mu).margin(0.1F));
+  }
+
+  SECTION("Tall matrices trigger multi-part vertical glyph assembly and radicals draw covering vinculum") {
+    const MathLayoutResult mat = layout_math("\\begin{pmatrix} a \\\\ b \\\\ c \\\\ d \\end{pmatrix}", kPt, true, measurer);
+    // 4 inner glyphs + assembled left & right parens (each >= 3 parts) -> >= 10 total glyphs.
+    REQUIRE(mat.body.glyphs.size() >= 10U);
+    REQUIRE(mat.body.height() > kPt * 3.5F);
+
+    const MathLayoutResult rad = layout_math("\\sqrt[3]{\\frac{a}{b}}", kPt, true, measurer);
+    // Must contain both fraction bar and radical vinculum bar above the radicand.
+    REQUIRE(rad.body.rules.size() == 2U);
+    const Rect& frac_bar = rad.body.rules[0];
+    const Rect& vinc = rad.body.rules[1];
+    REQUIRE(vinc.y < frac_bar.y);
+    REQUIRE(vinc.w >= frac_bar.w);
+  }
+
+  SECTION("Unsupported commands render as error runs with wavy underlines and \\tag extracts cleanly") {
+    const MathLayoutResult res = layout_math("x + \\unknowncmd \\tag{42}", kPt, true, measurer);
+    REQUIRE(res.has_tag);
+    REQUIRE(res.tag.glyphs.size() == 4U);  // '(', '4', '2', ')'
+
+    REQUIRE(res.body.text_runs.size() == 1U);
+    REQUIRE(res.body.text_runs[0].is_error);
+    REQUIRE(res.body.text_runs[0].utf8 == "\\unknowncmd");
+    REQUIRE(res.body.wavy_lines.size() == 1U);
+    REQUIRE(res.body.wavy_lines[0].w == Catch::Approx(res.body.text_runs[0].width));
   }
 }

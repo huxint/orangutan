@@ -65,6 +65,7 @@ target("test-desktop-core")
         path.join(root, "apps/desktop-vk/markdown_ast.cpp"),
         path.join(root, "apps/desktop-vk/markdown_layout.cpp"),
         path.join(root, "apps/desktop-vk/math_ast.cpp"),
+        path.join(root, "apps/desktop-vk/math_layout.cpp"),
         path.join(root, "apps/desktop-vk/settings_registry.cpp"),
         path.join(root, "apps/desktop-vk/text_editor.cpp"),
         path.join(root, "apps/desktop-vk/text_shaping.cpp")
