@@ -8,6 +8,7 @@
 #include <ranges>
 #include <utility>
 
+#include "math_layout.hpp"
 #include "text_shaping.hpp"
 
 namespace orangutan::vkui::md {
@@ -239,6 +240,7 @@ struct FlowAtom {
   float pad_x{0.0F};
   bool is_space{false};
   bool is_newline{false};
+  std::shared_ptr<math::MathBox> math_box{};
 };
 
 struct FlowRun {
@@ -249,14 +251,81 @@ struct FlowRun {
   std::string url{};
   float width{0.0F};
   float pad_x{0.0F};
+  std::shared_ptr<math::MathBox> math_box{};
 };
 
 struct FlowLine {
-  std::vector<FlowRun> runs;
+  std::vector<FlowRun> runs{};
   float width{0.0F};
   float height{0.0F};
+  float extra_above{0.0F};
+  float extra_below{0.0F};
   bool explicit_break{false};
 };
+
+/// Emit a laid-out `math::MathBox` into `out` at `(origin_x, baseline_y)` in block-local coordinates.
+void emit_math_box(LaidBlock& out,
+                   const math::MathBox& mbox,
+                   float origin_x,
+                   float baseline_y,
+                   Color ink_color,
+                   Color error_color,
+                   std::uint32_t plain_begin,
+                   std::uint32_t plain_end,
+                   std::uint8_t scroll_group) {
+  out.math_glyphs.reserve(out.math_glyphs.size() + mbox.glyphs.size());
+  for (const auto& g : mbox.glyphs) {
+    out.math_glyphs.push_back(LaidMathGlyph{
+        .glyph_id = g.glyph_id,
+        .x = origin_x + g.x,
+        .baseline_y = baseline_y + g.baseline_y,
+        .pt = g.pt,
+        .color = ink_color,
+        .plain_begin = plain_begin,
+        .plain_end = plain_end,
+        .scroll_group = scroll_group,
+    });
+  }
+  for (const auto& t : mbox.text_runs) {
+    out.runs.push_back(LaidRun{
+        .box = Rect{origin_x + t.x, baseline_y + t.baseline_y - t.pt * 0.9F, t.width, t.pt * 1.25F},
+        .baseline = baseline_y + t.baseline_y,
+        .pt = t.pt,
+        .font = t.style,
+        .role = RunRole::math_text,
+        .color = t.is_error ? error_color : ink_color,
+        .text = t.utf8,
+        .plain_begin = plain_begin,
+        .plain_end = plain_end,
+        .selectable = false,
+        .scroll_group = scroll_group,
+    });
+  }
+  for (const Rect& r : mbox.rules) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::rect,
+        .rect = r.translated(origin_x, baseline_y),
+        .fill = ink_color,
+        .scroll_group = scroll_group,
+    });
+  }
+  for (const Rect& w : mbox.wavy_lines) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::wavy_underline,
+        .rect = w.translated(origin_x, baseline_y),
+        .fill = error_color.with_alpha(0.78F),
+        .scroll_group = scroll_group,
+    });
+  }
+}
+
+[[nodiscard]] Color math_error_color(const MarkdownStyle& style) noexcept {
+  if (style.on_accent) {
+    return hex(0xFDE047);
+  }
+  const bool dark_surface = style.text.r > 0.5F;
+  return dark_surface ? hex(0xFB7185) : hex(0xDC2626);
+}
 
 void append_broken_chunks(TextMeasurer& measurer,
                           std::vector<FlowAtom>& atoms,
@@ -353,6 +422,23 @@ void append_broken_chunks(TextMeasurer& measurer,
           .url = span.text,
           .width = tw + 4.0F,
           .pad_x = 2.0F,
+      });
+      continue;
+    }
+
+    if (span.kind == InlineKind::math_inline) {
+      constexpr float kMathPadX = 2.0F;
+      const float math_pt = font_size * 1.07F;
+      auto res = math::layout_math(span.text, math_pt, /*display_mode=*/false, measurer);
+      auto box_ptr = std::make_shared<math::MathBox>(std::move(res.body));
+      atoms.push_back(FlowAtom{
+          .kind = InlineKind::math_inline,
+          .style = base_style,
+          .font_size = math_pt,
+          .text = span.text,
+          .width = box_ptr->width + kMathPadX * 2.0F,
+          .pad_x = kMathPadX,
+          .math_box = std::move(box_ptr),
       });
       continue;
     }
@@ -455,8 +541,9 @@ void append_broken_chunks(TextMeasurer& measurer,
   return atoms;
 }
 
-void push_atom_to_line(FlowLine& line, const FlowAtom& atom) {
-  if (!line.runs.empty() && atom.kind != InlineKind::inline_code && atom.kind != InlineKind::footnote_ref) {
+void push_atom_to_line(FlowLine& line, const FlowAtom& atom, float base_lh, float base_baseline) {
+  if (!line.runs.empty() && atom.kind != InlineKind::inline_code && atom.kind != InlineKind::footnote_ref &&
+      atom.kind != InlineKind::math_inline) {
     FlowRun& prev = line.runs.back();
     if (prev.kind == atom.kind && prev.style == atom.style && prev.url == atom.url &&
         std::abs(prev.font_size - atom.font_size) < 0.01F) {
@@ -466,6 +553,13 @@ void push_atom_to_line(FlowLine& line, const FlowAtom& atom) {
       return;
     }
   }
+  if (atom.kind == InlineKind::math_inline && atom.math_box) {
+    const float avail_above = std::max(0.0F, base_baseline - 2.0F);
+    const float avail_below = std::max(0.0F, (base_lh - base_baseline) - 2.0F);
+    line.extra_above = std::max(line.extra_above, std::max(0.0F, atom.math_box->ascent - avail_above));
+    line.extra_below = std::max(line.extra_below, std::max(0.0F, atom.math_box->descent - avail_below));
+    line.height = base_lh + line.extra_above + line.extra_below;
+  }
   line.runs.push_back(FlowRun{
       .kind = atom.kind,
       .style = atom.style,
@@ -474,6 +568,7 @@ void push_atom_to_line(FlowLine& line, const FlowAtom& atom) {
       .url = atom.url,
       .width = atom.width,
       .pad_x = atom.pad_x,
+      .math_box = atom.math_box,
   });
   line.width += atom.width;
 }
@@ -481,7 +576,8 @@ void push_atom_to_line(FlowLine& line, const FlowAtom& atom) {
 void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
   while (!line.runs.empty()) {
     FlowRun& back = line.runs.back();
-    if (back.kind == InlineKind::inline_code || back.kind == InlineKind::footnote_ref) {
+    if (back.kind == InlineKind::inline_code || back.kind == InlineKind::footnote_ref ||
+        back.kind == InlineKind::math_inline) {
       break;
     }
     const std::size_t orig = back.text.size();
@@ -511,6 +607,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
   const float eff_w = std::max(kMinLayoutWidth, max_width);
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
   const float base_lh = std::max(base_m.line_height, font_size * 1.48F);
+  const float base_baseline = base_m.baseline_offset_for_center(base_lh);
 
   std::vector<FlowLine> lines;
   if (spans.empty()) {
@@ -542,7 +639,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
         continue;
       }
     }
-    push_atom_to_line(cur, atom);
+    push_atom_to_line(cur, atom, base_lh, base_baseline);
   }
 
   trim_trailing_space(measurer, cur);
@@ -575,6 +672,11 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
       cur_w += measurer.advance("[" + span.text + "]", fn_pt, FontStyle::semibold) + 4.0F;
       continue;
     }
+    if (span.kind == InlineKind::math_inline) {
+      cur_w += math::layout_math(span.text, font_size * 1.07F, false, measurer).body.width + 4.0F;
+      continue;
+    }
+
     if (span.kind == InlineKind::inline_code) {
       cur_w += measurer.advance(span.text, code_pt, FontStyle::mono) + 10.0F;
     } else {
@@ -618,6 +720,7 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
   }
 
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
+  const float base_lh = std::max(base_m.line_height, font_size * 1.48F);
   const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
   const FontMetrics code_m = measurer.metrics(code_pt, FontStyle::mono);
 
@@ -637,14 +740,39 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
     } else if (align == ColumnAlign::right) {
       rx = origin_x + std::max(0.0F, max_width - line.width);
     }
-    const float baseline_y = cur_y + base_m.baseline_offset_for_center(line.height);
+    const float baseline_y = cur_y + line.extra_above + base_m.baseline_offset_for_center(base_lh);
 
     for (const FlowRun& run : line.runs) {
       const auto p_begin = static_cast<std::uint32_t>(out.plain.size());
       out.plain.append(run.text);
       const auto p_end = static_cast<std::uint32_t>(out.plain.size());
 
-      if (run.kind == InlineKind::inline_code) {
+      if (run.kind == InlineKind::math_inline && run.math_box) {
+        const float box_top = std::min(cur_y, baseline_y - run.math_box->ascent - 1.0F);
+        const float box_bot = std::max(cur_y + line.height, baseline_y + run.math_box->descent + 1.0F);
+        emit_math_box(out,
+                      *run.math_box,
+                      rx + run.pad_x,
+                      baseline_y,
+                      md_style.text,
+                      math_error_color(md_style),
+                      p_begin,
+                      p_end,
+                      scroll_group);
+        out.runs.push_back(LaidRun{
+            .box = Rect{rx, box_top, run.width, std::max(1.0F, box_bot - box_top)},
+            .baseline = baseline_y,
+            .pt = run.font_size,
+            .font = run.style,
+            .role = RunRole::math_anchor,
+            .color = md_style.text,
+            .text = run.text,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .selectable = true,
+            .scroll_group = scroll_group,
+        });
+      } else if (run.kind == InlineKind::inline_code) {
         const float chip_h = std::max(code_m.ascent + code_m.descent + 2.0F, run.font_size * 1.42F);
         const float chip_y = baseline_y - code_m.baseline_offset_for_center(chip_h);
         const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : md_style.inline_code_bg;
@@ -934,6 +1062,13 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
     }
     dst.runs.push_back(std::move(r));
   }
+  for (LaidMathGlyph mg : child.math_glyphs) {
+    mg.x += dx;
+    mg.baseline_y += dy;
+    mg.plain_begin += actual_base;
+    mg.plain_end += actual_base;
+    dst.math_glyphs.push_back(mg);
+  }
   for (LaidAction a : child.actions) {
     a.rect = a.rect.translated(dx, dy);
     dst.actions.push_back(std::move(a));
@@ -1021,8 +1156,12 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       .fill = style.code_border,
   });
 
-  // Language label (non-selectable)
-  const std::string lang_label = block.language.empty() ? std::string{"code"} : block.language;
+  // Language label (non-selectable); tag Mermaid blocks as diagrams cleanly.
+  const std::string lang_label = block.language.empty()
+                                     ? std::string{"code"}
+                                     : ((block.language == "mermaid" || block.language == "Mermaid")
+                                            ? std::string{"mermaid · diagram"}
+                                            : block.language);
   const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
   const float lang_w = measurer.advance(lang_label, type::meta, FontStyle::semibold);
   out.runs.push_back(LaidRun{
@@ -1268,6 +1407,13 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           r.plain_end += cell_plain_base;
         }
         out.runs.push_back(std::move(r));
+      }
+      for (LaidMathGlyph mg : rs.cells[c].math_glyphs) {
+        mg.x += dx;
+        mg.baseline_y += dy;
+        mg.plain_begin += cell_plain_base;
+        mg.plain_end += cell_plain_base;
+        out.math_glyphs.push_back(mg);
       }
       for (LaidAction a : rs.cells[c].actions) {
         a.rect = a.rect.translated(dx, dy);
@@ -1581,27 +1727,152 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           out.height = std::max(lh, body.height);
           return out;
         } else if constexpr (std::is_same_v<T, MathBlock>) {
-          // Placeholder layout until M5 wires the native TeX box-model engine.
           LaidBlock out{};
-          const float pt = style.code_font_size;
-          const FontMetrics fm = measurer.metrics(pt, FontStyle::mono);
-          const float lh = std::max(fm.line_height, pt * 1.48F);
-          const float w = measurer.advance(node.tex, pt, FontStyle::mono);
           out.plain = node.tex;
-          out.runs.push_back(LaidRun{
-              .box = Rect{12.0F, 8.0F, w, lh},
-              .baseline = 8.0F + fm.baseline_offset_for_center(lh),
-              .pt = pt,
-              .font = FontStyle::mono,
-              .role = RunRole::text,
-              .color = style.text,
-              .text = node.tex,
-              .plain_begin = 0U,
-              .plain_end = static_cast<std::uint32_t>(node.tex.size()),
-              .selectable = true,
+          const auto plain_len = static_cast<std::uint32_t>(out.plain.size());
+
+          // Unclosed streaming `$$` / `\[` block: render a calm shimmer placeholder with live raw TeX.
+          if (!node.closed) {
+            constexpr float kPadX = 14.0F;
+            constexpr float kPadY = 10.0F;
+            const float pt = style.code_font_size;
+            const FontMetrics fm = measurer.metrics(pt, FontStyle::mono);
+            const float lh = std::max(fm.line_height, pt * 1.48F);
+            const std::string_view label = "Math · streaming…";
+            const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
+            const float header_h = 22.0F;
+            const float body_h = node.tex.empty() ? 18.0F : (lh + 4.0F);
+            const float total_h = kPadY * 2.0F + header_h + body_h;
+
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::rect,
+                .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+                .radius = 8.0F,
+                .fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F} : style.code_bg,
+                .border = style.code_border,
+                .border_w = 1.0F,
+            });
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::math_shimmer,
+                .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), 3.0F},
+                .radius = 1.5F,
+                .fill = style.quote_bar,
+            });
+            out.runs.push_back(LaidRun{
+                .box = Rect{kPadX, kPadY, measurer.advance(label, type::meta, FontStyle::semibold), header_h},
+                .baseline = kPadY + lm.baseline_offset_for_center(header_h),
+                .pt = type::meta,
+                .font = FontStyle::semibold,
+                .role = RunRole::marker,
+                .color = style.muted,
+                .text = std::string{label},
+                .selectable = false,
+            });
+            if (!node.tex.empty()) {
+              const std::string_view preview = node.tex.size() > 120U ? std::string_view{node.tex}.substr(0, 120U) : std::string_view{node.tex};
+              const float pw = std::min(eff_w - kPadX * 2.0F, measurer.advance(preview, pt, FontStyle::mono));
+              out.runs.push_back(LaidRun{
+                  .box = Rect{kPadX, kPadY + header_h, pw, lh},
+                  .baseline = kPadY + header_h + fm.baseline_offset_for_center(lh),
+                  .pt = pt,
+                  .font = FontStyle::mono,
+                  .role = RunRole::text,
+                  .color = style.muted,
+                  .text = std::string{preview},
+                  .plain_begin = 0U,
+                  .plain_end = plain_len,
+                  .selectable = true,
+              });
+            }
+            out.width = eff_w;
+            out.height = total_h;
+            return out;
+          }
+
+          // Closed display math block: full TeX box-model layout via STIX Two Math.
+          const float display_pt = style.base_font_size * 1.18F;
+          const math::MathLayoutResult res = math::layout_math(node.tex, display_pt, /*display_mode=*/true, measurer);
+
+          constexpr float kPadX = 16.0F;
+          constexpr float kPadY = 14.0F;
+          const float inner_w = std::max(kMinLayoutWidth, eff_w - kPadX * 2.0F);
+          const float body_asc = std::max(res.body.ascent, display_pt * 0.72F);
+          const float body_desc = std::max(res.body.descent, display_pt * 0.24F);
+          const float eq_asc = res.has_tag ? std::max(body_asc, res.tag.ascent) : body_asc;
+          const float eq_desc = res.has_tag ? std::max(body_desc, res.tag.descent) : body_desc;
+          const float total_h = std::max(44.0F, kPadY * 2.0F + eq_asc + eq_desc);
+          const float baseline_y = kPadY + eq_asc;
+
+          const float tag_gap = 16.0F;
+          const float tag_reserve = res.has_tag ? (res.tag.width + tag_gap) : 0.0F;
+          const float needed_w = res.body.width + tag_reserve;
+          const bool overflows = needed_w > inner_w + 0.5F;
+          const std::uint8_t sg = overflows ? 1U : 0U;
+
+          float eq_x = kPadX;
+          float tag_x = eff_w - kPadX - res.tag.width;
+          if (!overflows) {
+            if (res.has_tag) {
+              if (res.body.width + tag_reserve * 2.0F <= inner_w) {
+                eq_x = (eff_w - res.body.width) * 0.5F;
+              } else {
+                eq_x = kPadX + std::max(0.0F, (inner_w - tag_reserve - res.body.width) * 0.5F);
+              }
+            } else {
+              eq_x = (eff_w - res.body.width) * 0.5F;
+            }
+          } else {
+            tag_x = kPadX + res.body.width + tag_gap;
+          }
+
+          const Color card_fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F} : style.code_bg.with_alpha(0.62F);
+          const Color card_border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : style.code_border.with_alpha(0.75F);
+          out.decor.push_back(LaidDecor{
+              .kind = LaidDecor::Kind::rect,
+              .rect = Rect{0.0F, 0.0F, eff_w, total_h},
+              .radius = 8.0F,
+              .fill = card_fill,
+              .border = card_border,
+              .border_w = 1.0F,
           });
-          out.width = std::min(eff_w, w + 24.0F);
-          out.height = lh + 16.0F;
+
+          const Color err_col = math_error_color(style);
+          emit_math_box(out, res.body, eq_x, baseline_y, style.text, err_col, 0U, plain_len, sg);
+          if (res.has_tag) {
+            emit_math_box(out, res.tag, tag_x, baseline_y, style.muted, err_col, 0U, 0U, sg);
+          }
+
+          // Selectable anchor covering the equation so drag-select / Ctrl+C copies the raw TeX cleanly.
+          if (plain_len > 0U) {
+            out.runs.push_back(LaidRun{
+                .box = Rect{eq_x, kPadY, std::max(16.0F, res.body.width), std::max(16.0F, eq_asc + eq_desc)},
+                .baseline = baseline_y,
+                .pt = display_pt,
+                .font = FontStyle::regular,
+                .role = RunRole::math_anchor,
+                .color = style.text,
+                .text = node.tex,
+                .plain_begin = 0U,
+                .plain_end = plain_len,
+                .selectable = true,
+                .scroll_group = sg,
+            });
+          }
+
+          // Hover Copy TeX pill button in top-right corner.
+          if (!node.tex.empty()) {
+            out.actions.push_back(LaidAction{
+                .kind = LaidAction::Kind::copy_math,
+                .rect = Rect{std::max(8.0F, eff_w - 76.0F), 6.0F, 70.0F, 21.0F},
+                .payload = node.tex,
+                .label = "Copy TeX",
+            });
+          }
+
+          out.width = eff_w;
+          out.height = total_h;
+          out.scroll_viewport_w = eff_w;
+          out.scroll_content_w = overflows ? (needed_w + kPadX * 2.0F) : eff_w;
           return out;
         }
       },

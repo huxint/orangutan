@@ -31,8 +31,9 @@ constexpr std::array<std::uint64_t, 8> kContextStops{
 };
 
 constexpr std::string_view kChatPreviewMarkdown =
-    "### Streaming Typography & Table Preview\n\n"
-    "Inter 4.1 搭配 JetBrains Mono 与等宽数字 `tnum`：延迟 `1.42 ms`，缓存命中 **99.7%**。\n\n"
+    "### Streaming Typography, Math & Table Preview\n\n"
+    "Inter 4.1 搭配 JetBrains Mono、STIX Two Math 与等宽数字 `tnum`：复杂度 $\\mathcal{O}(N \\log N)$，缓存命中 **99.7%**。\n\n"
+    "$$\\hat{y} = \\sum_{i=1}^{n} w_i x_i + \\frac{1}{\\sqrt{2\\pi}\\,\\sigma} \\int_{-\\infty}^{x} e^{-t^2/2}\\,dt \\tag{1}$$\n\n"
     "| Target | P50 (ms) | P95 (ms) |\n"
     "| --- | ---: | ---: |\n"
     "| Vulkan UI | 1.18 | 1.84 |\n"

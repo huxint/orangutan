@@ -79,6 +79,20 @@ enum class RunRole : std::uint8_t {
   alert_title,
   footnote_ref,
   footnote_label,
+  math_anchor,
+  math_text,
+};
+
+/// Positioned OpenType MATH glyph inside a laid-out Markdown block (STIX Two Math).
+struct LaidMathGlyph {
+  std::uint32_t glyph_id{0U};
+  float x{0.0F};
+  float baseline_y{0.0F};
+  float pt{type::body};
+  Color color{};
+  std::uint32_t plain_begin{0U};
+  std::uint32_t plain_end{0U};
+  std::uint8_t scroll_group{0U};
 };
 
 struct LaidRun {
@@ -106,6 +120,8 @@ struct LaidDecor {
     checkbox,
     icon,
     code_fade,
+    wavy_underline,
+    math_shimmer,
   };
   Kind kind{Kind::rect};
   Rect rect{};
@@ -126,6 +142,7 @@ struct LaidAction {
     toggle_code_collapse,
     open_url,
     jump_footnote,
+    copy_math,
   };
   Kind kind{Kind::open_url};
   Rect rect{};
@@ -143,6 +160,7 @@ struct LaidBlock {
   bool is_streaming_code{false};
   std::string footnote_label{};      ///< Non-empty for FootnoteDef target blocks.
   std::vector<LaidRun> runs{};
+  std::vector<LaidMathGlyph> math_glyphs{};
   std::vector<LaidDecor> decor{};
   std::vector<LaidAction> actions{};
   std::string plain{};               ///< Block plain text matching run [plain_begin, plain_end).

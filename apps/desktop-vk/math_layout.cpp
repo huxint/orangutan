@@ -655,6 +655,7 @@ private:
       sg.box.shift(0.0F, -shift_up);
       sg.box.ascent = std::max(0.0F, sg.ink_top + shift_up);
       sg.box.descent = std::max(0.0F, -(sg.ink_bottom + shift_up));
+      sg.box.is_single_char = false;  // Tall display operators position scripts from ascent/descent, not x-height.
       return std::move(sg.box);
     }
 
@@ -666,6 +667,7 @@ private:
       sg.box.shift(0.0F, -shift_up);
       sg.box.ascent = std::max(0.0F, sg.ink_top + shift_up);
       sg.box.descent = std::max(0.0F, -(sg.ink_bottom + shift_up));
+      sg.box.is_single_char = false;
     }
     return std::move(sg.box);
   }

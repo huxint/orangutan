@@ -54,8 +54,65 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
       ctx.dl.rect(Rect{r.x, r.y + step_h * 2.0F, r.w, step_h + 1.0F}, 0.0F, d.fill.with_alpha(0.96F));
       break;
     }
+    case LaidDecor::Kind::wavy_underline: {
+      const float step = 3.2F;
+      const float amp = std::max(1.1F, r.h * 0.5F);
+      const float mid_y = r.y + amp;
+      float px = r.x;
+      int seg = 0;
+      while (px < r.x + r.w - 0.5F) {
+        const float nx = std::min(r.x + r.w, px + step);
+        const float y0 = (seg % 2 == 0) ? (mid_y - amp) : (mid_y + amp);
+        const float y1 = (seg % 2 == 0) ? (mid_y + amp) : (mid_y - amp);
+        ctx.dl.line(px, y0, nx, y1, 1.15F, d.fill);
+        px = nx;
+        ++seg;
+      }
+      break;
+    }
+    case LaidDecor::Kind::math_shimmer: {
+      ctx.request_frame(FrameDemand::ambient);
+      ctx.dl.rect(r, d.radius, d.fill.with_alpha(0.14F));
+      const float sweep_w = std::clamp(r.w * 0.34F, 48.0F, 180.0F);
+      const float phase = std::fmod(ctx.time_sec * 0.65F, 1.0F);
+      const float sx = r.x - sweep_w + phase * (r.w + sweep_w);
+      const float x0 = std::max(r.x, sx);
+      const float x1 = std::min(r.x + r.w, sx + sweep_w);
+      if (x1 > x0 + 1.0F) {
+        ctx.dl.rect(Rect{x0, r.y, x1 - x0, r.h}, d.radius, d.fill.with_alpha(0.55F));
+      }
+      break;
+    }
   }
   static_cast<void>(style);
+}
+
+void draw_math_glyphs(UiCtx& ctx,
+                      const LaidBlock& blk,
+                      float ox,
+                      float oy,
+                      const Rect& clip,
+                      std::uint8_t scroll_group,
+                      std::uint32_t doc_plain_offset,
+                      const std::function<float(std::uint32_t)>& byte_alpha) {
+  for (const auto& mg : blk.math_glyphs) {
+    if (mg.scroll_group != scroll_group) {
+      continue;
+    }
+    const float by = oy + mg.baseline_y;
+    if (by + mg.pt * 1.5F < clip.y - 8.0F || by - mg.pt * 2.5F > clip.y + clip.h + 8.0F) {
+      continue;
+    }
+    Color col = mg.color;
+    if (byte_alpha && mg.plain_end > mg.plain_begin) {
+      const float a = byte_alpha(doc_plain_offset + mg.plain_begin);
+      if (a <= 0.01F) {
+        continue;
+      }
+      col = col.with_alpha(col.a * std::clamp(a, 0.0F, 1.0F));
+    }
+    ctx.atlas.draw_math_glyph(ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, col);
+  }
 }
 
 void draw_run_with_reveal(UiCtx& ctx,
@@ -190,6 +247,10 @@ void draw_run_with_reveal(UiCtx& ctx,
   }
 
   const float rx = (best_run->scroll_group == 1U ? (origin_x - sx) : origin_x) + best_run->box.x;
+  if (best_run->role == RunRole::math_anchor) {
+    const float mid = rx + best_run->box.w * 0.5F;
+    return doc_off + (mx < mid ? best_run->plain_begin : best_run->plain_end);
+  }
   const float text_x = rx + run_text_pad_x(best_run->role);
   if (mx <= text_x) {
     return doc_off + best_run->plain_begin;
@@ -217,10 +278,20 @@ void draw_run_selection_highlight(UiCtx& ctx,
   if (s0 >= s1) {
     return;
   }
-  const float pad_x = run_text_pad_x(run.role);
-  const float text_x = ox + run.box.x + pad_x;
-  const float x0 = text_x + ctx.atlas.caret_x_for_offset(run.text, s0 - r0, run.pt, run.font);
-  const float x1 = text_x + ctx.atlas.caret_x_for_offset(run.text, s1 - r0, run.pt, run.font);
+  float x0 = 0.0F;
+  float x1 = 0.0F;
+  if (run.role == RunRole::math_anchor) {
+    const float span = static_cast<float>(std::max<std::uint32_t>(1U, r1 - r0));
+    const float t0 = static_cast<float>(s0 - r0) / span;
+    const float t1 = static_cast<float>(s1 - r0) / span;
+    x0 = ox + run.box.x + run.box.w * t0;
+    x1 = ox + run.box.x + run.box.w * t1;
+  } else {
+    const float pad_x = run_text_pad_x(run.role);
+    const float text_x = ox + run.box.x + pad_x;
+    x0 = text_x + ctx.atlas.caret_x_for_offset(run.text, s0 - r0, run.pt, run.font);
+    x1 = text_x + ctx.atlas.caret_x_for_offset(run.text, s1 - r0, run.pt, run.font);
+  }
   if (x1 <= x0 + 0.25F) {
     return;
   }
@@ -454,6 +525,9 @@ float paint_markdown(UiCtx& ctx,
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
         }
+        if (run.role == RunRole::math_anchor) {
+          continue;
+        }
         Color col = run.color;
         if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
           col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.4F);
@@ -467,6 +541,7 @@ float paint_markdown(UiCtx& ctx,
           ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col, 1.0F);
         }
       }
+      draw_math_glyphs(ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.byte_alpha);
       ctx.pop_clip();
 
       // Edge scroll fade indicators + Shift+wheel / click nudge affordances
@@ -501,6 +576,9 @@ float paint_markdown(UiCtx& ctx,
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
       }
+      if (run.role == RunRole::math_anchor) {
+        continue;
+      }
 
       Color col = run.color;
       if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
@@ -515,6 +593,7 @@ float paint_markdown(UiCtx& ctx,
         ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col, 1.0F);
       }
     }
+    draw_math_glyphs(ctx, blk, x, by, clip, 0U, layout.block_plain_offset[bi], options.byte_alpha);
 
     // Streaming unclosed code block pulse indicator in header
     if (blk.is_streaming_code && !blk.runs.empty()) {
@@ -621,6 +700,30 @@ float paint_markdown(UiCtx& ctx,
                 },
                 CursorKind::pointer);
           }
+          break;
+        }
+        case LaidAction::Kind::copy_math: {
+          if (!blk_hovered) {
+            break;
+          }
+          const bool hov = ctx.is_hovered(r);
+          const Color bg = hov ? th.accent_soft : style.code_bg.with_alpha(0.94F);
+          const Color fg = hov ? th.accent : style.muted;
+          ctx.dl.rect(r, 4.0F, bg, style.code_border, 1.0F);
+          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
+          ctx.atlas.draw_text_centered_y(
+              ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          ctx.add_hit(
+              r,
+              [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                if (ai < blk_ptr->actions.size() && copy_fn) {
+                  copy_fn(blk_ptr->actions[ai].payload);
+                }
+                if (toast_fn) {
+                  toast_fn("Copied TeX");
+                }
+              },
+              CursorKind::pointer);
           break;
         }
       }

@@ -2340,10 +2340,10 @@ public:
 
   std::vector<orangutan::vkui::MathGlyphVariant>
   math_glyph_variants(std::uint32_t glyph_id, float pt, bool vertical) override {
-    if (vertical && (glyph_id == U'(' || glyph_id == U')' || glyph_id == U'\u221A')) {
+    if (vertical && (glyph_id == U'(' || glyph_id == U')' || glyph_id == U'\u221A' || glyph_id == U'\u222B')) {
       return {
           {.glyph_id = glyph_id, .advance = pt * 1.0F},
-          {.glyph_id = kVariantBase + glyph_id, .advance = pt * 1.8F},
+          {.glyph_id = kVariantBase + glyph_id, .advance = pt * 2.3F},
       };
     }
     return FixedAdvanceMeasurer::math_glyph_variants(glyph_id, pt, vertical);
@@ -2427,6 +2427,14 @@ TEST_CASE("TeX math box-model layout satisfies OpenType MATH geometry, spacing, 
     REQUIRE(inl.body.glyphs[2].x > inl.body.glyphs[0].x);
     REQUIRE(nolim.body.glyphs[1].x > nolim.body.glyphs[0].x);
     REQUIRE(disp.body.height() > inl.body.height());
+
+    // Tall display integral places upper/lower limits from its tall ascent/descent, far above/below normal x^n_i.
+    const MathLayoutResult integral = layout_math("\\int_0^x", kPt, true, measurer);
+    const MathLayoutResult normal_sc = layout_math("a_0^x", kPt, true, measurer);
+    REQUIRE(integral.body.glyphs.size() == 3U);
+    REQUIRE(normal_sc.body.glyphs.size() == 3U);
+    REQUIRE(integral.body.glyphs[1].baseline_y < normal_sc.body.glyphs[1].baseline_y - kPt * 0.25F);
+    REQUIRE(integral.body.glyphs[2].baseline_y > normal_sc.body.glyphs[2].baseline_y + kPt * 0.25F);
   }
 
   SECTION("TeX binary-to-unary minus rule and relational spacing produce exact mu differences") {
@@ -2468,5 +2476,61 @@ TEST_CASE("TeX math box-model layout satisfies OpenType MATH geometry, spacing, 
     REQUIRE(res.body.text_runs[0].utf8 == "\\unknowncmd");
     REQUIRE(res.body.wavy_lines.size() == 1U);
     REQUIRE(res.body.wavy_lines[0].w == Catch::Approx(res.body.text_runs[0].width));
+  }
+}
+
+TEST_CASE("Markdown layout integrates inline math, display math blocks, streaming shimmer, and table math",
+          "[unit][desktop-core][markdown][math][layout]") {
+  using namespace orangutan::vkui;
+
+  FakeMathAssemblyMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("Tall inline math expands line height cleanly and stays selectable in plain text") {
+    const md::DocLayout plain_doc = md::layout_markdown(md::parse("Compute value now."), style, 420.0F, measurer, cache);
+    const md::DocLayout math_doc =
+        md::layout_markdown(md::parse("Compute $\\dfrac{a}{b}$ now."), style, 420.0F, measurer, cache);
+
+    REQUIRE(math_doc.blocks.size() == 1U);
+    REQUIRE_FALSE(math_doc.blocks[0]->math_glyphs.empty());
+    REQUIRE(math_doc.blocks[0]->height > plain_doc.blocks[0]->height);
+    REQUIRE(md::extract_plain_text(math_doc, 0U, math_doc.total_plain_bytes) == "Compute \\dfrac{a}{b} now.");
+  }
+
+  SECTION("Closed display math emits Copy TeX action, scrolls when overflowing, and preserves TeX plain text") {
+    const md::Document doc = md::parse(
+        "$$\\sum_{i=1}^{n} x_i + \\frac{a+b+c+d+e+f+g}{h+i+j+k+l+m+n} \\tag{1}$$");
+    const md::DocLayout wide = md::layout_markdown(doc, style, 600.0F, measurer, cache);
+    REQUIRE(wide.blocks.size() == 1U);
+    const auto& blk = *wide.blocks[0];
+    REQUIRE_FALSE(blk.math_glyphs.empty());
+    REQUIRE(blk.scroll_content_w == Catch::Approx(blk.scroll_viewport_w));
+    REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_math && a.label == "Copy TeX" && a.payload.contains("\\tag{1}");
+    }));
+    REQUIRE(md::extract_plain_text(wide, 0U, wide.total_plain_bytes).contains("\\sum_{i=1}^{n}"));
+
+    // Narrow viewport forces horizontal scroll_group == 1 overflow.
+    const md::DocLayout narrow = md::layout_markdown(doc, style, 110.0F, measurer, cache);
+    REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
+    REQUIRE(std::ranges::any_of(narrow.blocks[0]->math_glyphs, [](const md::LaidMathGlyph& g) {
+      return g.scroll_group == 1U;
+    }));
+  }
+
+  SECTION("Unclosed streaming MathBlock renders shimmer placeholder and inline math propagates inside GFM tables") {
+    const md::Document stream_doc = md::parse("$$\n\\int_0^\\infty e^{-x^2}", {.streaming = true});
+    const md::DocLayout laid = md::layout_markdown(stream_doc, style, 420.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    REQUIRE(laid.blocks[0]->math_glyphs.empty());
+    REQUIRE(std::ranges::any_of(laid.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::math_shimmer;
+    }));
+
+    const md::Document table_doc = md::parse("| Metric | Formula |\n| --- | --- |\n| L2 | $\\|x\\|_2$ |\n");
+    const md::DocLayout tlaid = md::layout_markdown(table_doc, style, 420.0F, measurer, cache);
+    REQUIRE(tlaid.blocks.size() == 1U);
+    REQUIRE_FALSE(tlaid.blocks[0]->math_glyphs.empty());
   }
 }

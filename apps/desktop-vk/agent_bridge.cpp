@@ -3105,11 +3105,16 @@ void AgentBridge::seed_showcase_state() {
                   "Done! We split the milestone across **4 parallel threads** and published preview artifacts at "
                   "https://orangutan.local/artifacts/vk-desktop-v2 for review:\n\n"
                   "- **Vulkan SDF & Typography**: Upgraded `FontAtlas` with *regular/medium/bold/italic/mono* + CJK "
-                  "fallback and true cap-height optical centering.\n"
-                  "- **Markdown & Editor Core**: Added streaming-safe GFM AST parsing (tables, task lists, "
-                  "syntax-highlighted fences) and UTF-8 `TextEditor`.\n"
+                  "fallback, STIX Two Math OpenType `MATH`, and true cap-height optical centering.\n"
+                  "- **Markdown & Math Core**: Added streaming-safe GFM AST parsing (tables, task lists, "
+                  "syntax-highlighted fences, inline $e^{i\\pi}+1=0$ & display LaTeX) and UTF-8 `TextEditor`.\n"
                   "- **Runtime Telemetry**: Hooked live `provider_response` and `tool_after` events directly into "
                   "`TokenUsageSnapshot`.\n\n"
+                  "$$\n"
+                  "\\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} \\left( \\hat{y}_i - y_i \\right)^2 + "
+                  "\\lambda \\| \\vec{\\theta} \\|_2^2, \\quad "
+                  "\\mathbf{H} = \\begin{pmatrix} \\alpha & \\beta \\\\ \\gamma & \\delta \\end{pmatrix} \\tag{1}\n"
+                  "$$\n\n"
                   "```cpp\n"
                   "auto series = bridge.snapshot().usage.series(UsageRange::d7);\n"
                   "std::ranges::sort(series.agents, std::ranges::greater{}, &AgentUsageSummary::total_tokens);\n"
@@ -3160,8 +3165,9 @@ void AgentBridge::seed_showcase_state() {
           .speaker = CompanionId::oran,
           .text = "收到！**全部按你的偏好落地**：\n\n"
                   "1. `desktop_routines` 已接入 `personal.db`，右侧 **Routines** 开关会实时落盘保存。\n"
-                  "2. 小苔 (Moss) 已将「先给结论、保持轻量清晰」更新至本机 FTS5 Handbook。\n"
-                  "3. 石墩 (Pebble) 已在下方挂起 `FileWrite(RELEASE_CHECKLIST.md)` 的确认门禁，等你点确认后立即执行。",
+                  "2. 小苔 (Moss) 已将「先给结论、保持轻量清晰」更新至本机 FTS5 Handbook，检索复杂度 $\\mathcal{O}(\\log N)$。\n"
+                  "3. 石墩 (Pebble) 已在下方挂起 `FileWrite(RELEASE_CHECKLIST.md)` 的确认门禁，预算缩放按分段函数执行：\n\n"
+                  "$$w(t) = \\begin{cases} \\dfrac{1}{\\sqrt{2\\pi}\\,\\sigma} e^{-t^2 / 2\\sigma^2}, & t \\ge 0 \\\\ 0, & t < 0 \\end{cases} \\tag{2}$$",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:47 PM",
