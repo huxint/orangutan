@@ -1032,13 +1032,20 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
       .selectable = false,
   });
 
-  // Copy button action in header
+  // Copy button action in header (plus Collapse button when a long block has been expanded)
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
       .rect = Rect{eff_w - 66.0F, 4.0F, 58.0F, 22.0F},
       .payload = block.code,
       .label = "Copy",
   });
+  if (style.collapse_long_code && code_expanded && block.closed && vlines.size() > kCodeCollapseThreshold) {
+    out.actions.push_back(LaidAction{
+        .kind = LaidAction::Kind::toggle_code_collapse,
+        .rect = Rect{eff_w - 134.0F, 4.0F, 64.0F, 22.0F},
+        .label = "Collapse",
+    });
+  }
 
   const float code_origin_x = kCodePadX + gutter_w;
   const bool dark_surface = style.code_bg.r < 0.5F;
@@ -1617,15 +1624,15 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .max_width = 680.0F,
       .soft_break_as_newline = true,
       .on_accent = false,
-      .code_line_numbers = false,
-      .collapse_long_code = false,
-      .upgraded_tables = false,
+      .code_line_numbers = true,
+      .collapse_long_code = true,
+      .upgraded_tables = true,
       .text = theme.text,
       .muted = theme.muted,
       .link = theme.link,
-      .inline_code_bg = theme.dark ? hex(0xFFFFFF, 0.10F) : hex(0x161922, 0.065F),
-      .inline_code_fg = theme.dark ? hex(0xE2E8F8) : hex(0x434EC4),
-      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
+      .inline_code_bg = theme.dark ? hex(0xFFFFFF, 0.09F) : hex(0x161922, 0.055F),
+      .inline_code_fg = theme.text,
+      .inline_code_border = theme.dark ? hex(0xFFFFFF, 0.08F) : hex(0x161922, 0.08F),
       .code_bg = theme.code_bg,
       .code_header = theme.code_header,
       .code_border = theme.code_border,

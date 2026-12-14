@@ -2879,11 +2879,14 @@ void AgentBridge::seed_showcase_state() {
                   "  render_code_inspector(preview);\n"
                   "}\n"
                   "```\n\n"
-                  "| Component | Frame Budget | Status |\n"
-                  "| :--- | :---: | ---: |\n"
-                  "| SDF UI + Hatched Bars | 0.9 ms | Ready |\n"
-                  "| FreeType2 CJK + Mono | 0.3 ms | Ready |\n"
-                  "| 2D SDF Mascots (×6) | 0.5 ms | Verified |\n",
+                  "| Component | Frame Budget | Memory | Status |\n"
+                  "| :--- | :--- | :--- | ---: |\n"
+                  "| SDF UI + Hatched Bars | 0.9ms | 2.4MB | Ready |\n"
+                  "| HarfBuzz + Inter `tnum` | 0.3ms | 1.3MB | Ready |\n"
+                  "| 2D SDF Mascots (×6) | 0.5ms | 0.2MB | Verified |\n\n"
+                  "> [!TIP]\n"
+                  "> Select any Markdown text across messages, files, or tables and press `Ctrl+C` to copy clean text[^1].\n\n"
+                  "[^1]: Table selections preserve tab-separated columns for direct spreadsheet paste.\n",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:22 PM",

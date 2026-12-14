@@ -1256,7 +1256,9 @@ void render_chat_view(UiCtx& ctx,
   // 2. Filter & Measure Timeline Items (exact bounds before first draw!)
   // -------------------------------------------------------------------------
   const std::string search_query = state.search_open ? trim_whitespace(state.search_editor.text()) : std::string{};
-  const auto agent_md_style = md::MarkdownStyle::for_agent(th);
+  auto agent_md_style = md::MarkdownStyle::for_agent(th);
+  agent_md_style.code_line_numbers = cbs.code_line_numbers;
+  agent_md_style.collapse_long_code = cbs.collapse_long_code;
   const auto user_md_style = md::MarkdownStyle::for_user_bubble(th);
 
   std::vector<MeasuredItem> items;

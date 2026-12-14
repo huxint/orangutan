@@ -1876,4 +1876,72 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     const auto [n0, n1] = md::word_bounds_at(s, 28U);
     REQUIRE(s.substr(n0, n1 - n0) == "123");
   }
+
+  SECTION("code blocks support line numbers, >30 line collapse, diff tint, and clean plain copy") {
+    std::string long_code = "```cpp\n";
+    for (int i = 1; i <= 35; ++i) {
+      long_code += "int v" + std::to_string(i) + " = " + std::to_string(i) + ";\n";
+    }
+    long_code += "```\n";
+    const md::Document doc = md::parse(long_code);
+
+    const md::DocLayout collapsed = md::layout_markdown(doc, style, 480.0F, measurer, cache);
+    const auto& cblk = *collapsed.blocks[0];
+    REQUIRE(std::ranges::any_of(cblk.runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::code_line_num && !r.selectable && r.text == "1";
+    }));
+    REQUIRE(std::ranges::any_of(cblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_code_collapse && a.label == "Show 5 more lines";
+    }));
+    // Plain text excludes decorative line numbers.
+    REQUIRE(cblk.plain.starts_with("int v1 = 1;"));
+
+    md::LayoutOptions exp_opts{.is_code_expanded = [](std::size_t) { return true; }};
+    const md::DocLayout expanded = md::layout_markdown(doc, style, 480.0F, measurer, cache, exp_opts);
+    REQUIRE(expanded.height > collapsed.height);
+    REQUIRE(std::ranges::any_of(expanded.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_code_collapse && a.label == "Collapse";
+    }));
+
+    const md::Document diff_doc = md::parse("```diff\n-old\n+new\n```\n");
+    const md::DocLayout diff_layout = md::layout_markdown(diff_doc, style, 400.0F, measurer, cache);
+    // Card + header + 2 diff row background tint rects = at least 4 rect decors.
+    const auto rect_count = std::ranges::count_if(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect;
+    });
+    REQUIRE(rect_count >= 4);
+  }
+
+  SECTION("GFM alerts and upgraded tables emit semantic decor and copy actions") {
+    const md::Document doc = md::parse("> [!TIP]\n> Fast layout.\n\n"
+                                       "| Item | Latency |\n"
+                                       "| :--- | :--- |\n"
+                                       "| Render | 0.9ms |\n"
+                                       "| Shape | 0.3ms |\n");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 420.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 2U);
+
+    // Alert block has icon decor and non-selectable title run.
+    REQUIRE(std::ranges::any_of(laid.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::sparkles;
+    }));
+    REQUIRE(std::ranges::any_of(laid.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::alert_title && r.text == "Tip" && !r.selectable;
+    }));
+
+    // Upgraded table emits MD + TSV copy actions and right-aligns numeric column 1.
+    const auto& tbl_blk = *laid.blocks[1];
+    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_table_md;
+    }));
+    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.payload.contains("Render\t0.9ms");
+    }));
+    // Right-aligned numeric cell "0.9ms" starts to the right of column 1's left edge.
+    const auto it_num = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "0.9ms"; });
+    const auto it_hdr = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Latency"; });
+    REQUIRE(it_num != tbl_blk.runs.end());
+    REQUIRE(it_hdr != tbl_blk.runs.end());
+    REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
+  }
 }

@@ -71,6 +71,8 @@ struct ChatCallbacks {
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
   bool inspector_open{true};
   bool animate_companions{true};
+  bool code_line_numbers{true};
+  bool collapse_long_code{true};
 };
 
 /// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.

@@ -35,9 +35,9 @@ struct MarkdownStyle {
   float max_width{680.0F};
   bool soft_break_as_newline{false};
   bool on_accent{false};
-  bool code_line_numbers{false};
-  bool collapse_long_code{false};
-  bool upgraded_tables{false};
+  bool code_line_numbers{true};
+  bool collapse_long_code{true};
+  bool upgraded_tables{true};
 
   Color text{};
   Color muted{};
