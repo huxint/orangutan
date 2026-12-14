@@ -101,6 +101,42 @@ constexpr std::array<RailNavSpec, 7> kPrimaryRailItems{{
   return CompanionMood::idle;
 }
 
+[[nodiscard]] Color sidebar_status_color(const Theme& th, AgentOnlineStatus status) noexcept {
+  switch (status) {
+    case AgentOnlineStatus::online:
+      return th.green;
+    case AgentOnlineStatus::working:
+      return th.accent;
+    case AgentOnlineStatus::waiting:
+      return th.amber;
+    case AgentOnlineStatus::idle:
+      return th.muted;
+  }
+  return th.muted;
+}
+
+void draw_sidebar_status_dot(UiCtx& ctx,
+                             float av_cx,
+                             float av_cy,
+                             float avatar_size,
+                             CompanionId id,
+                             AgentOnlineStatus status,
+                             Color row_bg,
+                             bool animate) {
+  const float radius = avatar_size * 0.5F;
+  constexpr float kDotRadius = 3.6F;
+  const float dx = av_cx + radius * 0.72F;
+  const float dy = av_cy + radius * 0.72F;
+  const Color dot_col = sidebar_status_color(ctx.theme, status);
+  if (animate && status == AgentOnlineStatus::working) {
+    const float pulse = 0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(id) * 1.1F);
+    ctx.dl.circle(dx, dy, kDotRadius + 1.5F + pulse * 1.4F, dot_col.with_alpha(0.24F * (1.0F - pulse * 0.45F)));
+  }
+  // 1.5px cutout ring matching exact row background so the status dot stays razor-sharp against silhouettes.
+  ctx.dl.circle(dx, dy, kDotRadius + 1.5F, row_bg);
+  ctx.dl.circle(dx, dy, kDotRadius, dot_col);
+}
+
 void draw_circle_chrome_button(UiCtx& ctx,
                                Rect rect,
                                IconKind icon,
@@ -112,21 +148,17 @@ void draw_circle_chrome_button(UiCtx& ctx,
   const bool pressed = hovered && ctx.mouse_down;
   const float r = std::min(rect.w, rect.h) * 0.5F;
 
-  Color bg = th.surface;
-  Color border = th.line;
   Color fg = th.subtext;
   if (active) {
-    bg = pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft;
-    border = th.accent_line;
+    const Color bg = pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft;
+    ctx.dl.rect(rect, r, bg, th.accent_line, 1.0F);
     fg = th.accent;
   } else if (hovered || pressed) {
-    bg = pressed ? th.panel : th.hover;
-    border = th.line_strong;
+    ctx.dl.rect(rect, r, pressed ? th.panel : th.hover);
     fg = th.text;
   }
 
-  ctx.dl.rect(rect, r, bg, border, 1.0F);
-  ctx.dl.icon(icon, rect.center_x(), rect.center_y(), 13.5F, fg);
+  ctx.dl.icon(icon, rect.center_x(), rect.center_y(), 14.0F, fg);
   if (hovered && !tooltip.empty()) {
     ctx.set_tooltip(rect, std::string{tooltip});
   }
@@ -912,22 +944,22 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
   const Color sidebar_bg = th.dark ? hex(0x11141C) : th.bg;
   ctx.dl.rect(area, 0.0F, sidebar_bg);
 
-  // 52px flat header: bold "Chats" + circular Search & New Channel buttons
+  // 52px sleek header: 15px SemiBold "Chats" + subtle borderless hover circle buttons
   const Rect header{area.x, area.y, area.w, kTopBarHeight};
   ctx.atlas.draw_text_centered_y(ctx.dl,
-                                 header.x + 16.0F,
+                                 header.x + 14.0F,
                                  header.y,
                                  header.h,
                                  "Chats",
-                                 15.5F,
+                                 15.0F,
                                  th.text,
-                                 FontStyle::bold,
-                                 std::max(40.0F, header.w - 94.0F),
+                                 FontStyle::semibold,
+                                 std::max(40.0F, header.w - 88.0F),
                                  true);
 
   const float btn_y = header.y + (header.h - 28.0F) * 0.5F;
-  const Rect plus_btn{header.x + header.w - 12.0F - 28.0F, btn_y, 28.0F, 28.0F};
-  const Rect search_btn{plus_btn.x - 6.0F - 28.0F, btn_y, 28.0F, 28.0F};
+  const Rect plus_btn{header.x + header.w - 10.0F - 28.0F, btn_y, 28.0F, 28.0F};
+  const Rect search_btn{plus_btn.x - 4.0F - 28.0F, btn_y, 28.0F, 28.0F};
 
   draw_circle_chrome_button(
       ctx,
@@ -1046,7 +1078,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
     }
   }
 
-  const Rect list_vp{area.x, top_y, std::max(20.0F, area.w - 3.0F), std::max(0.0F, area.y + area.h - top_y)};
+  const Rect list_vp{area.x, top_y, area.w, std::max(0.0F, area.y + area.h - top_y)};
   if (list_vp.h <= 12.0F) {
     return;
   }
@@ -1054,30 +1086,34 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
   sidebar_scroll_.step(ctx.dt_sec);
   ctx.push_clip(list_vp);
 
-  float y = list_vp.y + 4.0F - sidebar_scroll_.scroll_y;
+  float y = list_vp.y + 2.0F - sidebar_scroll_.scroll_y;
   const float start_y = y;
 
-  constexpr float kRowH = 54.0F;
+  constexpr float kRowH = 52.0F;
   constexpr float kRowGap = 2.0F;
-  constexpr float kSectionH = 26.0F;
+  constexpr float kSectionH = 24.0F;
+  constexpr float kTitleTimeGap = 10.0F;
+  const Color selected_border = th.dark ? lerp_color(th.accent_line, th.line, 0.35F) : th.accent_line;
 
-  auto draw_conv_row = [this, &ctx, &snap, &th, &list_vp](const ConversationSummary& conv, float ry) {
+  auto draw_conv_row = [this, &ctx, &snap, &th, &list_vp, sidebar_bg, selected_border](const ConversationSummary& conv,
+                                                                                       float ry) {
     if (ry + kRowH < list_vp.y - 8.0F || ry > list_vp.y + list_vp.h + 8.0F) {
       return;
     }
 
-    const Rect row{list_vp.x + 8.0F, ry, std::max(40.0F, list_vp.w - 16.0F), kRowH};
+    const Rect row{list_vp.x + 10.0F, ry, std::max(40.0F, list_vp.w - 20.0F), kRowH};
     const bool is_selected = (conv.id == snap.active_conversation_id);
     const bool hovered = ctx.is_hovered(row);
+    const Color row_bg = is_selected ? th.accent_soft : (hovered ? th.hover : sidebar_bg);
 
-    // Cumora signature flat selected pill: soft indigo tint + crisp 1.5px indigo border, zero shadow
+    // Sleek selected row: soft accent_soft fill + crisp 1px accent_line hairline
     if (is_selected) {
-      ctx.dl.rect(row, 12.0F, th.accent_soft, th.accent, 1.5F);
+      ctx.dl.rect(row, 10.0F, th.accent_soft, selected_border, 1.0F);
     } else if (hovered) {
       ctx.dl.rect(row, 10.0F, th.hover);
     }
 
-    const float av_cx = row.x + 21.0F;
+    const float av_cx = row.x + 22.0F;
     const float av_cy = row.center_y();
     if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
@@ -1090,8 +1126,8 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                             mood_for_status(st),
                             animate_companions_,
                             sidebar_pet_bounces_[companion_slot(cid)],
-                            true,
-                            st);
+                            false);
+      draw_sidebar_status_dot(ctx, av_cx, av_cy, 28.0F, cid, st, row_bg, animate_companions_);
     } else if (conv.kind == ConversationKind::pinned && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
       draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, cid, CompanionMood::idle, animate_companions_, 0.0F, false);
@@ -1099,53 +1135,48 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
       draw_avatar_channel(ctx, av_cx, av_cy, 28.0F, is_selected);
     }
 
-    const float tx = row.x + 41.0F;
-    const float right_edge = row.x + row.w - 8.0F;
+    const float tx = row.x + 44.0F;
+    const float right_edge = row.x + row.w - 10.0F;
     const float avail_w = std::max(24.0F, right_edge - tx);
 
-    // Line 1: title (left) + muted time label (right)
+    // Line 1: title (left) + muted time label (right) on one exact shared baseline with >=10px gap
+    const FontStyle title_style = is_selected ? FontStyle::semibold : FontStyle::medium;
+    const FontMetrics title_fm = ctx.atlas.metrics(13.0F, title_style);
+    const float line1_baseline = row.y + 7.0F + title_fm.baseline_offset_for_center(19.0F);
+
     float time_w = 0.0F;
     if (!conv.time_label.empty()) {
       time_w = ctx.atlas.measure_text(conv.time_label, 10.5F, FontStyle::regular);
-      if (time_w + 28.0F < avail_w) {
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       right_edge - time_w,
-                                       row.y + 8.0F,
-                                       18.0F,
-                                       conv.time_label,
-                                       10.5F,
-                                       th.muted,
-                                       FontStyle::regular);
+      if (time_w + 34.0F < avail_w) {
+        ctx.atlas.draw_text_baseline(ctx.dl,
+                                     right_edge - time_w,
+                                     line1_baseline,
+                                     conv.time_label,
+                                     10.5F,
+                                     th.muted,
+                                     FontStyle::regular);
       } else {
         time_w = 0.0F;
       }
     }
-    const float title_max_w = std::max(20.0F, avail_w - (time_w > 0.0F ? time_w + 5.0F : 0.0F));
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   tx,
-                                   row.y + 8.0F,
-                                   18.0F,
-                                   conv.title,
-                                   13.0F,
-                                   th.text,
-                                   is_selected ? FontStyle::semibold : FontStyle::medium,
-                                   title_max_w,
-                                   true);
+    const float title_max_w = std::max(20.0F, avail_w - (time_w > 0.0F ? time_w + kTitleTimeGap : 0.0F));
+    ctx.atlas
+        .draw_text_baseline(ctx.dl, tx, line1_baseline, conv.title, 13.0F, th.text, title_style, title_max_w, true);
 
     // Line 2: ellipsis preview (left) + optional indigo unread pill (right)
     float unread_w = 0.0F;
     if (conv.unread_count > 0U) {
-      unread_w = draw_unread_pill(ctx, right_edge, row.y + 37.0F, static_cast<int>(conv.unread_count));
+      unread_w = draw_unread_pill(ctx, right_edge, row.y + 36.0F, static_cast<int>(conv.unread_count));
     }
     const std::string_view preview =
         conv.preview_text.empty() ? std::string_view{conv.subtitle} : std::string_view{conv.preview_text};
-    const float preview_max_w = std::max(20.0F, avail_w - (unread_w > 0.0F ? unread_w + 8.0F : 0.0F));
+    const float preview_max_w = std::max(20.0F, avail_w - (unread_w > 0.0F ? unread_w + 10.0F : 0.0F));
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    tx,
-                                   row.y + 28.0F,
+                                   row.y + 27.0F,
                                    18.0F,
                                    preview,
-                                   11.8F,
+                                   11.5F,
                                    th.muted,
                                    FontStyle::regular,
                                    preview_max_w,
@@ -1185,13 +1216,13 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
     // 2. Collapsible Employees (Agents) section
     if (!employees.empty()) {
       if (!pinned.empty()) {
-        y += 8.0F;
+        y += 10.0F;
       }
-      const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 20.0F), kSectionH};
+      const Rect sec_hdr{list_vp.x + 12.0F, y, std::max(40.0F, list_vp.w - 24.0F), kSectionH};
       draw_section_header(ctx, sec_hdr, "Employees", true, employees_expanded_, [this]() {
         employees_expanded_ = !employees_expanded_;
       });
-      y += kSectionH + 2.0F;
+      y += kSectionH + 3.0F;
       if (employees_expanded_ || !filter_q.empty()) {
         for (const ConversationSummary* cp : employees) {
           draw_conv_row(*cp, y);
@@ -1202,12 +1233,12 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
 
     // 3. Collapsible Channels section
     if (!channels.empty()) {
-      y += 8.0F;
-      const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 20.0F), kSectionH};
+      y += 10.0F;
+      const Rect sec_hdr{list_vp.x + 12.0F, y, std::max(40.0F, list_vp.w - 24.0F), kSectionH};
       draw_section_header(ctx, sec_hdr, "Channels", true, channels_expanded_, [this]() {
         channels_expanded_ = !channels_expanded_;
       });
-      y += kSectionH + 2.0F;
+      y += kSectionH + 3.0F;
       if (channels_expanded_ || !filter_q.empty()) {
         for (const ConversationSummary* cp : channels) {
           draw_conv_row(*cp, y);

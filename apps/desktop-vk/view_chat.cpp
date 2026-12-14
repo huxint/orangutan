@@ -17,7 +17,7 @@ namespace orangutan::vkui {
 namespace {
 
 constexpr std::uint64_t kChatScrollId = widget_id("chat.timeline.scroll");
-constexpr float kMaxTimelineWidth = 740.0F;
+constexpr float kMaxTimelineWidth = 760.0F;
 constexpr float kHeaderPillHeight = 44.0F;
 constexpr float kHeaderTopOffset = 12.0F;
 constexpr float kSearchBarHeight = 36.0F;
@@ -278,9 +278,10 @@ measure_quote_card(FontAtlas& atlas, std::string_view sender, std::string_view t
   if (text.empty()) {
     return out;
   }
-  constexpr float kPadX = 12.0F;
-  constexpr float kPadY = 8.0F;
-  const float inner_w = std::max(40.0F, max_card_w - kPadX * 2.0F);
+  constexpr float kPadLeft = 18.0F;
+  constexpr float kPadRight = 12.0F;
+  constexpr float kPadY = 10.0F;
+  const float inner_w = std::max(40.0F, max_card_w - kPadLeft - kPadRight);
   const float sender_w = sender.empty() ? 0.0F : atlas.measure_text(sender, 11.5F, FontStyle::semibold);
   const float sender_h = sender.empty() ? 0.0F : 16.0F;
   auto wrapped = atlas.wrap_text(text, 12.0F, inner_w, FontStyle::regular);
@@ -295,8 +296,8 @@ measure_quote_card(FontAtlas& atlas, std::string_view sender, std::string_view t
     max_line_w = std::max(max_line_w, std::min(ln.width, inner_w));
   }
   const float line_h = atlas.line_height(12.0F, FontStyle::regular);
-  out.width = std::min(max_card_w, std::max(max_line_w, 64.0F) + kPadX * 2.0F);
-  out.height = kPadY * 2.0F + sender_h + (sender_h > 0.0F ? 2.0F : 0.0F) + static_cast<float>(wrapped.size()) * line_h;
+  out.width = std::min(max_card_w, std::max(max_line_w, 64.0F) + kPadLeft + kPadRight);
+  out.height = kPadY * 2.0F + sender_h + (sender_h > 0.0F ? 3.0F : 0.0F) + static_cast<float>(wrapped.size()) * line_h;
   out.lines = std::move(wrapped);
   return out;
 }
@@ -306,14 +307,21 @@ void draw_quote_card(UiCtx& ctx,
                      std::string_view sender,
                      const QuoteLayout& layout,
                      Color bg,
+                     Color border,
+                     Color bar_col,
                      Color sender_col,
                      Color body_col) {
-  ctx.dl.rect(r, 10.0F, bg);
-  float y = r.y + 8.0F;
-  const float inner_w = std::max(20.0F, r.w - 24.0F);
+  constexpr float kPadLeft = 18.0F;
+  constexpr float kPadRight = 12.0F;
+  constexpr float kPadY = 10.0F;
+  ctx.dl.rect(r, 8.0F, bg, border, border.a > 0.001F ? 1.0F : 0.0F);
+  ctx.dl.rect(Rect{r.x + 8.0F, r.y + 9.0F, 2.5F, std::max(4.0F, r.h - 18.0F)}, 1.5F, bar_col);
+
+  float y = r.y + kPadY;
+  const float inner_w = std::max(20.0F, r.w - kPadLeft - kPadRight);
   if (!sender.empty()) {
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   r.x + 12.0F,
+                                   r.x + kPadLeft,
                                    y,
                                    16.0F,
                                    sender,
@@ -322,12 +330,18 @@ void draw_quote_card(UiCtx& ctx,
                                    FontStyle::semibold,
                                    inner_w,
                                    true);
-    y += 18.0F;
+    y += 19.0F;
   }
   const float line_h = ctx.atlas.line_height(12.0F, FontStyle::regular);
   for (std::size_t i = 0; i < layout.lines.size(); ++i) {
-    ctx.atlas
-        .draw_text_ellipsis(ctx.dl, r.x + 12.0F, y, inner_w, layout.lines[i].text, 12.0F, body_col, FontStyle::regular);
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 r.x + kPadLeft,
+                                 y,
+                                 inner_w,
+                                 layout.lines[i].text,
+                                 12.0F,
+                                 body_col,
+                                 FontStyle::regular);
     y += line_h;
   }
 }
@@ -381,7 +395,7 @@ struct PendingHoverBar {
   }
 
   if (msg.kind == ChatItemKind::message) {
-    const float max_bubble_w = std::clamp(col_w - 48.0F, 180.0F, 610.0F);
+    const float max_bubble_w = std::clamp(col_w - 64.0F, 180.0F, 640.0F);
     constexpr float kPadX = 16.0F;
     constexpr float kPadY = 13.0F;
     if (!msg.quoted_text.empty()) {
@@ -394,7 +408,7 @@ struct PendingHoverBar {
     const float body_h = std::max(md_box.height, 18.0F);
     item.bubble_h = kPadY * 2.0F + (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
     const float telemetry_h = msg.ctx_used_tokens > 0U ? 20.0F : 0.0F;
-    const float reactions_h = msg.reactions.empty() ? 0.0F : 28.0F;
+    const float reactions_h = msg.reactions.empty() ? 0.0F : 30.0F;
     item.content_h = 22.0F + item.bubble_h + telemetry_h + reactions_h + 14.0F;
     return item;
   }
@@ -655,10 +669,10 @@ void draw_empty_timeline_state(UiCtx& ctx,
 
 [[nodiscard]] float compute_approval_height(FontAtlas& atlas, const PendingApprovalView& appr, float col_w) {
   const bool compact = col_w < 520.0F;
-  const float text_w = compact ? std::max(120.0F, col_w - 76.0F) : std::max(120.0F, col_w - 244.0F);
+  const float text_w = compact ? std::max(120.0F, col_w - 68.0F) : std::max(120.0F, col_w - 236.0F);
   const float reason_h =
-      appr.reason.empty() ? 0.0F : std::min(36.0F, atlas.measure_wrapped(appr.reason, 12.0F, text_w).height);
-  return compact ? (62.0F + reason_h + 40.0F) : std::max(66.0F, 44.0F + reason_h);
+      appr.reason.empty() ? 0.0F : std::min(34.0F, atlas.measure_wrapped(appr.reason, 11.8F, text_w).height);
+  return compact ? (54.0F + reason_h + 38.0F) : std::max(56.0F, 36.0F + reason_h);
 }
 
 void draw_approval_banner(UiCtx& ctx,
@@ -668,55 +682,51 @@ void draw_approval_banner(UiCtx& ctx,
                           const ChatCallbacks& cbs,
                           Rect r) {
   const Theme& th = ctx.theme;
-  const Color bg = th.dark ? th.surface : lerp_color(th.surface, th.amber_soft, 0.35F);
-  ctx.dl.rect(r, 12.0F, bg, th.amber.with_alpha(th.dark ? 0.45F : 0.40F), 1.0F);
+  const Color bg =
+      th.dark ? lerp_color(th.surface, th.amber_soft, 0.36F) : lerp_color(th.surface, th.amber_soft, 0.28F);
+  const Color border = lerp_color(th.line, th.amber, th.dark ? 0.34F : 0.30F);
+  ctx.dl.rect(r, 12.0F, bg, border, 1.0F);
 
-  const float mascot_cx = r.x + 28.0F;
-  const float mascot_cy = r.y + 32.0F;
+  const bool compact = r.w < 520.0F;
+  const float mascot_cx = r.x + 24.0F;
+  const float mascot_cy = compact ? (r.y + 27.0F) : r.center_y();
   const float bounce = state.pet_bounces[static_cast<std::size_t>(CompanionId::pebble)];
   draw_avatar_companion(ctx,
                         mascot_cx,
                         mascot_cy,
-                        32.0F,
+                        28.0F,
                         CompanionId::pebble,
                         CompanionMood::guarding,
                         cbs.animate_companions,
                         bounce,
                         false);
 
-  const bool compact = r.w < 520.0F;
-  const float tx = r.x + 54.0F;
-  const float right_reserve = compact ? 16.0F : 176.0F;
+  const float tx = r.x + 48.0F;
+  const float right_reserve = compact ? 14.0F : 172.0F;
   const float text_w = std::max(80.0F, r.x + r.w - right_reserve - tx);
 
-  // Title line: shield + Permission required · action_name + target pill
-  ctx.dl.icon(IconKind::shield, tx + 6.0F, r.y + 20.0F, 13.0F, th.amber);
-  float cx = tx + 18.0F;
+  // Title line: shield + Approval · action_name + subtle mono target chip
+  const float title_y = r.y + 8.0F;
+  ctx.dl.icon(IconKind::shield, tx + 6.0F, title_y + 9.0F, 12.5F, th.amber);
+  float cx = tx + 17.0F;
   const std::string heading = std::format("Approval · {}", appr.action_name);
-  const float hw = ctx.atlas.measure_text(heading, 12.5F, FontStyle::semibold);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
-                                 cx,
-                                 r.y + 10.0F,
-                                 20.0F,
-                                 heading,
-                                 12.5F,
-                                 th.text,
-                                 FontStyle::semibold,
-                                 std::max(40.0F, text_w - 20.0F),
-                                 true);
-  cx += std::min(hw, std::max(40.0F, text_w - 20.0F)) + 8.0F;
+  const float hw = ctx.atlas.measure_text(heading, 12.2F, FontStyle::semibold);
+  const float max_hw = std::max(40.0F, text_w - 18.0F);
+  ctx.atlas
+      .draw_text_centered_y(ctx.dl, cx, title_y, 18.0F, heading, 12.2F, th.text, FontStyle::semibold, max_hw, true);
+  cx += std::min(hw, max_hw) + 8.0F;
 
   if (!appr.target.empty() && cx + 48.0F < tx + text_w) {
     const float max_tag_w = tx + text_w - cx;
-    const float tw = std::min(ctx.atlas.measure_text(appr.target, 11.0F, FontStyle::mono) + 12.0F, max_tag_w);
-    const Rect tag_r{cx, r.y + 11.0F, tw, 18.0F};
-    ctx.dl.rect(tag_r, 5.0F, th.amber_soft, th.amber.with_alpha(0.32F), 1.0F);
+    const float tw = std::min(ctx.atlas.measure_text(appr.target, 10.8F, FontStyle::mono) + 12.0F, max_tag_w);
+    const Rect tag_r{cx, title_y + 0.5F, tw, 17.0F};
+    ctx.dl.rect(tag_r, 4.5F, th.amber_soft, th.amber.with_alpha(0.24F), 1.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    tag_r.x + 6.0F,
                                    tag_r.y,
                                    tag_r.h,
                                    appr.target,
-                                   11.0F,
+                                   10.8F,
                                    th.amber,
                                    FontStyle::mono,
                                    std::max(10.0F, tw - 12.0F),
@@ -724,15 +734,18 @@ void draw_approval_banner(UiCtx& ctx,
   }
 
   if (!appr.reason.empty()) {
-    ctx.atlas.draw_wrapped(ctx.dl, tx, r.y + 33.0F, appr.reason, 12.0F, th.subtext, text_w, FontStyle::regular);
+    ctx.atlas.draw_wrapped(ctx.dl, tx, r.y + 29.0F, appr.reason, 11.8F, th.subtext, text_w, FontStyle::regular);
   }
 
-  const float btn_y = compact ? (r.y + r.h - 40.0F) : (r.center_y() - 15.0F);
-  const float approve_x = r.x + r.w - 94.0F;
-  const float deny_x = approve_x - 74.0F;
+  constexpr float kBtnH = 30.0F;
+  constexpr float kApproveW = 80.0F;
+  constexpr float kDenyW = 64.0F;
+  const float btn_y = compact ? (r.y + r.h - kBtnH - 8.0F) : (r.center_y() - kBtnH * 0.5F);
+  const float approve_x = r.x + r.w - 12.0F - kApproveW;
+  const float deny_x = approve_x - 8.0F - kDenyW;
 
   draw_button(ctx,
-              Rect{deny_x, btn_y, 66.0F, 30.0F},
+              Rect{deny_x, btn_y, kDenyW, kBtnH},
               "Deny",
               ButtonVariant::danger,
               [&bridge, id = appr.id, toast_cb = ctx.on_show_toast]() {
@@ -741,7 +754,7 @@ void draw_approval_banner(UiCtx& ctx,
               });
 
   draw_button(ctx,
-              Rect{approve_x, btn_y, 82.0F, 30.0F},
+              Rect{approve_x, btn_y, kApproveW, kBtnH},
               "Approve",
               ButtonVariant::primary,
               [&bridge, id = appr.id, toast_cb = ctx.on_show_toast]() {
@@ -925,12 +938,14 @@ void render_chat_view(UiCtx& ctx,
   std::optional<Rect> approval_rect{};
   if (snap.pending_approval.has_value()) {
     const float appr_h = compute_approval_height(ctx.atlas, *snap.pending_approval, col_max_w);
-    approval_rect = Rect{col_x, composer_rect.y - 10.0F - appr_h, col_max_w, appr_h};
+    approval_rect = Rect{col_x, composer_rect.y - 8.0F - appr_h, col_max_w, appr_h};
     bottom_stack_top = approval_rect->y;
   }
 
-  const bool show_waiting_pill = snap.busy || !snap.waiting_agent_banner.empty();
-  const Rect timeline_rect{area.x, area.y, area.w, std::max(60.0F, bottom_stack_top - area.y - 6.0F)};
+  // Never triple-stack bottom chrome: hide the redundant waiting banner whenever an approval gate is active.
+  const bool show_waiting_pill =
+      !snap.pending_approval.has_value() && (snap.busy || !snap.waiting_agent_banner.empty());
+  const Rect timeline_rect{area.x, area.y, area.w, std::max(60.0F, bottom_stack_top - area.y - 8.0F)};
   ctx.register_scroll_region(timeline_rect, &state.scroll);
 
   // -------------------------------------------------------------------------
@@ -943,7 +958,7 @@ void render_chat_view(UiCtx& ctx,
   std::vector<MeasuredItem> items;
   items.reserve(snap.messages.size());
   const float top_content_pad = state.search_open ? 114.0F : 72.0F;
-  const float bottom_content_pad = show_waiting_pill ? 52.0F : 20.0F;
+  const float bottom_content_pad = show_waiting_pill ? 48.0F : 16.0F;
   float cursor_y = top_content_pad;
 
   for (const auto& msg : snap.messages) {
@@ -1006,12 +1021,14 @@ void render_chat_view(UiCtx& ctx,
 
         float body_y = bubble.y + 10.0F;
         if (item.quote.height > 0.0F) {
-          const Rect qr{bubble.x + 12.0F, body_y, bubble.w - 24.0F, item.quote.height};
+          const Rect qr{bubble.x + 15.0F, body_y, bubble.w - 30.0F, item.quote.height};
           draw_quote_card(ctx,
                           qr,
                           msg.quoted_sender,
                           item.quote,
                           hex(0xFFFFFF, 0.16F),
+                          Color{0.0F, 0.0F, 0.0F, 0.0F},
+                          hex(0xFFFFFF, 0.72F),
                           th.bubble_user_text,
                           th.bubble_user_text.with_alpha(0.86F));
           body_y += item.quote.height + 8.0F;
@@ -1020,14 +1037,14 @@ void render_chat_view(UiCtx& ctx,
         const auto& doc = md_cache.get_or_parse(msg.text);
         md::render_markdown(ctx, doc, user_md_style, bubble.x + 15.0F, body_y, bubble.w - 30.0F);
 
-        // Muted timestamp cleanly aligned to left of bubble bottom
+        // Muted timestamp optically aligned to left of bubble bottom line
         if (!msg.timestamp_label.empty()) {
           const float ts_w = ctx.atlas.measure_text(msg.timestamp_label, 11.0F, FontStyle::regular);
           const float ts_x = bubble.x - ts_w - 10.0F;
           if (ts_x >= col_x) {
             ctx.atlas.draw_text_centered_y(ctx.dl,
                                            ts_x,
-                                           bubble.y + bubble.h - 19.0F,
+                                           bubble.y + bubble.h - 21.0F,
                                            16.0F,
                                            msg.timestamp_label,
                                            11.0F,
@@ -1072,7 +1089,7 @@ void render_chat_view(UiCtx& ctx,
         const float bounce = sp_idx < state.pet_bounces.size() ? state.pet_bounces[sp_idx] : 0.0F;
         const CompanionMood mood = msg.streaming ? CompanionMood::thinking : CompanionMood::idle;
 
-        const float av_cx = col_x + 15.0F;
+        const float av_cx = col_x + 14.0F;
         const float av_cy = screen_y + 18.0F;
         draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, msg.speaker, mood, cbs.animate_companions, bounce, false);
         ctx.add_hit(
@@ -1088,32 +1105,22 @@ void render_chat_view(UiCtx& ctx,
             CursorKind::pointer);
 
         const float msg_x = col_x + 38.0F;
-        // Speaker name + timestamp header
+        // Speaker name + timestamp locked onto one shared typographic baseline
+        const FontMetrics name_fm = ctx.atlas.metrics(12.5F, FontStyle::semibold);
+        const float hdr_baseline = screen_y + name_fm.baseline_offset_for_center(18.0F);
         const float name_w = ctx.atlas.measure_text(prof.name, 12.5F, FontStyle::semibold);
-        ctx.atlas.draw_text_centered_y(ctx.dl, msg_x, screen_y, 18.0F, prof.name, 12.5F, th.text, FontStyle::semibold);
+        ctx.atlas.draw_text_baseline(ctx.dl, msg_x, hdr_baseline, prof.name, 12.5F, th.text, FontStyle::semibold);
         float hx = msg_x + name_w + 8.0F;
         if (!msg.timestamp_label.empty()) {
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         hx,
-                                         screen_y,
-                                         18.0F,
-                                         msg.timestamp_label,
-                                         11.5F,
-                                         th.muted,
-                                         FontStyle::regular);
-          hx += ctx.atlas.measure_text(msg.timestamp_label, 11.5F, FontStyle::regular) + 8.0F;
+          ctx.atlas
+              .draw_text_baseline(ctx.dl, hx, hdr_baseline, msg.timestamp_label, 11.0F, th.muted, FontStyle::regular);
+          hx += ctx.atlas.measure_text(msg.timestamp_label, 11.0F, FontStyle::regular) + 8.0F;
         }
         if (msg.streaming) {
           const float pulse = 0.45F + 0.55F * std::abs(std::sin(ctx.time_sec * 3.8F));
           ctx.dl.circle(hx + 4.0F, screen_y + 9.0F, 3.0F, th.accent.with_alpha(pulse));
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         hx + 11.0F,
-                                         screen_y,
-                                         18.0F,
-                                         "responding…",
-                                         11.0F,
-                                         th.accent,
-                                         FontStyle::medium);
+          ctx.atlas
+              .draw_text_baseline(ctx.dl, hx + 11.0F, hdr_baseline, "responding…", 11.0F, th.accent, FontStyle::medium);
         }
 
         const Rect bubble{msg_x, screen_y + 22.0F, item.bubble_w, item.bubble_h};
@@ -1122,8 +1129,19 @@ void render_chat_view(UiCtx& ctx,
 
         float body_y = bubble.y + 13.0F;
         if (item.quote.height > 0.0F) {
-          const Rect qr{bubble.x + 12.0F, body_y, bubble.w - 24.0F, item.quote.height};
-          draw_quote_card(ctx, qr, msg.quoted_sender, item.quote, th.bubble_quote, th.text, th.subtext);
+          const Rect qr{bubble.x + 16.0F, body_y, bubble.w - 32.0F, item.quote.height};
+          const Color quote_bg = th.dark ? lerp_color(th.bubble_quote, th.raised, 0.35F)
+                                         : lerp_color(th.bubble_quote, th.accent_soft, 0.22F);
+          const Color quote_border = th.line.with_alpha(0.85F);
+          draw_quote_card(ctx,
+                          qr,
+                          msg.quoted_sender,
+                          item.quote,
+                          quote_bg,
+                          quote_border,
+                          th.accent,
+                          th.text,
+                          th.subtext);
           body_y += item.quote.height + 10.0F;
         }
 
@@ -1152,14 +1170,14 @@ void render_chat_view(UiCtx& ctx,
           }
         }
 
-        float foot_y = bubble.y + bubble.h + 5.0F;
+        float foot_y = bubble.y + bubble.h + 6.0F;
         // Telemetry line: ctx 457.2K/1M · cache 99.7%
         if (const std::string tel = format_telemetry(msg); !tel.empty()) {
-          ctx.atlas.draw_text_centered_y(ctx.dl, msg_x + 2.0F, foot_y, 15.0F, tel, 11.0F, th.muted, FontStyle::regular);
-          foot_y += 19.0F;
+          ctx.atlas.draw_text_centered_y(ctx.dl, msg_x + 2.0F, foot_y, 16.0F, tel, 11.0F, th.muted, FontStyle::regular);
+          foot_y += 20.0F;
         }
 
-        // Reaction chips
+        // Reaction chips (crisp 24px pills)
         if (!msg.reactions.empty()) {
           float rx_x = msg_x;
           for (const auto& rx : msg.reactions) {
@@ -1168,27 +1186,27 @@ void render_chat_view(UiCtx& ctx,
             }
             const std::string cnt = std::to_string(rx.count);
             const float cw = ctx.atlas.measure_text(cnt, 11.0F, FontStyle::medium);
-            const float chip_w = 26.0F + cw + 8.0F;
+            const float chip_w = std::ceil(35.0F + cw);
             if (rx_x + chip_w > col_x + col_max_w) {
               break;
             }
-            const Rect chip{rx_x, foot_y + 1.0F, chip_w, 22.0F};
+            const Rect chip{rx_x, foot_y, chip_w, 24.0F};
             const bool hovered = ctx.is_hovered(chip);
             const Color bg = rx.user_reacted ? th.accent_soft : (hovered ? th.hover : th.surface);
-            const Color border = rx.user_reacted ? th.accent_line : (hovered ? th.line : th.line_soft);
+            const Color border = rx.user_reacted ? th.accent_line : (hovered ? th.line_strong : th.line_soft);
             ctx.dl.pill(chip, bg, border, 1.0F);
             ctx.dl.icon(reaction_icon(rx.key),
-                        chip.x + 12.0F,
+                        chip.x + 14.0F,
                         chip.center_y(),
-                        11.5F,
+                        12.0F,
                         rx.user_reacted ? reaction_accent(th, rx.key) : th.subtext);
             ctx.atlas.draw_text_centered_y(ctx.dl,
-                                           chip.x + 22.0F,
+                                           chip.x + 24.0F,
                                            chip.y,
                                            chip.h,
                                            cnt,
                                            11.0F,
-                                           rx.user_reacted ? th.accent : th.subtext,
+                                           rx.user_reacted ? th.selected_text : th.subtext,
                                            FontStyle::medium);
             ctx.add_hit(
                 chip,
@@ -1595,12 +1613,18 @@ void render_chat_view(UiCtx& ctx,
 
   ctx.pop_clip();
 
-  // Clean top scrim + smooth mist fade so scrolled text never clashes behind floating header or search bar.
-  const float scrim_solid_h = state.search_open ? 94.0F : 46.0F;
-  ctx.dl.rect(Rect{area.x, area.y, area.w, scrim_solid_h}, 0.0F, th.bg.with_alpha(0.92F));
-  ctx.dl.rect_gradient(Rect{area.x, area.y + scrim_solid_h, area.w, 28.0F},
+  // Silky top vertical fade scrim (64px default, 112px with search bar) under floating pill header & buttons.
+  const float top_band_h = state.search_open ? 68.0F : 24.0F;
+  constexpr float kMidBandH = 20.0F;
+  constexpr float kBotBandH = 20.0F;
+  ctx.dl.rect_gradient(Rect{area.x, area.y, area.w, top_band_h}, 0.0F, th.bg, th.bg.with_alpha(0.94F));
+  ctx.dl.rect_gradient(Rect{area.x, area.y + top_band_h, area.w, kMidBandH},
                        0.0F,
-                       th.bg.with_alpha(0.92F),
+                       th.bg.with_alpha(0.94F),
+                       th.bg.with_alpha(0.45F));
+  ctx.dl.rect_gradient(Rect{area.x, area.y + top_band_h + kMidBandH, area.w, kBotBandH},
+                       0.0F,
+                       th.bg.with_alpha(0.45F),
                        th.bg.with_alpha(0.0F));
 
   // Sleek auto-thinning scrollbar along right edge of timeline.
