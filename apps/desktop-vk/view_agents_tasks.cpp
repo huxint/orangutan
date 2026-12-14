@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,11 +15,15 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kStudioHeaderHeight = kTopBarHeight;
-constexpr float kAgentsMinLeftWidth = 240.0F;
-constexpr float kAgentsMaxLeftWidth = 420.0F;
-constexpr float kAgentsDetailMaxWidth = 760.0F;
-constexpr float kTasksDetailMaxWidth = 720.0F;
+constexpr float kUnifiedBarHeight = 48.0F;
+constexpr float kAgentsMinLeftWidth = 200.0F;
+constexpr float kAgentsMaxLeftWidth = 340.0F;
+constexpr float kAgentsDetailMaxWidth = 700.0F;
+
+constexpr float kTasksFilterBarHeight = 40.0F;
+constexpr float kTasksMinSplitRatio = 0.26F;
+constexpr float kTasksMaxSplitRatio = 0.58F;
+constexpr float kTasksDetailMaxWidth = 740.0F;
 
 constexpr std::uint64_t kAgentsScrollId = widget_id("view.agents.scroll");
 constexpr std::uint64_t kAgentsListScrollId = widget_id("view.agents.list_scroll");
@@ -75,20 +78,6 @@ constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Medium", "High",
   }
 }
 
-[[nodiscard]] std::string_view effort_badge_text(ReasoningEffort effort) noexcept {
-  switch (effort) {
-    case ReasoningEffort::low:
-      return "Low";
-    case ReasoningEffort::medium:
-      return "Medium";
-    case ReasoningEffort::high:
-      return "High";
-    case ReasoningEffort::xhigh:
-      return "XHigh";
-  }
-  return "High";
-}
-
 [[nodiscard]] CompanionMood mood_for_agent(const AgentMemberState& agent) noexcept {
   switch (agent.status) {
     case AgentOnlineStatus::working:
@@ -122,51 +111,6 @@ struct StatusVisual {
   return {"Idle", th.panel, th.muted};
 }
 
-[[nodiscard]] std::string format_tokens_compact(std::uint64_t tokens) {
-  if (tokens == 0U) {
-    return "0";
-  }
-  const double v = static_cast<double>(tokens);
-  if (v >= 1'000'000'000.0) {
-    return std::format("{:.1f}B", v / 1'000'000'000.0);
-  }
-  if (v >= 1'000'000.0) {
-    return std::format("{:.1f}M", v / 1'000'000.0);
-  }
-  if (v >= 1'000.0) {
-    return std::format("{:.1f}K", v / 1'000.0);
-  }
-  return std::format("{}", tokens);
-}
-
-[[nodiscard]] std::string format_usd(double usd) {
-  if (usd <= 0.0) {
-    return "$0.00";
-  }
-  if (usd < 0.01) {
-    return "<$0.01";
-  }
-  const std::string raw = std::format("{:.2f}", usd);
-  const std::size_t dot = raw.find('.');
-  const std::size_t int_len = (dot == std::string::npos) ? raw.size() : dot;
-  if (int_len <= 3U) {
-    return "$" + raw;
-  }
-  std::string out;
-  out.reserve(raw.size() + 3U);
-  out.push_back('$');
-  for (std::size_t i = 0U; i < int_len; ++i) {
-    if (i > 0U && (int_len - i) % 3U == 0U) {
-      out.push_back(',');
-    }
-    out.push_back(raw[i]);
-  }
-  if (dot != std::string::npos) {
-    out.append(raw.substr(dot));
-  }
-  return out;
-}
-
 [[nodiscard]] std::vector<std::string> build_model_choices(const AgentSnapshot& snap, std::string_view current_model) {
   std::vector<std::string> models = snap.settings.available_models;
   if (models.empty()) {
@@ -178,10 +122,7 @@ struct StatusVisual {
   return models;
 }
 
-[[nodiscard]] std::string compact_model_chip(std::string_view model, bool shorten) {
-  if (!shorten) {
-    return std::string{model};
-  }
+[[nodiscard]] std::string shorten_model_label(std::string_view model) {
   if (model.starts_with("claude-")) {
     return std::string{model.substr(7U)};
   }
@@ -189,6 +130,54 @@ struct StatusVisual {
     return "local-demo";
   }
   return std::string{model};
+}
+
+[[nodiscard]] std::string compact_model_name_only(std::string_view model_label) {
+  const std::size_t sep = model_label.find(" · ");
+  const std::string_view head = (sep == std::string_view::npos) ? model_label : model_label.substr(0U, sep);
+  return shorten_model_label(head);
+}
+
+[[nodiscard]] std::string compact_model_and_effort(std::string_view model_label) {
+  const std::size_t sep = model_label.find(" · ");
+  if (sep == std::string_view::npos) {
+    return shorten_model_label(model_label);
+  }
+  return shorten_model_label(model_label.substr(0U, sep)) + std::string{model_label.substr(sep)};
+}
+
+[[nodiscard]] std::string compact_time_ago(std::string_view raw) {
+  if (raw.empty()) {
+    return {};
+  }
+  if (raw == "yesterday") {
+    return "1d ago";
+  }
+  auto replace_suffix = [](std::string_view text, std::string_view from, std::string_view to) -> std::string {
+    if (text.size() > from.size() && text.ends_with(from)) {
+      return std::string{text.substr(0U, text.size() - from.size())} + std::string{to};
+    }
+    return {};
+  };
+  if (auto s = replace_suffix(raw, " hours ago", "h ago"); !s.empty()) {
+    return s;
+  }
+  if (auto s = replace_suffix(raw, " hour ago", "h ago"); !s.empty()) {
+    return s;
+  }
+  if (auto s = replace_suffix(raw, " min ago", "m ago"); !s.empty()) {
+    return s;
+  }
+  if (auto s = replace_suffix(raw, " mins ago", "m ago"); !s.empty()) {
+    return s;
+  }
+  if (auto s = replace_suffix(raw, " days ago", "d ago"); !s.empty()) {
+    return s;
+  }
+  if (auto s = replace_suffix(raw, " day ago", "d ago"); !s.empty()) {
+    return s;
+  }
+  return std::string{raw};
 }
 
 [[nodiscard]] float measure_chip_rows_height(FontAtlas& atlas,
@@ -222,7 +211,7 @@ void draw_cutout_status_dot(UiCtx& ctx,
                             CompanionId id,
                             bool animate) {
   const float radius = avatar_size * 0.5F;
-  const float dot_r = std::clamp(avatar_size * 0.125F, 3.6F, 5.4F);
+  const float dot_r = std::clamp(avatar_size * 0.125F, 3.5F, 5.2F);
   const float dx = avatar_cx + radius * 0.70F;
   const float dy = avatar_cy + radius * 0.70F;
   const Color dot_col = agent_status_visual(ctx.theme, status).fg;
@@ -236,53 +225,6 @@ void draw_cutout_status_dot(UiCtx& ctx,
   ctx.dl.circle(dx, dy, dot_r, dot_col);
 }
 
-void draw_mini_sparkline(UiCtx& ctx, Rect box, std::span<const float> values, Color bar_col) {
-  if (box.w < 16.0F || box.h < 8.0F) {
-    return;
-  }
-  const float baseline_y = box.y + box.h;
-  ctx.dl.divider(box.x, baseline_y, box.w, ctx.theme.line_soft, 1.0F);
-  if (values.empty()) {
-    return;
-  }
-
-  const std::size_t target_bars =
-      std::clamp(static_cast<std::size_t>(box.w / 3.8F), std::size_t{12U}, std::size_t{36U});
-  std::vector<float> binned;
-  binned.reserve(target_bars);
-  float peak = 0.0F;
-  for (std::size_t b = 0U; b < target_bars; ++b) {
-    const std::size_t start = (b * values.size()) / target_bars;
-    const std::size_t end = std::max(start + 1U, ((b + 1U) * values.size()) / target_bars);
-    float sum = 0.0F;
-    std::size_t cnt = 0U;
-    for (std::size_t i = start; i < end && i < values.size(); ++i) {
-      sum += std::max(0.0F, values[i]);
-      ++cnt;
-    }
-    const float avg = cnt > 0U ? (sum / static_cast<float>(cnt)) : 0.0F;
-    peak = std::max(peak, avg);
-    binned.push_back(avg);
-  }
-  if (peak <= 1e-6F) {
-    return;
-  }
-
-  const float slot_w = box.w / static_cast<float>(binned.size());
-  const float bar_gap = slot_w >= 4.0F ? 1.2F : 0.7F;
-  const float bar_w = std::max(1.2F, slot_w - bar_gap);
-  const float inset = (slot_w - bar_w) * 0.5F;
-  for (std::size_t b = 0U; b < binned.size(); ++b) {
-    const float norm = std::clamp(binned[b] / peak, 0.0F, 1.0F);
-    if (norm <= 0.01F) {
-      continue;
-    }
-    const float bh = std::max(2.0F, norm * (box.h - 2.0F));
-    const float bx = box.x + static_cast<float>(b) * slot_w + inset;
-    ctx.dl.rect(Rect{bx, baseline_y - bh, bar_w, bh}, std::min(1.2F, bar_w * 0.4F), bar_col);
-  }
-}
-
 struct ThreadStatusMeta {
   std::string_view label;
   IconKind icon;
@@ -293,7 +235,7 @@ struct ThreadStatusMeta {
 [[nodiscard]] ThreadStatusMeta thread_status_meta(const Theme& th, CodingThreadStatus status) noexcept {
   switch (status) {
     case CodingThreadStatus::waiting_on_you:
-      return {"Waiting on you", IconKind::alert_circle, th.amber, th.amber_soft};
+      return {"Waiting", IconKind::alert_circle, th.amber, th.amber_soft};
     case CodingThreadStatus::running:
       return {"Running", IconKind::play, th.accent, th.accent_soft};
     case CodingThreadStatus::settled:
@@ -330,7 +272,7 @@ struct ThreadStatusMeta {
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Agents Team Studio (Full-Height Native Master-Detail + Draggable Splitter)
+// Agents Studio (Unified 48px Top Bar + Flat Master-Detail Config Studio)
 // ---------------------------------------------------------------------------
 
 TextEditor* active_editor(AgentsViewState& state, std::uint64_t focus_id) {
@@ -360,84 +302,40 @@ void render_agents_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // -------------------------------------------------------------------------
-  // Sleek 52px Top Architectural Header Bar
-  // -------------------------------------------------------------------------
-  const Rect header_rect{area.x, area.y, area.w, kStudioHeaderHeight};
+  // Unified 48px Top Bar
+  const Rect header_rect{area.x, area.y, area.w, kUnifiedBarHeight};
   ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-  constexpr float kHeaderPadX = 20.0F;
-  const FontMetrics title_fm = ctx.atlas.metrics(16.0F, FontStyle::semibold);
-  const float base_y = header_rect.y + title_fm.baseline_offset_for_center(header_rect.h);
-
-  const float title_x = header_rect.x + kHeaderPadX;
-  const float title_w =
-      ctx.atlas.draw_text_baseline(ctx.dl, title_x, base_y, "Agents", 16.0F, th.text, FontStyle::semibold);
-
-  const auto& lead_prof = companion_profile(snap.lead_companion);
-  const std::string sub_text = std::format("{} companions · Lead: {}", snap.agents.size(), lead_prof.name);
-
-  std::size_t cnt_online = 0U;
-  std::size_t cnt_working = 0U;
-  std::size_t cnt_waiting = 0U;
-  for (const auto& a : snap.agents) {
-    if (a.status == AgentOnlineStatus::online) {
-      ++cnt_online;
-    } else if (a.status == AgentOnlineStatus::working) {
-      ++cnt_working;
-    } else if (a.status == AgentOnlineStatus::waiting) {
-      ++cnt_waiting;
-    }
-  }
-  std::string presence_text;
-  if (cnt_online > 0U) {
-    presence_text = std::format("{} online", cnt_online);
-  }
-  if (cnt_working > 0U) {
-    if (!presence_text.empty()) {
-      presence_text.append(" · ");
-    }
-    presence_text.append(std::format("{} working", cnt_working));
-  }
-  if (cnt_waiting > 0U) {
-    if (!presence_text.empty()) {
-      presence_text.append(" · ");
-    }
-    presence_text.append(std::format("{} waiting", cnt_waiting));
-  }
-
-  const float presence_w =
-      presence_text.empty() ? 0.0F : ctx.atlas.measure_text(presence_text, 12.0F, FontStyle::regular);
-  const float sub_x = title_x + title_w + 22.0F;
-  const float sub_avail = (header_rect.x + header_rect.w - kHeaderPadX) - sub_x;
-  const bool show_presence = !presence_text.empty() && sub_avail > presence_w + 180.0F;
-
-  if (sub_avail > 60.0F) {
-    ctx.dl.vdivider(title_x + title_w + 11.0F, header_rect.center_y() - 7.0F, 14.0F, th.line_strong, 1.0F);
-    const float sub_max_w = show_presence ? std::max(40.0F, sub_avail - presence_w - 20.0F) : sub_avail;
-    ctx.atlas.draw_text_baseline(ctx.dl, sub_x, base_y, sub_text, 12.5F, th.muted, FontStyle::regular, sub_max_w, true);
-  }
-  if (show_presence) {
-    ctx.atlas.draw_text_baseline(ctx.dl,
-                                 header_rect.x + header_rect.w - kHeaderPadX - presence_w,
-                                 base_y,
-                                 presence_text,
-                                 12.0F,
+  const float title_x = header_rect.x + 20.0F;
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       title_x,
+                                                       header_rect.y,
+                                                       header_rect.h,
+                                                       "Agents",
+                                                       15.0F,
+                                                       th.text,
+                                                       FontStyle::semibold);
+  const std::string count_str = std::to_string(snap.agents.size());
+  const float count_tw = ctx.atlas.measure_text(count_str, 11.0F, FontStyle::medium);
+  const float pill_w = std::max(22.0F, std::ceil(count_tw + 12.0F));
+  const Rect count_pill{title_x + title_w + 8.0F, header_rect.center_y() - 10.0F, pill_w, 20.0F};
+  ctx.dl.pill(count_pill, th.panel, th.line_soft, 1.0F);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 count_pill.x + (pill_w - count_tw) * 0.5F,
+                                 count_pill.y,
+                                 count_pill.h,
+                                 count_str,
+                                 11.0F,
                                  th.muted,
-                                 FontStyle::regular);
-  }
+                                 FontStyle::medium);
 
   ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
 
-  // -------------------------------------------------------------------------
-  // Full-Height Master-Detail Body & Draggable Vertical Splitter
-  // -------------------------------------------------------------------------
-  const Rect body_rect{area.x, area.y + kStudioHeaderHeight, area.w, std::max(0.0F, area.h - kStudioHeaderHeight)};
+  const Rect body_rect{area.x, area.y + kUnifiedBarHeight, area.w, std::max(0.0F, area.h - kUnifiedBarHeight)};
   if (body_rect.h <= 16.0F) {
     return;
   }
 
-  // Resolve active selected agent (defaults to Oran when present).
   const AgentMemberState* selected = nullptr;
   for (const auto& a : snap.agents) {
     if (a.id == state.selected_agent) {
@@ -450,7 +348,6 @@ void render_agents_view(UiCtx& ctx,
     selected = &snap.agents.front();
   }
 
-  // Sync live inline configuration editor when opening, switching agent, or resetting via Escape.
   std::vector<std::string> models;
   if (selected != nullptr) {
     models = build_model_choices(snap, selected->assigned_model);
@@ -472,9 +369,9 @@ void render_agents_view(UiCtx& ctx,
     }
   }
 
-  // Process draggable splitter before pane layout for zero-lag reflow.
+  // Draggable vertical splitter (200..340px, default 248px)
   const float min_left = std::min(kAgentsMinLeftWidth, body_rect.w * 0.42F);
-  const float max_left = std::clamp(body_rect.w - 360.0F, min_left, kAgentsMaxLeftWidth);
+  const float max_left = std::clamp(body_rect.w - 340.0F, min_left, kAgentsMaxLeftWidth);
   float left_w = std::clamp(state.left_width, min_left, max_left);
   float splitter_x = std::round(body_rect.x + left_w);
   Rect gutter{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
@@ -504,46 +401,35 @@ void render_agents_view(UiCtx& ctx,
                         std::max(0.0F, body_rect.x + body_rect.w - (splitter_x + 1.0F)),
                         body_rect.h};
 
-  // Subtle tonal separation: whisper-cool sidebar list on left, crisp canvas on right.
   const Color left_bg = th.sidebar;
   ctx.dl.rect(left_pane, 0.0F, left_bg);
   ctx.dl.rect(right_pane, 0.0F, th.bg);
 
-  // -------------------------------------------------------------------------
-  // Left Pane: Flat Hairline-Divided Agent List (no card boxes)
-  // -------------------------------------------------------------------------
-  const bool show_squad_footer = left_pane.h >= 240.0F && !snap.agents.empty();
-  constexpr float kSquadFooterH = 58.0F;
-  const Rect list_vp{left_pane.x,
-                     left_pane.y,
-                     left_pane.w,
-                     show_squad_footer ? std::max(40.0F, left_pane.h - kSquadFooterH) : left_pane.h};
-
+  // Left Roster Pane: clean flat hairline rows, zero telemetry clutter
   state.list_scroll.step(ctx.dt_sec);
-  ctx.push_clip(list_vp);
+  ctx.push_clip(left_pane);
 
-  float ly = list_vp.y - state.list_scroll.scroll_y;
+  float ly = left_pane.y - state.list_scroll.scroll_y;
   const float list_start_y = ly;
 
   if (snap.agents.empty()) {
     ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                 list_vp.x + 16.0F,
+                                 left_pane.x + 16.0F,
                                  ly + 20.0F,
-                                 std::max(40.0F, list_vp.w - 32.0F),
-                                 "No companions configured.",
+                                 std::max(40.0F, left_pane.w - 32.0F),
+                                 "No agents",
                                  12.5F,
                                  th.muted);
-    ly += 52.0F;
+    ly += 48.0F;
   } else {
-    constexpr float kRowH = 66.0F;
-    const auto& week = snap.usage.range_7d;
+    constexpr float kRowH = 58.0F;
+    const Color hover_bg = lerp_color(left_bg, th.hover, 0.72F);
 
     for (std::size_t i = 0U; i < snap.agents.size(); ++i) {
       const AgentMemberState& agent = snap.agents[i];
       const auto& prof = companion_profile(agent.id);
-      const Rect row{list_vp.x, ly, list_vp.w, kRowH};
+      const Rect row{left_pane.x, ly, left_pane.w, kRowH};
       const bool is_selected = (selected != nullptr && agent.id == selected->id);
-      const bool is_lead = (snap.lead_companion == agent.id);
       const bool hovered = ctx.is_hovered(row);
 
       Color row_bg = left_bg;
@@ -552,106 +438,71 @@ void render_agents_view(UiCtx& ctx,
         ctx.dl.rect(row, 0.0F, row_bg);
         ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
       } else if (hovered) {
-        row_bg = th.hover.with_alpha(0.75F);
+        row_bg = hover_bg;
         ctx.dl.rect(row, 0.0F, row_bg);
       }
 
-      // 34px animated 2D mascot with seamless row-matched cutout status dot.
       const std::size_t slot = companion_slot(agent.id);
-      const float av_cx = row.x + 16.0F + 17.0F;
+      const float av_cx = row.x + 14.0F + 16.0F;
       const float av_cy = row.center_y();
       draw_avatar_companion(ctx,
                             av_cx,
                             av_cy,
-                            34.0F,
+                            32.0F,
                             agent.id,
                             mood_for_agent(agent),
                             true,
                             state.pet_bounces[slot],
                             false);
-      draw_cutout_status_dot(ctx, av_cx, av_cy, 34.0F, agent.status, row_bg, agent.id, true);
+      draw_cutout_status_dot(ctx, av_cx, av_cy, 32.0F, agent.status, row_bg, agent.id, true);
 
-      const float tx = row.x + 62.0F;
+      const float tx = row.x + 56.0F;
       const float right_edge = row.x + row.w - 14.0F;
-      const float avail_w = std::max(40.0F, right_edge - tx);
+      const float avail_w = std::max(36.0F, right_edge - tx);
 
-      // Lookup 7d token total for crisp right-aligned telemetry.
-      std::uint64_t tok_7d = agent.total_tokens;
-      if (const auto uit = std::ranges::find(week.agents, agent.id, &AgentUsageSummary::companion_id);
-          uit != week.agents.end()) {
-        tok_7d = uit->total_tokens;
+      // Line 1: Name + quiet right-aligned short model label on a shared baseline
+      const FontStyle name_style = FontStyle::semibold;
+      const FontMetrics name_fm = ctx.atlas.metrics(13.2F, name_style);
+      const float line1_base = row.y + 10.0F + name_fm.baseline_offset_for_center(19.0F);
+
+      const std::string short_model = shorten_model_label(agent.assigned_model);
+      const float model_w = ctx.atlas.measure_text(short_model, 10.5F, FontStyle::mono);
+      float model_reserve = 0.0F;
+      if (avail_w > model_w + 46.0F) {
+        model_reserve = model_w + 8.0F;
+        ctx.atlas.draw_text_baseline(ctx.dl,
+                                     right_edge - model_w,
+                                     line1_base,
+                                     short_model,
+                                     10.5F,
+                                     th.muted,
+                                     FontStyle::mono);
       }
-
-      // Line 1: SemiBold name + optional Lead badge + right-aligned token total.
-      const std::string tok_str = format_tokens_compact(tok_7d);
-      const FontStyle tok_style = is_selected ? FontStyle::semibold : FontStyle::medium;
-      const float tok_w = ctx.atlas.measure_text(tok_str, 11.8F, tok_style);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     right_edge - tok_w,
-                                     row.y + 12.0F,
-                                     20.0F,
-                                     tok_str,
-                                     11.8F,
-                                     is_selected ? th.selected_text : th.subtext,
-                                     tok_style);
 
       const std::string display_name = agent.name.empty() ? std::string{prof.name} : agent.name;
-      const float lead_reserve = is_lead ? 42.0F : 0.0F;
-      const float name_max_w = std::max(28.0F, avail_w - tok_w - 8.0F - lead_reserve);
-      const float drawn_name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                                tx,
-                                                                row.y + 12.0F,
-                                                                20.0F,
-                                                                display_name,
-                                                                13.5F,
-                                                                is_selected ? th.selected_text : th.text,
-                                                                FontStyle::semibold,
-                                                                name_max_w,
-                                                                true);
-      if (is_lead && tx + drawn_name_w + 6.0F + 34.0F <= right_edge - tok_w - 6.0F) {
-        draw_badge(ctx,
-                   tx + drawn_name_w + 6.0F,
-                   row.y + 13.0F,
-                   "Lead",
-                   is_selected ? th.surface : th.accent_soft,
-                   th.accent,
-                   9.8F,
-                   th.accent_line);
-      }
+      ctx.atlas.draw_text_baseline(ctx.dl,
+                                   tx,
+                                   line1_base,
+                                   display_name,
+                                   13.2F,
+                                   is_selected ? th.selected_text : th.text,
+                                   name_style,
+                                   std::max(28.0F, avail_w - model_reserve),
+                                   true);
 
-      // Line 2: muted role title + right-aligned compact model chip.
-      const bool tight_row = avail_w < 195.0F;
-      const std::string model_chip = compact_model_chip(agent.assigned_model, tight_row);
-      const float chip_tw = ctx.atlas.measure_text(model_chip, 9.8F, FontStyle::mono);
-      const float chip_w = std::ceil(chip_tw + 10.0F);
-      float chip_reserve = 0.0F;
-      if (avail_w > chip_w + 48.0F) {
-        chip_reserve = chip_w + 8.0F;
-        const Rect chip_r{right_edge - chip_w, row.y + 37.0F, chip_w, 17.0F};
-        ctx.dl.rect(chip_r, 4.0F, is_selected ? th.surface.with_alpha(0.88F) : th.panel, th.line_soft, 1.0F);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       chip_r.x + 5.0F,
-                                       chip_r.y,
-                                       chip_r.h,
-                                       model_chip,
-                                       9.8F,
-                                       th.muted,
-                                       FontStyle::mono);
-      }
-
+      // Line 2: subtle role subtitle
       const std::string_view role = agent.role_title.empty() ? prof.role_title : std::string_view{agent.role_title};
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      tx,
-                                     row.y + 36.0F,
-                                     19.0F,
+                                     row.y + 31.0F,
+                                     17.0F,
                                      role,
                                      11.4F,
                                      th.muted,
                                      FontStyle::regular,
-                                     std::max(24.0F, avail_w - chip_reserve),
+                                     avail_w,
                                      true);
 
-      // Subtle hairline row separator.
       if (i + 1U < snap.agents.size()) {
         ctx.dl.divider(row.x + 14.0F, row.y + row.h - 1.0F, std::max(0.0F, row.w - 28.0F), th.line_soft, 1.0F);
       }
@@ -673,68 +524,24 @@ void render_agents_view(UiCtx& ctx,
   }
 
   ctx.pop_clip();
-  state.list_scroll.set_bounds(ly - list_start_y + 8.0F, list_vp.h);
-  ctx.register_scroll_region(list_vp, &state.list_scroll);
-  draw_scrollbar(ctx, list_vp, state.list_scroll, kAgentsListScrollId);
+  state.list_scroll.set_bounds(ly - list_start_y + 8.0F, left_pane.h);
+  ctx.register_scroll_region(left_pane, &state.list_scroll);
+  draw_scrollbar(ctx, left_pane, state.list_scroll, kAgentsListScrollId);
 
-  if (show_squad_footer) {
-    const Rect footer{left_pane.x, left_pane.y + left_pane.h - kSquadFooterH, left_pane.w, kSquadFooterH};
-    ctx.dl.rect(footer, 0.0F, th.panel.with_alpha(th.dark ? 0.50F : 0.65F));
-    ctx.dl.divider(footer.x, footer.y, footer.w, th.line, 1.0F);
-
-    const auto& week = snap.usage.range_7d;
-    const float fx = footer.x + 16.0F;
-    const float fr = footer.x + footer.w - 16.0F;
-
-    const std::string tot_tok = format_tokens_compact(week.grand_total_tokens) + " tok";
-    const float ttw = ctx.atlas.measure_text(tot_tok, 12.0F, FontStyle::semibold);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   fx,
-                                   footer.y + 9.0F,
-                                   18.0F,
-                                   "7d Squad Volume",
-                                   11.2F,
-                                   th.muted,
-                                   FontStyle::medium);
-    ctx.atlas
-        .draw_text_centered_y(ctx.dl, fr - ttw, footer.y + 9.0F, 18.0F, tot_tok, 12.0F, th.text, FontStyle::semibold);
-
-    const std::string tot_usd = format_usd(week.grand_total_cost_usd);
-    const float tuw = ctx.atlas.measure_text(tot_usd, 11.5F, FontStyle::medium);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   fx,
-                                   footer.y + 30.0F,
-                                   18.0F,
-                                   "Estimated Spend",
-                                   11.0F,
-                                   th.muted,
-                                   FontStyle::regular);
-    ctx.atlas
-        .draw_text_centered_y(ctx.dl, fr - tuw, footer.y + 30.0F, 18.0F, tot_usd, 11.5F, th.subtext, FontStyle::medium);
-  }
-
-  // -------------------------------------------------------------------------
-  // Right Pane: Fluid Full-Height Agent Inspector & Live Inline Config
-  // -------------------------------------------------------------------------
+  // Right Detail Canvas (left-aligned max 700px)
   if (right_pane.w > 48.0F) {
     state.scroll.step(ctx.dt_sec);
     ctx.push_clip(right_pane);
 
-    const float pad_x = std::clamp(right_pane.w * 0.035F, 24.0F, 32.0F);
+    const float pad_x = std::clamp(right_pane.w * 0.045F, 28.0F, 44.0F);
     const float content_w = std::min(kAgentsDetailMaxWidth, std::max(220.0F, right_pane.w - pad_x * 2.0F - 10.0F));
     const float ix = right_pane.x + pad_x;
-    float iy = right_pane.y + 24.0F - state.scroll.scroll_y;
+    float iy = right_pane.y + 28.0F - state.scroll.scroll_y;
     const float detail_start_y = iy;
 
     if (selected == nullptr) {
-      ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                   ix,
-                                   iy + 16.0F,
-                                   content_w,
-                                   "Select a companion to inspect configuration.",
-                                   13.5F,
-                                   th.muted);
-      iy += 56.0F;
+      ctx.atlas.draw_text_ellipsis(ctx.dl, ix, iy + 12.0F, content_w, "No agent selected", 13.2F, th.muted);
+      iy += 48.0F;
     } else {
       const AgentMemberState& sel = *selected;
       const auto& prof = companion_profile(sel.id);
@@ -743,8 +550,8 @@ void render_agents_view(UiCtx& ctx,
       const StatusVisual sv = agent_status_visual(th, sel.status);
       const std::string display_name = sel.name.empty() ? std::string{prof.name} : sel.name;
 
-      // 1. Hero Profile Row: 56px clickable mascot + identity + restrained 30px actions
-      constexpr float kHeroAvatarSize = 56.0F;
+      // 1. Clean Identity Header (48px mascot + name + optional Lead pill + 1 subtitle line + Message)
+      constexpr float kHeroAvatarSize = 48.0F;
       const float av_cx = ix + kHeroAvatarSize * 0.5F;
       const float av_cy = iy + kHeroAvatarSize * 0.5F;
       const Rect avatar_hit{ix - 2.0F, iy - 2.0F, kHeroAvatarSize + 4.0F, kHeroAvatarSize + 4.0F};
@@ -772,11 +579,11 @@ void render_agents_view(UiCtx& ctx,
           },
           CursorKind::pointer);
 
-      constexpr float kActBtnH = 30.0F;
-      constexpr float kMsgBtnW = 104.0F;
-      constexpr float kLeadBtnW = 90.0F;
+      constexpr float kActBtnH = 28.0F;
+      constexpr float kMsgBtnW = 96.0F;
+      constexpr float kLeadBtnW = 72.0F;
       const float actions_w = is_lead ? kMsgBtnW : (kMsgBtnW + 8.0F + kLeadBtnW);
-      const bool inline_actions = content_w >= 460.0F;
+      const bool inline_actions = content_w >= 400.0F;
       const float act_y = iy + (kHeroAvatarSize - kActBtnH) * 0.5F;
 
       if (inline_actions) {
@@ -795,12 +602,12 @@ void render_agents_view(UiCtx& ctx,
         if (!is_lead) {
           draw_button(ctx,
                       Rect{msg_x - 8.0F - kLeadBtnW, act_y, kLeadBtnW, kActBtnH},
-                      "Set Lead",
-                      ButtonVariant::secondary,
+                      "Set lead",
+                      ButtonVariant::ghost,
                       [&bridge, cid = sel.id, name = display_name, toast_fn = ctx.on_show_toast]() {
                         bridge.set_lead_companion(cid);
                         if (toast_fn) {
-                          toast_fn(std::format("{} is now squad lead", name));
+                          toast_fn(std::format("{} is now lead", name));
                         }
                       });
         }
@@ -810,49 +617,25 @@ void render_agents_view(UiCtx& ctx,
       const float mw =
           std::max(60.0F, content_w - (kHeroAvatarSize + 16.0F) - (inline_actions ? (actions_w + 16.0F) : 0.0F));
 
-      // Line 1: Name + Chinese nickname + Status badge (+ Lead pill) on clean baseline
-      const FontMetrics name_fm = ctx.atlas.metrics(18.5F, FontStyle::semibold);
-      const float name_base_y = iy + 4.0F + name_fm.baseline_offset_for_center(24.0F);
-      const float name_w =
-          ctx.atlas
-              .draw_text_baseline(ctx.dl, mx, name_base_y, display_name, 18.5F, th.text, FontStyle::semibold, mw, true);
-      float cur_x = mx + name_w + 8.0F;
-      if (!prof.nickname.empty() && cur_x + 36.0F < mx + mw) {
-        const float nick_w = ctx.atlas.draw_text_baseline(ctx.dl,
-                                                          cur_x,
-                                                          name_base_y,
-                                                          prof.nickname,
-                                                          13.0F,
-                                                          th.muted,
-                                                          FontStyle::regular,
-                                                          std::max(10.0F, mx + mw - cur_x),
+      const float lead_reserve = is_lead ? 48.0F : 0.0F;
+      const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                          mx,
+                                                          iy + 2.0F,
+                                                          24.0F,
+                                                          display_name,
+                                                          18.0F,
+                                                          th.text,
+                                                          FontStyle::semibold,
+                                                          std::max(40.0F, mw - lead_reserve),
                                                           true);
-        cur_x += nick_w + 10.0F;
-      }
-      if (cur_x + 48.0F < mx + mw) {
-        const float sw = draw_badge(ctx, cur_x, iy + 6.0F, sv.label, sv.bg, sv.fg, 10.4F);
-        cur_x += sw + 6.0F;
-      }
-      if (is_lead && cur_x + 40.0F < mx + mw) {
-        draw_badge(ctx, cur_x, iy + 6.0F, "Lead", th.accent_soft, th.accent, 10.4F, th.accent_line);
+      if (is_lead && name_w + 46.0F <= mw) {
+        draw_badge(ctx, mx + name_w + 8.0F, iy + 5.0F, "Lead", th.accent_soft, th.accent, 10.0F, th.accent_line);
       }
 
-      // Line 2: role title + live current task line
       const std::string_view role = sel.role_title.empty() ? prof.role_title : std::string_view{sel.role_title};
-      const std::string_view task =
-          sel.current_task.empty() ? std::string_view{"Standing by"} : std::string_view{sel.current_task};
-      const std::string hero_sub = std::format("{}  ·  {}", role, task);
-      ctx.dl.circle(mx + 3.5F, iy + 41.0F, 2.8F, sv.fg);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     mx + 12.0F,
-                                     iy + 32.0F,
-                                     18.0F,
-                                     hero_sub,
-                                     12.4F,
-                                     th.subtext,
-                                     FontStyle::regular,
-                                     std::max(24.0F, mw - 12.0F),
-                                     true);
+      const std::string subtitle = std::format("{} · {}", role, sv.label);
+      ctx.atlas
+          .draw_text_centered_y(ctx.dl, mx, iy + 27.0F, 18.0F, subtitle, 12.4F, th.muted, FontStyle::regular, mw, true);
 
       iy += kHeroAvatarSize;
 
@@ -872,150 +655,31 @@ void render_agents_view(UiCtx& ctx,
         if (!is_lead) {
           draw_button(ctx,
                       Rect{ix + kMsgBtnW + 8.0F, iy, kLeadBtnW, kActBtnH},
-                      "Set Lead",
-                      ButtonVariant::secondary,
+                      "Set lead",
+                      ButtonVariant::ghost,
                       [&bridge, cid = sel.id, name = display_name, toast_fn = ctx.on_show_toast]() {
                         bridge.set_lead_companion(cid);
                         if (toast_fn) {
-                          toast_fn(std::format("{} is now squad lead", name));
+                          toast_fn(std::format("{} is now lead", name));
                         }
                       });
         }
         iy += kActBtnH;
       }
 
-      iy += 18.0F;
+      iy += 22.0F;
       ctx.dl.divider(ix, iy, content_w, th.line, 1.0F);
-      iy += 18.0F;
+      iy += 22.0F;
 
-      // 2. Performance & Telemetry Strip (3 flat hairline-divided cells + inline sparkline)
-      const auto& week = snap.usage.range_7d;
-      const AgentUsageSummary* usage_row = nullptr;
-      if (const auto uit = std::ranges::find(week.agents, sel.id, &AgentUsageSummary::companion_id);
-          uit != week.agents.end()) {
-        usage_row = &(*uit);
-      }
-
-      const std::uint64_t tok_7d = usage_row != nullptr ? usage_row->total_tokens : sel.total_tokens;
-      const double cost_7d = usage_row != nullptr ? usage_row->total_cost_usd : sel.total_cost_usd;
-      const double share_pct = usage_row != nullptr ? usage_row->share_pct : 0.0;
-      const std::uint64_t hatched_tok = usage_row != nullptr ? usage_row->hatched_tokens : 0U;
-      const double hatched_pct =
-          tok_7d > 0U ? (100.0 * static_cast<double>(hatched_tok) / static_cast<double>(tok_7d)) : 0.0;
-
-      constexpr float kStripH = 86.0F;
-      const Rect strip{ix, iy, content_w, kStripH};
-      ctx.dl.rect(strip, 8.0F, th.panel.with_alpha(th.dark ? 0.68F : 0.58F), th.line, 1.0F);
-
-      const float c1_w = std::round(content_w * 0.42F);
-      const float c2_w = std::round(content_w * 0.25F);
-      const float c3_w = std::max(60.0F, content_w - c1_w - c2_w);
-      const float c1_x = strip.x;
-      const float c2_x = c1_x + c1_w;
-      const float c3_x = c2_x + c2_w;
-
-      ctx.dl.vdivider(c2_x, strip.y + 12.0F, strip.h - 24.0F, th.line_soft, 1.0F);
-      ctx.dl.vdivider(c3_x, strip.y + 12.0F, strip.h - 24.0F, th.line_soft, 1.0F);
-
-      // Cell 1: 7d Tokens + Mini Inline Sparkline
-      {
-        const float px = c1_x + 16.0F;
-        const float pw = std::max(40.0F, c1_w - 32.0F);
-        ctx.atlas.draw_text(ctx.dl, px, strip.y + 12.0F, "7d Tokens", 11.0F, th.muted, FontStyle::medium);
-        const std::string share_lbl = std::format("{:.0f}% of squad", std::round(share_pct));
-        const float slw = ctx.atlas.measure_text(share_lbl, 10.8F, FontStyle::regular);
-        if (pw > slw + 68.0F) {
-          ctx.atlas.draw_text(ctx.dl, px + pw - slw, strip.y + 12.0F, share_lbl, 10.8F, th.muted, FontStyle::regular);
-        }
-
-        const std::string tok_val = format_tokens_compact(tok_7d);
-        const float tvw =
-            ctx.atlas.draw_text(ctx.dl, px, strip.y + 31.0F, tok_val, 18.0F, th.text, FontStyle::semibold);
-        const float spark_x = px + tvw + 14.0F;
-        const float spark_w = (px + pw) - spark_x;
-        if (usage_row != nullptr && spark_w >= 44.0F) {
-          const Color bar_col = th.chart_colors[usage_row->color_index % th.chart_colors.size()];
-          draw_mini_sparkline(ctx, Rect{spark_x, strip.y + 30.0F, spark_w, 22.0F}, usage_row->sparkline, bar_col);
-        }
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                     px,
-                                     strip.y + 62.0F,
-                                     pw,
-                                     std::format("{} coding threads", format_tokens_compact(hatched_tok)),
-                                     10.8F,
-                                     th.muted,
-                                     FontStyle::regular);
-      }
-
-      // Cell 2: Est. Cost
-      {
-        const float px = c2_x + 16.0F;
-        const float pw = std::max(40.0F, c2_w - 32.0F);
-        ctx.atlas.draw_text(ctx.dl, px, strip.y + 12.0F, "Est. Cost", 11.0F, th.muted, FontStyle::medium);
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                     px,
-                                     strip.y + 31.0F,
-                                     pw,
-                                     format_usd(cost_7d),
-                                     18.0F,
-                                     th.text,
-                                     FontStyle::semibold);
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                     px,
-                                     strip.y + 62.0F,
-                                     pw,
-                                     std::format("{:.0f}% hatched share", std::round(hatched_pct)),
-                                     10.8F,
-                                     th.muted,
-                                     FontStyle::regular);
-      }
-
-      // Cell 3: Active Model & Effort
-      {
-        const float px = c3_x + 16.0F;
-        const float pw = std::max(40.0F, c3_w - 32.0F);
-        ctx.atlas.draw_text(ctx.dl, px, strip.y + 12.0F, "Active Model & Effort", 11.0F, th.muted, FontStyle::medium);
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                     px,
-                                     strip.y + 33.0F,
-                                     pw,
-                                     sel.assigned_model,
-                                     13.6F,
-                                     th.text,
-                                     FontStyle::semibold);
-        draw_badge(ctx,
-                   px,
-                   strip.y + 57.0F,
-                   std::format("{} effort", effort_badge_text(sel.reasoning_effort)),
-                   th.accent_soft,
-                   th.accent,
-                   10.2F,
-                   th.accent_line);
-      }
-
-      iy += kStripH + 22.0F;
-
-      // 3. Inline Configuration Section (always accessible, zero modal toggle)
+      // 2. Hairline-Separated Configuration Sections
       const std::string chosen_model =
           !models.empty() ? models[static_cast<std::size_t>(state.editing_model_idx)] : sel.assigned_model;
       const bool is_dirty = (chosen_model != sel.assigned_model) || (state.editing_effort != sel.reasoning_effort) ||
                             (trim_copy(state.handbook_editor.text()) != trim_copy(sel.handbook_excerpt));
 
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Configuration", 13.8F, th.text, FontStyle::semibold);
-      const std::string_view cfg_hint = is_dirty ? "Unsaved changes" : "Synced to runtime";
-      const float hint_w = ctx.atlas.measure_text(cfg_hint, 11.5F, FontStyle::medium);
-      ctx.atlas.draw_text(ctx.dl,
-                          ix + content_w - hint_w,
-                          iy + 2.0F,
-                          cfg_hint,
-                          11.5F,
-                          is_dirty ? th.amber : th.muted,
-                          FontStyle::medium);
-      iy += 26.0F;
-
-      // Model selector pills
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Model", 11.8F, th.subtext, FontStyle::medium);
-      iy += 20.0F;
+      // Model
+      ctx.atlas.draw_text(ctx.dl, ix, iy, "Model", 12.5F, th.text, FontStyle::semibold);
+      iy += 24.0F;
 
       const float chips_h = measure_chip_rows_height(ctx.atlas, models, content_w, 28.0F, 6.0F, 6.0F);
       float chip_x = ix;
@@ -1031,7 +695,7 @@ void render_agents_view(UiCtx& ctx,
         const bool hov = ctx.is_hovered(chip_rect);
         const Color bg = active_m ? th.accent_soft : (hov ? th.hover : th.surface);
         const Color border = active_m ? th.accent_line : (hov ? th.line_strong : th.line);
-        const Color fg = active_m ? th.accent : th.text;
+        const Color fg = active_m ? th.accent : (hov ? th.text : th.subtext);
         ctx.dl.rect(chip_rect, 7.0F, bg, border, 1.0F);
         ctx.atlas.draw_text_centered_y(ctx.dl,
                                        chip_rect.x + 10.0F,
@@ -1047,12 +711,16 @@ void render_agents_view(UiCtx& ctx,
             CursorKind::pointer);
         chip_x += cw + 6.0F;
       }
-      iy += chips_h + 14.0F;
+      iy += chips_h + 20.0F;
 
-      // Reasoning Effort segmented control
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Reasoning Effort", 11.8F, th.subtext, FontStyle::medium);
+      ctx.dl.divider(ix, iy, content_w, th.line_soft, 1.0F);
       iy += 20.0F;
-      const float seg_w = std::min(304.0F, content_w);
+
+      // Reasoning
+      ctx.atlas.draw_text(ctx.dl, ix, iy, "Reasoning", 12.5F, th.text, FontStyle::semibold);
+      iy += 24.0F;
+
+      const float seg_w = std::min(300.0F, content_w);
       draw_segmented_control(
           ctx,
           Rect{ix, iy, seg_w, 30.0F},
@@ -1060,39 +728,38 @@ void render_agents_view(UiCtx& ctx,
           effort_to_index(state.editing_effort),
           [&state](int idx) { state.editing_effort = index_to_effort(idx); },
           12.0F);
-      iy += 30.0F + 16.0F;
+      iy += 30.0F + 20.0F;
 
-      // Live Agent Handbook / Instructions multi-line TextEditor (110px tall)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Agent Handbook / Instructions", 11.8F, th.subtext, FontStyle::medium);
-      const std::string_view hb_hint = "System prompt directives";
-      const float hbw = ctx.atlas.measure_text(hb_hint, 11.0F, FontStyle::regular);
-      if (content_w > hbw + 210.0F) {
-        ctx.atlas.draw_text(ctx.dl, ix + content_w - hbw, iy + 1.0F, hb_hint, 11.0F, th.muted, FontStyle::regular);
-      }
+      ctx.dl.divider(ix, iy, content_w, th.line_soft, 1.0F);
       iy += 20.0F;
 
-      constexpr float kHandbookH = 110.0F;
+      // Instructions
+      ctx.atlas.draw_text(ctx.dl, ix, iy, "Instructions", 12.5F, th.text, FontStyle::semibold);
+      iy += 24.0F;
+
+      constexpr float kHandbookH = 112.0F;
       draw_text_box(
           ctx,
           Rect{ix, iy, content_w, kHandbookH},
           state.handbook_editor,
           kAgentsHandbookEditorId,
-          "Describe this companion's conventions, focus areas, and standing instructions...",
+          "Add instructions...",
           ctx.active_focus_id == kAgentsHandbookEditorId,
           [on_set_focus]() {
             if (on_set_focus) {
               on_set_focus(kAgentsHandbookEditorId);
             }
           },
-          12.6F);
+          12.8F);
       iy += kHandbookH + 12.0F;
 
-      // Save Config (+ Reset when modified)
-      constexpr float kSaveW = 122.0F;
+      const float save_w =
+          std::max(80.0F, std::ceil(ctx.atlas.measure_text("Save", 12.0F, FontStyle::semibold) + 40.0F));
+      constexpr float kSaveH = 28.0F;
       draw_button(
           ctx,
-          Rect{ix + content_w - kSaveW, iy, kSaveW, 30.0F},
-          "Save Config",
+          Rect{ix + content_w - save_w, iy, save_w, kSaveH},
+          "Save",
           ButtonVariant::primary,
           [&bridge, &state, cid = sel.id, chosen_model, name = display_name, toast_fn = ctx.on_show_toast]() {
             bridge.update_agent_config(cid,
@@ -1101,24 +768,24 @@ void render_agents_view(UiCtx& ctx,
                                        trim_copy(state.handbook_editor.text()));
             state.editing_agent = cid;
             if (toast_fn) {
-              toast_fn(std::format("Saved {} configuration", name));
+              toast_fn(std::format("Saved {}", name));
             }
           },
           IconKind::check);
       if (is_dirty) {
-        constexpr float kResetW = 72.0F;
+        constexpr float kResetW = 64.0F;
         draw_button(ctx,
-                    Rect{ix + content_w - kSaveW - kResetW - 8.0F, iy, kResetW, 30.0F},
+                    Rect{ix + content_w - save_w - kResetW - 8.0F, iy, kResetW, kSaveH},
                     "Reset",
                     ButtonVariant::ghost,
                     [&state]() { state.editing_agent.reset(); });
       }
-      iy += 30.0F + 20.0F;
+      iy += kSaveH + 22.0F;
 
       ctx.dl.divider(ix, iy, content_w, th.line, 1.0F);
-      iy += 18.0F;
+      iy += 20.0F;
 
-      // 4. Owned Coding Threads Section (compact flat hairline list)
+      // 3. Recent threads (compact 1-line hairline links)
       std::vector<const CodingThreadView*> owned;
       for (const auto& t : snap.coding_threads) {
         if (t.assignee == sel.id) {
@@ -1126,27 +793,15 @@ void render_agents_view(UiCtx& ctx,
         }
       }
 
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Owned Coding Threads", 13.8F, th.text, FontStyle::semibold);
-      const std::string count_lbl = std::format("{} {}", owned.size(), owned.size() == 1U ? "thread" : "threads");
-      const float clw = ctx.atlas.measure_text(count_lbl, 11.5F, FontStyle::regular);
-      ctx.atlas.draw_text(ctx.dl, ix + content_w - clw, iy + 2.0F, count_lbl, 11.5F, th.muted, FontStyle::regular);
-      iy += 26.0F;
+      ctx.atlas.draw_text(ctx.dl, ix, iy, "Recent threads", 12.5F, th.text, FontStyle::semibold);
+      iy += 24.0F;
 
       if (owned.empty()) {
-        ctx.dl.divider(ix, iy, content_w, th.line_soft, 1.0F);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       ix + 4.0F,
-                                       iy,
-                                       42.0F,
-                                       "No coding threads assigned to this companion yet.",
-                                       12.4F,
-                                       th.muted,
-                                       FontStyle::regular);
-        ctx.dl.divider(ix, iy + 41.0F, content_w, th.line_soft, 1.0F);
-        iy += 42.0F;
+        ctx.atlas.draw_text_centered_y(ctx.dl, ix, iy, 36.0F, "No recent threads", 12.2F, th.muted, FontStyle::regular);
+        iy += 36.0F;
       } else {
         ctx.dl.divider(ix, iy, content_w, th.line_soft, 1.0F);
-        constexpr float kThreadRowH = 42.0F;
+        constexpr float kThreadRowH = 38.0F;
         for (const CodingThreadView* tp : owned) {
           const CodingThreadView& t = *tp;
           const ThreadStatusMeta meta = thread_status_meta(th, t.status);
@@ -1159,40 +814,38 @@ void render_agents_view(UiCtx& ctx,
             }
           }
 
-          ctx.dl.icon(meta.icon, trow.x + 12.0F, trow.center_y(), 13.0F, meta.fg);
+          ctx.dl.circle(trow.x + 8.0F, trow.center_y(), 3.2F, meta.fg);
 
-          constexpr float kTimeColW = 82.0F;
-          float right_cursor = trow.x + trow.w - 8.0F;
-          if (!t.time_ago.empty()) {
-            const float tw = ctx.atlas.measure_text(t.time_ago, 11.2F, FontStyle::regular);
+          float right_cursor = trow.x + trow.w - 6.0F;
+          const std::string short_time = compact_time_ago(t.time_ago);
+          if (!short_time.empty()) {
+            const float tw = ctx.atlas.measure_text(short_time, 11.2F, FontStyle::regular);
             ctx.atlas.draw_text_centered_y(ctx.dl,
                                            right_cursor - tw,
                                            trow.y,
                                            trow.h,
-                                           t.time_ago,
+                                           short_time,
                                            11.2F,
                                            th.muted,
                                            FontStyle::regular);
+            right_cursor -= std::max(tw, 46.0F) + 12.0F;
           }
-          right_cursor -= kTimeColW;
           if (!t.pr_tag.empty()) {
-            const float pw = std::ceil(ctx.atlas.measure_text(t.pr_tag, 10.6F, FontStyle::mono) + 12.0F);
-            const Rect pr_pill{right_cursor - pw, trow.center_y() - 9.0F, pw, 18.0F};
-            ctx.dl.rect(pr_pill, 4.0F, th.panel, th.line_soft, 1.0F);
+            const float pw = ctx.atlas.measure_text(t.pr_tag, 11.0F, FontStyle::mono);
             ctx.atlas.draw_text_centered_y(ctx.dl,
-                                           pr_pill.x + 6.0F,
-                                           pr_pill.y,
-                                           pr_pill.h,
+                                           right_cursor - pw,
+                                           trow.y,
+                                           trow.h,
                                            t.pr_tag,
-                                           10.6F,
-                                           th.subtext,
+                                           11.0F,
+                                           th.muted,
                                            FontStyle::mono);
             right_cursor -= pw + 12.0F;
           }
 
-          const float title_avail = std::max(40.0F, right_cursor - (trow.x + 28.0F));
+          const float title_avail = std::max(40.0F, right_cursor - (trow.x + 22.0F));
           ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         trow.x + 28.0F,
+                                         trow.x + 22.0F,
                                          trow.y,
                                          trow.h,
                                          t.title,
@@ -1226,7 +879,7 @@ void render_agents_view(UiCtx& ctx,
     draw_scrollbar(ctx, right_pane, state.scroll, kAgentsScrollId);
   }
 
-  // Draw crisp vertical splitter visual & register top-priority 6px ew_resize gutter.
+  // Crisp vertical splitter & 6px ew_resize gutter
   const bool splitter_active = splitter_hovered || splitter_dragging;
   if (splitter_active) {
     ctx.dl.rect(Rect{splitter_x - 1.0F, body_rect.y, 2.0F, body_rect.h}, 1.0F, th.accent);
@@ -1237,7 +890,7 @@ void render_agents_view(UiCtx& ctx,
 }
 
 // ---------------------------------------------------------------------------
-// Multi-Agent Tasks & Coding Threads Board (Sleek 52px Bar + Master-Detail)
+// Tasks Board (Full-Height 2-Pane Master-Detail — Top 48px Header Owned by Shell)
 // ---------------------------------------------------------------------------
 
 TextEditor* active_editor(TasksViewState& state, std::uint64_t focus_id) {
@@ -1262,100 +915,9 @@ void render_tasks_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // -------------------------------------------------------------------------
-  // Sleek 52px Single-Row Architectural Header Bar (Title + Filter + Action)
-  // -------------------------------------------------------------------------
-  const Rect header_rect{area.x, area.y, area.w, kStudioHeaderHeight};
-  ctx.dl.rect(header_rect, 0.0F, th.surface);
+  // Fill `area` directly: ui_app renders the unified 48px Tasks top bar above `area`.
+  const Rect body_rect = area;
 
-  constexpr float kHeaderPadX = 20.0F;
-  constexpr float kNewBtnH = 30.0F;
-  const float new_btn_w = state.creating_task ? 88.0F : 104.0F;
-  const float btn_x = header_rect.x + header_rect.w - kHeaderPadX - new_btn_w;
-  const float ctrl_y = header_rect.y + (kStudioHeaderHeight - kNewBtnH) * 0.5F;
-
-  const float title_x = header_rect.x + kHeaderPadX;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                       title_x,
-                                                       header_rect.y,
-                                                       header_rect.h,
-                                                       "Tasks",
-                                                       16.0F,
-                                                       th.text,
-                                                       FontStyle::semibold);
-
-  std::size_t cnt_waiting = 0U;
-  std::size_t cnt_running = 0U;
-  std::size_t cnt_settled = 0U;
-  for (const auto& t : snap.coding_threads) {
-    if (t.status == CodingThreadStatus::waiting_on_you) {
-      ++cnt_waiting;
-    } else if (t.status == CodingThreadStatus::running) {
-      ++cnt_running;
-    } else {
-      ++cnt_settled;
-    }
-  }
-
-  constexpr std::array<std::string_view, 4> kFilterLabels{"All", "Waiting", "Running", "Settled"};
-  const float seg_x = title_x + title_w + 18.0F;
-  const float max_seg_w = std::max(140.0F, btn_x - seg_x - 16.0F);
-  const float seg_w = std::min(276.0F, max_seg_w);
-  if (btn_x - seg_x > 160.0F) {
-    draw_segmented_control(
-        ctx,
-        Rect{seg_x, ctrl_y, seg_w, kNewBtnH},
-        kFilterLabels,
-        std::clamp(state.filter_idx, 0, 3),
-        [&state](int idx) { state.filter_idx = idx; },
-        12.0F);
-  }
-
-  const float summary_avail = btn_x - (seg_x + seg_w) - 28.0F;
-  if (summary_avail > 165.0F) {
-    const std::string summary =
-        std::format("{} waiting · {} running · {} settled", cnt_waiting, cnt_running, cnt_settled);
-    const float sw = std::min(ctx.atlas.measure_text(summary, 11.8F, FontStyle::regular), summary_avail);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   btn_x - 16.0F - sw,
-                                   header_rect.y,
-                                   header_rect.h,
-                                   summary,
-                                   11.8F,
-                                   th.muted,
-                                   FontStyle::regular,
-                                   summary_avail,
-                                   true);
-  }
-
-  draw_button(
-      ctx,
-      Rect{btn_x, ctrl_y, new_btn_w, kNewBtnH},
-      state.creating_task ? "Close" : "New task",
-      state.creating_task ? ButtonVariant::secondary : ButtonVariant::primary,
-      [&state, on_set_focus]() {
-        state.creating_task = !state.creating_task;
-        if (state.creating_task) {
-          state.new_task_title.clear();
-          state.scroll.scroll_to(0.0F, false);
-          if (on_set_focus) {
-            on_set_focus(kTasksNewTitleEditorId);
-          }
-        }
-      },
-      state.creating_task ? IconKind::close : IconKind::plus);
-
-  ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
-
-  // -------------------------------------------------------------------------
-  // Full-Height Master-Detail Split Body with Draggable Splitter
-  // -------------------------------------------------------------------------
-  const Rect body_rect{area.x, area.y + kStudioHeaderHeight, area.w, std::max(0.0F, area.h - kStudioHeaderHeight)};
-  if (body_rect.h <= 16.0F) {
-    return;
-  }
-
-  // Ensure a valid selected thread when threads exist.
   const CodingThreadView* selected_thread = nullptr;
   for (const auto& t : snap.coding_threads) {
     if (t.id == state.selected_thread_id) {
@@ -1377,10 +939,11 @@ void render_tasks_view(UiCtx& ctx,
     }
   }
 
-  // Update draggable vertical splitter before laying out panes for zero-lag reflow.
-  const float min_left = std::min(260.0F, body_rect.w * 0.40F);
-  const float max_left = std::max(min_left, body_rect.w - std::min(320.0F, body_rect.w * 0.45F));
-  float left_w = std::clamp(body_rect.w * state.split_ratio, min_left, max_left);
+  // Draggable vertical splitter (ratio 0.26..0.58, default 0.38)
+  const float min_left = std::min(std::max(240.0F, body_rect.w * kTasksMinSplitRatio), body_rect.w * 0.45F);
+  const float max_left = std::max(min_left, std::min(body_rect.w * kTasksMaxSplitRatio, body_rect.w - 320.0F));
+  const float clamped_ratio = std::clamp(state.split_ratio, kTasksMinSplitRatio, kTasksMaxSplitRatio);
+  float left_w = std::clamp(body_rect.w * clamped_ratio, min_left, max_left);
   float splitter_x = std::round(body_rect.x + left_w);
   Rect gutter{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
 
@@ -1389,7 +952,8 @@ void render_tasks_view(UiCtx& ctx,
   if (splitter_dragging) {
     if (ctx.mouse_down) {
       left_w = std::clamp(ctx.mouse_x - body_rect.x, min_left, max_left);
-      state.split_ratio = body_rect.w > 1.0F ? (left_w / body_rect.w) : 0.44F;
+      state.split_ratio =
+          body_rect.w > 1.0F ? std::clamp(left_w / body_rect.w, kTasksMinSplitRatio, kTasksMaxSplitRatio) : 0.38F;
       splitter_x = std::round(body_rect.x + left_w);
       gutter = Rect{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
       ctx.desired_cursor = CursorKind::ew_resize;
@@ -1404,595 +968,620 @@ void render_tasks_view(UiCtx& ctx,
   }
 
   const float flush_left_w = std::max(40.0F, splitter_x - body_rect.x);
-  const Rect left_vp{body_rect.x, body_rect.y, flush_left_w, body_rect.h};
+  const Rect left_pane{body_rect.x, body_rect.y, flush_left_w, body_rect.h};
   const Rect right_pane{splitter_x + 1.0F,
                         body_rect.y,
                         std::max(0.0F, body_rect.x + body_rect.w - (splitter_x + 1.0F)),
                         body_rect.h};
 
-  // Subtle tonal split: whisper-cool sidebar tone on left list, crisp reading surface on right.
-  ctx.dl.rect(left_vp, 0.0F, th.sidebar);
+  ctx.dl.rect(left_pane, 0.0F, th.sidebar);
   ctx.dl.rect(right_pane, 0.0F, th.bg);
 
-  // -------------------------------------------------------------------------
-  // Left Pane: Inline New Task Form, Flat Approval Banner, Compact Hairline List
-  // -------------------------------------------------------------------------
-  state.scroll.step(ctx.dt_sec);
-  ctx.push_clip(left_vp);
+  // Left Pane: 40px Compact Filter Strip + Scrollable Thread List
+  const Rect filter_strip{left_pane.x, left_pane.y, left_pane.w, kTasksFilterBarHeight};
+  ctx.dl.rect(filter_strip, 0.0F, th.sidebar);
 
-  const float list_x = left_vp.x;
-  const float list_w = std::max(120.0F, left_vp.w - 12.0F);
-  float ly = left_vp.y - state.scroll.scroll_y;
-  const float list_start_y = ly;
+  constexpr std::array<std::string_view, 4> kFilterLabels{"All", "Waiting", "Running", "Settled"};
+  const float seg_w = std::max(80.0F, filter_strip.w - 24.0F);
+  draw_segmented_control(
+      ctx,
+      Rect{filter_strip.x + 12.0F, filter_strip.y + 7.0F, seg_w, 26.0F},
+      kFilterLabels,
+      std::clamp(state.filter_idx, 0, 3),
+      [&state](int idx) { state.filter_idx = idx; },
+      11.6F);
+  ctx.dl.divider(filter_strip.x, filter_strip.y + filter_strip.h - 1.0F, filter_strip.w, th.line, 1.0F);
 
-  if (state.creating_task) {
-    constexpr float kChipH = 24.0F;
-    const float form_inner_w = std::max(80.0F, list_w - 32.0F);
-    float cx_m = 0.0F;
-    int chip_rows = 1;
-    for (const auto cid : kAllCompanions) {
-      const float cw = std::ceil(ctx.atlas.measure_text(companion_profile(cid).name, 11.2F, FontStyle::medium) + 32.0F);
-      if (cx_m > 0.0F && cx_m + cw > form_inner_w) {
-        ++chip_rows;
-        cx_m = 0.0F;
+  const Rect list_vp{left_pane.x,
+                     left_pane.y + kTasksFilterBarHeight,
+                     left_pane.w,
+                     std::max(0.0F, left_pane.h - kTasksFilterBarHeight)};
+  if (list_vp.h > 8.0F) {
+    state.scroll.step(ctx.dt_sec);
+    ctx.push_clip(list_vp);
+
+    const float list_x = list_vp.x;
+    const float list_w = std::max(120.0F, list_vp.w - 10.0F);
+    float ly = list_vp.y - state.scroll.scroll_y;
+    const float list_start_y = ly;
+
+    // Inline + New task drawer cleanly beneath filter strip
+    if (state.creating_task) {
+      constexpr float kChipH = 24.0F;
+      const float form_inner_w = std::max(80.0F, list_w - 28.0F);
+      float cx_m = 0.0F;
+      int chip_rows = 1;
+      for (const auto cid : kAllCompanions) {
+        const float cw =
+            std::ceil(ctx.atlas.measure_text(companion_profile(cid).name, 11.2F, FontStyle::medium) + 30.0F);
+        if (cx_m > 0.0F && cx_m + cw > form_inner_w) {
+          ++chip_rows;
+          cx_m = 0.0F;
+        }
+        cx_m += cw + 6.0F;
       }
-      cx_m += cw + 6.0F;
-    }
-    const float chips_h = static_cast<float>(chip_rows) * kChipH + static_cast<float>(chip_rows - 1) * 6.0F;
-    const float form_h = 14.0F + 20.0F + 8.0F + 34.0F + 10.0F + 16.0F + chips_h + 12.0F + 30.0F + 14.0F;
+      const float chips_h = static_cast<float>(chip_rows) * kChipH + static_cast<float>(chip_rows - 1) * 6.0F;
+      const float form_h = 12.0F + 32.0F + 10.0F + chips_h + 12.0F + 28.0F + 12.0F;
 
-    const Rect form_box{list_x, ly, left_vp.w, form_h};
-    ctx.dl.rect(form_box, 0.0F, th.panel);
-    ctx.dl.divider(form_box.x, form_box.y + form_box.h - 1.0F, form_box.w, th.line, 1.0F);
+      const Rect form_box{list_x, ly, list_vp.w, form_h};
+      ctx.dl.rect(form_box, 0.0F, th.panel);
+      ctx.dl.divider(form_box.x, form_box.y + form_box.h - 1.0F, form_box.w, th.line, 1.0F);
 
-    const float fx = list_x + 16.0F;
-    float fy = ly + 14.0F;
-    ctx.atlas.draw_text(ctx.dl, fx, fy, "Create coding thread", 13.5F, th.text, FontStyle::semibold);
-    fy += 26.0F;
+      const float fx = list_x + 14.0F;
+      float fy = ly + 12.0F;
 
-    draw_text_box(
-        ctx,
-        Rect{fx, fy, form_inner_w, 34.0F},
-        state.new_task_title,
-        kTasksNewTitleEditorId,
-        "Task title (e.g. desktop-vk: add snapshot diff viewer)",
-        ctx.active_focus_id == kTasksNewTitleEditorId,
-        [on_set_focus]() {
-          if (on_set_focus) {
-            on_set_focus(kTasksNewTitleEditorId);
-          }
-        },
-        12.8F);
-    fy += 44.0F;
-
-    ctx.atlas.draw_text(ctx.dl, fx, fy, "Assign to", 11.2F, th.muted, FontStyle::medium);
-    fy += 16.0F;
-
-    float chip_x = fx;
-    float chip_y = fy;
-    for (const auto cid : kAllCompanions) {
-      const auto& p = companion_profile(cid);
-      const float cw = std::ceil(ctx.atlas.measure_text(p.name, 11.2F, FontStyle::medium) + 32.0F);
-      if (chip_x > fx && chip_x + cw > fx + form_inner_w) {
-        chip_x = fx;
-        chip_y += kChipH + 6.0F;
-      }
-      const Rect chip{chip_x, chip_y, cw, kChipH};
-      const bool sel = (state.new_task_assignee == cid);
-      const bool hov = ctx.is_hovered(chip);
-      ctx.dl.pill(chip, sel ? th.accent_soft : (hov ? th.hover : th.surface), sel ? th.accent_line : th.line, 1.0F);
-      draw_avatar_companion(ctx, chip.x + 12.0F, chip.center_y(), 15.0F, cid, CompanionMood::idle, false);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     chip.x + 23.0F,
-                                     chip.y,
-                                     chip.h,
-                                     p.name,
-                                     11.2F,
-                                     sel ? th.accent : th.text,
-                                     sel ? FontStyle::semibold : FontStyle::medium);
-      ctx.add_hit(chip, [&state, cid]() { state.new_task_assignee = cid; }, CursorKind::pointer);
-      chip_x += cw + 6.0F;
-    }
-    fy += chips_h + 12.0F;
-
-    const bool can_create = !trim_copy(state.new_task_title.text()).empty();
-    draw_button(
-        ctx,
-        Rect{fx + form_inner_w - 88.0F, fy, 88.0F, 30.0F},
-        "Create",
-        ButtonVariant::primary,
-        [&bridge, &state, toast_fn = ctx.on_show_toast]() {
-          const std::string title = trim_copy(state.new_task_title.text());
-          if (title.empty()) {
-            return;
-          }
-          bridge.add_coding_thread(title, state.new_task_assignee);
-          state.new_task_title.clear();
-          state.creating_task = false;
-          if (toast_fn) {
-            toast_fn("Coding thread created");
-          }
-        },
-        IconKind::plus,
-        can_create);
-    draw_button(ctx, Rect{fx + form_inner_w - 170.0F, fy, 74.0F, 30.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
-      state.creating_task = false;
-    });
-
-    ly += form_h;
-  }
-
-  // Flat Interactive Pending Approval Guard Banner (sleek, restrained buttons)
-  if (snap.pending_approval.has_value()) {
-    const PendingApprovalView& appr = *snap.pending_approval;
-    const float appr_inner_w = std::max(80.0F, list_w - 32.0F);
-    const auto reason_metrics = ctx.atlas.measure_wrapped(appr.reason, 11.8F, appr_inner_w, FontStyle::regular);
-    const float appr_h = 12.0F + 26.0F + 8.0F + 24.0F + 6.0F + reason_metrics.height + 10.0F + 28.0F + 12.0F;
-
-    const Rect appr_box{list_x, ly, left_vp.w, appr_h};
-    ctx.dl.rect(appr_box, 0.0F, th.amber_soft.with_alpha(th.dark ? 0.36F : 0.55F));
-    ctx.dl.rect(Rect{appr_box.x, appr_box.y, 3.0F, appr_box.h}, 0.0F, th.amber);
-    ctx.dl.divider(appr_box.x, appr_box.y + appr_box.h - 1.0F, appr_box.w, th.amber.with_alpha(0.32F), 1.0F);
-
-    const float ax = list_x + 16.0F;
-    float ay = ly + 12.0F;
-    draw_avatar_companion(ctx, ax + 12.0F, ay + 12.0F, 24.0F, CompanionId::pebble, CompanionMood::guarding, true);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   ax + 32.0F,
-                                   ay,
-                                   24.0F,
-                                   "Pebble Approval Guard",
-                                   12.8F,
-                                   th.text,
-                                   FontStyle::semibold);
-    ay += 32.0F;
-
-    const Rect cmd_strip{ax, ay, appr_inner_w, 24.0F};
-    ctx.dl.rect(cmd_strip, 5.0F, th.surface, th.line, 1.0F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   cmd_strip.x + 8.0F,
-                                   cmd_strip.y,
-                                   cmd_strip.h,
-                                   std::format("{}({})", appr.action_name, appr.target),
-                                   11.4F,
-                                   th.text,
-                                   FontStyle::mono,
-                                   std::max(20.0F, cmd_strip.w - 16.0F),
-                                   true);
-    ay += 30.0F;
-
-    ctx.atlas.draw_wrapped(ctx.dl, ax, ay, appr.reason, 11.8F, th.subtext, appr_inner_w, FontStyle::regular);
-    ay += reason_metrics.height + 10.0F;
-
-    draw_button(
-        ctx,
-        Rect{ax, ay, 92.0F, 28.0F},
-        "Approve",
-        ButtonVariant::primary,
-        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-          bridge.resolve_approval(id, true);
-          if (toast_fn) {
-            toast_fn("Action approved");
-          }
-        },
-        IconKind::check);
-    draw_button(
-        ctx,
-        Rect{ax + 100.0F, ay, 78.0F, 28.0F},
-        "Deny",
-        ButtonVariant::danger,
-        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-          bridge.resolve_approval(id, false);
-          if (toast_fn) {
-            toast_fn("Action denied");
-          }
-        },
-        IconKind::close);
-
-    ly += appr_h;
-  }
-
-  // Compact Flat Hairline-Divided Task List
-  constexpr std::array<CodingThreadStatus, 3> kGroups{
-      CodingThreadStatus::waiting_on_you,
-      CodingThreadStatus::running,
-      CodingThreadStatus::settled,
-  };
-  bool any_rendered = false;
-
-  for (const CodingThreadStatus group_status : kGroups) {
-    if (!matches_thread_filter(group_status, state.filter_idx)) {
-      continue;
-    }
-    std::vector<const CodingThreadView*> items;
-    for (const auto& t : snap.coding_threads) {
-      if (t.status == group_status) {
-        items.push_back(&t);
-      }
-    }
-    if (items.empty()) {
-      continue;
-    }
-    any_rendered = true;
-    const ThreadStatusMeta meta = thread_status_meta(th, group_status);
-
-    const Rect grp_hdr{list_x, ly, left_vp.w, 28.0F};
-    ctx.dl.rect(grp_hdr, 0.0F, th.panel.with_alpha(th.dark ? 0.58F : 0.78F));
-    ctx.dl.icon(meta.icon, list_x + 20.0F, grp_hdr.center_y(), 12.2F, meta.fg);
-    const float grp_title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                             list_x + 32.0F,
-                                                             grp_hdr.y,
-                                                             grp_hdr.h,
-                                                             meta.label,
-                                                             11.6F,
-                                                             th.subtext,
-                                                             FontStyle::semibold);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   list_x + 38.0F + grp_title_w,
-                                   grp_hdr.y,
-                                   grp_hdr.h,
-                                   std::to_string(items.size()),
-                                   11.0F,
-                                   th.muted,
-                                   FontStyle::medium);
-    ctx.dl.divider(list_x, grp_hdr.y + grp_hdr.h - 1.0F, left_vp.w, th.line_soft, 1.0F);
-    ly += grp_hdr.h;
-
-    constexpr float kRowH = 64.0F;
-    for (const CodingThreadView* tp : items) {
-      const CodingThreadView& t = *tp;
-      const Rect row{list_x, ly, left_vp.w, kRowH};
-      const bool is_selected = (t.id == state.selected_thread_id);
-      const bool hovered = ctx.is_hovered(row);
-
-      if (is_selected) {
-        ctx.dl.rect(row, 0.0F, th.selected);
-        ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
-      } else if (hovered) {
-        ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.75F));
-      }
-
-      const float cx = row.x + 16.0F;
-      const float cw = std::max(40.0F, list_w - 26.0F);
-
-      // Line 1: status icon + title + compact monospace PR tag
-      ctx.dl.icon(meta.icon, cx + 6.0F, row.y + 18.0F, 12.8F, meta.fg);
-      float pr_reserve = 0.0F;
-      if (!t.pr_tag.empty()) {
-        const float pw = std::ceil(ctx.atlas.measure_text(t.pr_tag, 10.6F, FontStyle::mono) + 12.0F);
-        pr_reserve = pw + 8.0F;
-        const Rect pr_pill{cx + cw - pw, row.y + 9.0F, pw, 18.0F};
-        ctx.dl.rect(pr_pill, 4.0F, is_selected ? th.surface : th.panel, th.line_soft, 1.0F);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       pr_pill.x + 6.0F,
-                                       pr_pill.y,
-                                       pr_pill.h,
-                                       t.pr_tag,
-                                       10.6F,
-                                       th.subtext,
-                                       FontStyle::mono);
-      }
-
-      ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                   cx + 18.0F,
-                                   row.y + 10.0F,
-                                   std::max(30.0F, cw - 18.0F - pr_reserve),
-                                   t.title,
-                                   13.0F,
-                                   is_selected ? th.selected_text : th.text,
-                                   FontStyle::semibold);
-
-      // Line 2: compact assignee mascot + metadata + relative time
-      const float meta_y = row.y + 35.0F;
-      draw_avatar_companion(ctx, cx + 8.0F, meta_y + 9.0F, 16.0F, t.assignee, CompanionMood::idle, false);
-      const float time_w = t.time_ago.empty() ? 0.0F : ctx.atlas.measure_text(t.time_ago, 11.0F, FontStyle::regular);
-      std::string sub_line = std::string{companion_profile(t.assignee).name};
-      if (!t.model_label.empty()) {
-        sub_line.append(std::format(" · {}", t.model_label));
-      } else if (!t.summary.empty()) {
-        sub_line.append(std::format(" · {}", t.summary));
-      }
-      ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     cx + 22.0F,
-                                     meta_y,
-                                     18.0F,
-                                     sub_line,
-                                     11.4F,
-                                     th.muted,
-                                     FontStyle::regular,
-                                     std::max(24.0F, cw - 28.0F - time_w),
-                                     true);
-      if (!t.time_ago.empty()) {
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       cx + cw - time_w,
-                                       meta_y,
-                                       18.0F,
-                                       t.time_ago,
-                                       11.0F,
-                                       th.muted,
-                                       FontStyle::regular);
-      }
-
-      ctx.dl.divider(cx, row.y + row.h - 1.0F, cw, th.line_soft, 1.0F);
-
-      ctx.add_hit(
-          row,
-          [&state, tid = t.id]() {
-            state.selected_thread_id = tid;
-            state.detail_scroll.scroll_to(0.0F, true);
+      draw_text_box(
+          ctx,
+          Rect{fx, fy, form_inner_w, 32.0F},
+          state.new_task_title,
+          kTasksNewTitleEditorId,
+          "Thread title...",
+          ctx.active_focus_id == kTasksNewTitleEditorId,
+          [on_set_focus]() {
+            if (on_set_focus) {
+              on_set_focus(kTasksNewTitleEditorId);
+            }
           },
-          CursorKind::pointer);
+          12.5F);
+      fy += 42.0F;
 
-      ly += kRowH;
+      float chip_x = fx;
+      float chip_y = fy;
+      for (const auto cid : kAllCompanions) {
+        const auto& p = companion_profile(cid);
+        const float cw = std::ceil(ctx.atlas.measure_text(p.name, 11.2F, FontStyle::medium) + 30.0F);
+        if (chip_x > fx && chip_x + cw > fx + form_inner_w) {
+          chip_x = fx;
+          chip_y += kChipH + 6.0F;
+        }
+        const Rect chip{chip_x, chip_y, cw, kChipH};
+        const bool sel = (state.new_task_assignee == cid);
+        const bool hov = ctx.is_hovered(chip);
+        ctx.dl.pill(chip, sel ? th.accent_soft : (hov ? th.hover : th.surface), sel ? th.accent_line : th.line, 1.0F);
+        draw_avatar_companion(ctx, chip.x + 12.0F, chip.center_y(), 15.0F, cid, CompanionMood::idle, false);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       chip.x + 22.0F,
+                                       chip.y,
+                                       chip.h,
+                                       p.name,
+                                       11.2F,
+                                       sel ? th.accent : th.text,
+                                       sel ? FontStyle::semibold : FontStyle::medium);
+        ctx.add_hit(chip, [&state, cid]() { state.new_task_assignee = cid; }, CursorKind::pointer);
+        chip_x += cw + 6.0F;
+      }
+      fy += chips_h + 12.0F;
+
+      const bool can_create = !trim_copy(state.new_task_title.text()).empty();
+      draw_button(
+          ctx,
+          Rect{fx + form_inner_w - 82.0F, fy, 82.0F, 28.0F},
+          "Create",
+          ButtonVariant::primary,
+          [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+            const std::string title = trim_copy(state.new_task_title.text());
+            if (title.empty()) {
+              return;
+            }
+            bridge.add_coding_thread(title, state.new_task_assignee);
+            state.new_task_title.clear();
+            state.creating_task = false;
+            if (toast_fn) {
+              toast_fn("Thread created");
+            }
+          },
+          IconKind::plus,
+          can_create);
+      draw_button(ctx, Rect{fx + form_inner_w - 154.0F, fy, 64.0F, 28.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
+        state.creating_task = false;
+      });
+
+      ly += form_h;
     }
+
+    // Grouped Hairline Thread List (Waiting / Running / Settled)
+    constexpr std::array<CodingThreadStatus, 3> kGroups{
+        CodingThreadStatus::waiting_on_you,
+        CodingThreadStatus::running,
+        CodingThreadStatus::settled,
+    };
+    bool any_rendered = false;
+
+    for (const CodingThreadStatus group_status : kGroups) {
+      if (!matches_thread_filter(group_status, state.filter_idx)) {
+        continue;
+      }
+      std::vector<const CodingThreadView*> items;
+      for (const auto& t : snap.coding_threads) {
+        if (t.status == group_status) {
+          items.push_back(&t);
+        }
+      }
+      const bool show_approval_row =
+          (group_status == CodingThreadStatus::waiting_on_you) && snap.pending_approval.has_value();
+      if (items.empty() && !show_approval_row) {
+        continue;
+      }
+      any_rendered = true;
+      const ThreadStatusMeta meta = thread_status_meta(th, group_status);
+      const std::size_t group_count = items.size() + (show_approval_row ? 1U : 0U);
+
+      // Clean quiet section header
+      const Rect grp_hdr{list_x, ly, list_vp.w, 28.0F};
+      ctx.dl.rect(grp_hdr, 0.0F, th.panel.with_alpha(th.dark ? 0.50F : 0.65F));
+      const float grp_title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                               list_x + 14.0F,
+                                                               grp_hdr.y,
+                                                               grp_hdr.h,
+                                                               meta.label,
+                                                               11.4F,
+                                                               th.subtext,
+                                                               FontStyle::semibold);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     list_x + 20.0F + grp_title_w,
+                                     grp_hdr.y,
+                                     grp_hdr.h,
+                                     std::to_string(group_count),
+                                     11.0F,
+                                     th.muted,
+                                     FontStyle::regular);
+      ctx.dl.divider(list_x, grp_hdr.y + grp_hdr.h - 1.0F, list_vp.w, th.line_soft, 1.0F);
+      ly += grp_hdr.h;
+
+      // Sleek compact pending approval priority row at the top of Waiting
+      if (show_approval_row) {
+        const PendingApprovalView& appr = *snap.pending_approval;
+        const std::string appr_label = std::format("Approval · {} {}", appr.action_name, appr.target);
+        const float approve_w =
+            std::max(74.0F, std::ceil(ctx.atlas.measure_text("Approve", 12.0F, FontStyle::semibold) + 24.0F));
+        const float deny_w =
+            std::max(54.0F, std::ceil(ctx.atlas.measure_text("Deny", 12.0F, FontStyle::medium) + 22.0F));
+        constexpr float kBtnH = 24.0F;
+        const bool single_line_appr = (list_w >= approve_w + deny_w + 186.0F);
+        const float appr_h = single_line_appr ? 44.0F : 64.0F;
+
+        const Rect appr_row{list_x, ly, list_vp.w, appr_h};
+        ctx.dl.rect(appr_row, 0.0F, th.amber_soft.with_alpha(th.dark ? 0.22F : 0.34F));
+        ctx.dl.rect(Rect{appr_row.x, appr_row.y, 2.5F, appr_row.h}, 0.0F, th.amber);
+        if (ctx.is_hovered(appr_row) && !appr.reason.empty()) {
+          ctx.set_tooltip(appr_row, appr.reason);
+        }
+
+        const float ax = appr_row.x + 14.0F;
+        const float right_edge = list_x + list_w - 6.0F;
+        if (single_line_appr) {
+          ctx.dl.circle(ax + 4.0F, appr_row.center_y(), 3.2F, th.amber);
+          const float btn_y = appr_row.center_y() - kBtnH * 0.5F;
+          const float deny_x = right_edge - deny_w;
+          const float approve_x = deny_x - 6.0F - approve_w;
+          const float text_max_w = std::max(40.0F, approve_x - (ax + 16.0F) - 10.0F);
+
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         ax + 16.0F,
+                                         appr_row.y,
+                                         appr_row.h,
+                                         appr_label,
+                                         12.2F,
+                                         th.text,
+                                         FontStyle::medium,
+                                         text_max_w,
+                                         true);
+          draw_button(ctx,
+                      Rect{approve_x, btn_y, approve_w, kBtnH},
+                      "Approve",
+                      ButtonVariant::primary,
+                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                        bridge.resolve_approval(id, true);
+                        if (toast_fn) {
+                          toast_fn("Approved");
+                        }
+                      });
+          draw_button(ctx,
+                      Rect{deny_x, btn_y, deny_w, kBtnH},
+                      "Deny",
+                      ButtonVariant::ghost,
+                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                        bridge.resolve_approval(id, false);
+                        if (toast_fn) {
+                          toast_fn("Denied");
+                        }
+                      });
+        } else {
+          ctx.dl.circle(ax + 4.0F, appr_row.y + 18.0F, 3.2F, th.amber);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         ax + 16.0F,
+                                         appr_row.y + 8.0F,
+                                         20.0F,
+                                         appr_label,
+                                         12.0F,
+                                         th.text,
+                                         FontStyle::medium,
+                                         std::max(40.0F, right_edge - (ax + 16.0F)),
+                                         true);
+          const float btn_y = appr_row.y + 32.0F;
+          const float deny_x = right_edge - deny_w;
+          const float approve_x = deny_x - 6.0F - approve_w;
+          if (approve_x >= ax + 16.0F) {
+            draw_button(ctx,
+                        Rect{approve_x, btn_y, approve_w, kBtnH},
+                        "Approve",
+                        ButtonVariant::primary,
+                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                          bridge.resolve_approval(id, true);
+                          if (toast_fn) {
+                            toast_fn("Approved");
+                          }
+                        });
+            draw_button(ctx,
+                        Rect{deny_x, btn_y, deny_w, kBtnH},
+                        "Deny",
+                        ButtonVariant::ghost,
+                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                          bridge.resolve_approval(id, false);
+                          if (toast_fn) {
+                            toast_fn("Denied");
+                          }
+                        });
+          } else {
+            const float half_w = std::max(54.0F, (right_edge - ax - 6.0F) * 0.5F);
+            draw_button(ctx,
+                        Rect{ax, btn_y, half_w, kBtnH},
+                        "Approve",
+                        ButtonVariant::primary,
+                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                          bridge.resolve_approval(id, true);
+                          if (toast_fn) {
+                            toast_fn("Approved");
+                          }
+                        });
+            draw_button(ctx,
+                        Rect{ax + half_w + 6.0F, btn_y, half_w, kBtnH},
+                        "Deny",
+                        ButtonVariant::ghost,
+                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                          bridge.resolve_approval(id, false);
+                          if (toast_fn) {
+                            toast_fn("Denied");
+                          }
+                        });
+          }
+        }
+
+        ctx.dl.divider(list_x, appr_row.y + appr_row.h - 1.0F, list_vp.w, th.line_soft, 1.0F);
+        ly += appr_h;
+      }
+
+      // Clean hairline-divided thread rows
+      constexpr float kRowH = 56.0F;
+      for (const CodingThreadView* tp : items) {
+        const CodingThreadView& t = *tp;
+        const Rect row{list_x, ly, list_vp.w, kRowH};
+        const bool is_selected = (t.id == state.selected_thread_id);
+        const bool hovered = ctx.is_hovered(row);
+
+        if (is_selected) {
+          ctx.dl.rect(row, 0.0F, th.selected);
+          ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
+        } else if (hovered) {
+          ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.72F));
+        }
+
+        const float cx = row.x + 14.0F;
+        const float cw = std::max(40.0F, list_w - 20.0F);
+
+        // Line 1: status icon + concise title + right-aligned #PR
+        ctx.dl.icon(meta.icon, cx + 6.0F, row.y + 18.0F, 12.2F, meta.fg);
+
+        float pr_reserve = 0.0F;
+        if (!t.pr_tag.empty()) {
+          const float pw = ctx.atlas.measure_text(t.pr_tag, 11.0F, FontStyle::mono);
+          pr_reserve = pw + 10.0F;
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         cx + cw - pw,
+                                         row.y + 8.0F,
+                                         20.0F,
+                                         t.pr_tag,
+                                         11.0F,
+                                         th.muted,
+                                         FontStyle::mono);
+        }
+
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       cx + 18.0F,
+                                       row.y + 8.0F,
+                                       20.0F,
+                                       t.title,
+                                       12.8F,
+                                       is_selected ? th.selected_text : th.text,
+                                       is_selected ? FontStyle::semibold : FontStyle::medium,
+                                       std::max(30.0F, cw - 18.0F - pr_reserve),
+                                       true);
+
+        // Line 2: 1 quiet metadata line (Fern · opus-4-6 · 2h ago)
+        std::string meta_line{companion_profile(t.assignee).name};
+        if (!t.model_label.empty()) {
+          meta_line.append(std::format(" · {}", compact_model_name_only(t.model_label)));
+        }
+        const std::string short_time = compact_time_ago(t.time_ago);
+        if (!short_time.empty()) {
+          meta_line.append(std::format(" · {}", short_time));
+        }
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       cx + 18.0F,
+                                       row.y + 30.0F,
+                                       17.0F,
+                                       meta_line,
+                                       11.3F,
+                                       th.muted,
+                                       FontStyle::regular,
+                                       std::max(24.0F, cw - 18.0F),
+                                       true);
+
+        ctx.dl.divider(cx, row.y + row.h - 1.0F, cw, th.line_soft, 1.0F);
+
+        ctx.add_hit(
+            row,
+            [&state, tid = t.id]() {
+              state.selected_thread_id = tid;
+              state.detail_scroll.scroll_to(0.0F, true);
+            },
+            CursorKind::pointer);
+
+        ly += kRowH;
+      }
+    }
+
+    if (!any_rendered) {
+      ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                   list_x + 16.0F,
+                                   ly + 24.0F,
+                                   std::max(60.0F, list_w - 28.0F),
+                                   "No matching threads",
+                                   12.5F,
+                                   th.muted,
+                                   FontStyle::regular);
+      ly += 56.0F;
+    }
+
+    ly += 14.0F;
+    ctx.pop_clip();
+
+    state.scroll.set_bounds(ly - list_start_y, list_vp.h);
+    ctx.register_scroll_region(list_vp, &state.scroll);
+    draw_scrollbar(ctx, list_vp, state.scroll, kTasksListScrollId);
   }
 
-  if (!any_rendered) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                 list_x + 20.0F,
-                                 ly + 24.0F,
-                                 std::max(60.0F, list_w - 32.0F),
-                                 "No coding threads match this filter.",
-                                 13.0F,
-                                 th.muted,
-                                 FontStyle::regular);
-    ly += 60.0F;
-  }
-
-  ly += 16.0F;
-  ctx.pop_clip();
-
-  state.scroll.set_bounds(ly - list_start_y, left_vp.h);
-  ctx.register_scroll_region(left_vp, &state.scroll);
-  draw_scrollbar(ctx, left_vp, state.scroll, kTasksListScrollId);
-
-  // -------------------------------------------------------------------------
-  // Right Pane: Structured Metadata Strip + Rich Markdown Thread Reader
-  // -------------------------------------------------------------------------
+  // Right Detail Pane (left-aligned max 740px, sleek single-line inline metadata bar)
   if (right_pane.w > 48.0F) {
     if (selected_thread == nullptr) {
-      ctx.dl.icon(IconKind::split_tasks, right_pane.center_x(), right_pane.center_y() - 24.0F, 26.0F, th.muted);
-      const std::string_view msg = "No coding thread selected";
-      const float mw = ctx.atlas.measure_text(msg, 14.0F, FontStyle::semibold);
+      const std::string_view msg = "Select a thread";
+      const float mw = ctx.atlas.measure_text(msg, 13.5F, FontStyle::medium);
       ctx.atlas.draw_text(ctx.dl,
                           right_pane.center_x() - mw * 0.5F,
-                          right_pane.center_y() + 6.0F,
+                          right_pane.center_y() - 8.0F,
                           msg,
-                          14.0F,
-                          th.subtext,
-                          FontStyle::semibold);
-      const std::string_view hint = "Pick a thread from the left list or create a new task.";
-      const float hw = ctx.atlas.measure_text(hint, 12.2F, FontStyle::regular);
-      ctx.atlas
-          .draw_text(ctx.dl, right_pane.center_x() - hw * 0.5F, right_pane.center_y() + 28.0F, hint, 12.2F, th.muted);
+                          13.5F,
+                          th.muted,
+                          FontStyle::medium);
     } else {
       const CodingThreadView& sel = *selected_thread;
       const ThreadStatusMeta sel_meta = thread_status_meta(th, sel.status);
       const auto& assignee_prof = companion_profile(sel.assignee);
 
-      const float pad_x = std::clamp(right_pane.w * 0.04F, 22.0F, 32.0F);
+      const float pad_x = std::clamp(right_pane.w * 0.045F, 28.0F, 44.0F);
       const float dx = right_pane.x + pad_x;
       const float dw = std::min(kTasksDetailMaxWidth, std::max(140.0F, right_pane.w - pad_x * 2.0F - 10.0F));
-      float dy = right_pane.y + 20.0F;
+      float dy = right_pane.y + 22.0F;
 
-      // Top Eyebrow + Restrained 30px Actions (Mark Settled, Open Chat)
+      // Top Header Row: quiet #36 label + right-aligned compact actions
       const bool can_settle = (sel.status != CodingThreadStatus::settled);
       const bool can_open_chat = !sel.conversation_id.empty();
-      constexpr float kActH = 30.0F;
+      constexpr float kActH = 28.0F;
       const float settle_w =
-          std::max(134.0F, std::ceil(ctx.atlas.measure_text("Mark Settled", 13.0F, FontStyle::semibold) + 46.0F));
+          std::max(114.0F, std::ceil(ctx.atlas.measure_text("Mark Settled", 12.0F, FontStyle::semibold) + 40.0F));
       const float chat_w =
-          std::max(116.0F, std::ceil(ctx.atlas.measure_text("Open Chat", 13.0F, FontStyle::medium) + 46.0F));
+          std::max(102.0F, std::ceil(ctx.atlas.measure_text("Open Chat", 12.0F, FontStyle::medium) + 40.0F));
       const float total_act_w = (can_settle ? settle_w : 0.0F) + (can_open_chat ? chat_w : 0.0F) +
                                 (can_settle && can_open_chat ? 8.0F : 0.0F);
-      const bool inline_actions = dw >= total_act_w + 150.0F;
+      const bool inline_actions = dw >= total_act_w + 80.0F;
 
-      const std::string eyebrow =
-          sel.pr_tag.empty() ? std::string{"Coding Thread"} : std::format("Coding Thread  ·  {}", sel.pr_tag);
+      const std::string_view pr_eyebrow = sel.pr_tag.empty() ? std::string_view{sel.id} : std::string_view{sel.pr_tag};
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      dx,
                                      dy,
                                      kActH,
-                                     eyebrow,
-                                     12.0F,
+                                     pr_eyebrow,
+                                     12.2F,
                                      th.muted,
-                                     FontStyle::medium,
-                                     inline_actions ? std::max(60.0F, dw - total_act_w - 12.0F) : dw,
+                                     FontStyle::mono,
+                                     inline_actions ? std::max(40.0F, dw - total_act_w - 12.0F) : dw,
                                      true);
 
-      auto draw_detail_actions = [&](float ax_right, float ay) {
-        float rx = ax_right;
-        if (can_open_chat) {
-          rx -= chat_w;
-          draw_button(
-              ctx,
-              Rect{rx, ay, chat_w, kActH},
-              "Open Chat",
-              ButtonVariant::secondary,
-              [cb = on_open_conversation, cid = sel.conversation_id]() {
-                if (cb) {
-                  cb(cid);
-                }
-              },
-              IconKind::chat);
-          rx -= 8.0F;
-        }
-        if (can_settle) {
-          rx -= settle_w;
-          draw_button(
-              ctx,
-              Rect{rx, ay, settle_w, kActH},
-              "Mark Settled",
-              ButtonVariant::primary,
-              [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
-                bridge.settle_coding_thread(tid);
-                if (toast_fn) {
-                  toast_fn("Coding thread marked settled");
-                }
-              },
-              IconKind::check);
-        }
-      };
+      auto draw_detail_actions =
+          [&ctx, &bridge, &sel, &on_open_conversation, can_open_chat, can_settle, chat_w, settle_w](float ax_right,
+                                                                                                    float ay) {
+            float rx = ax_right;
+            if (can_open_chat) {
+              rx -= chat_w;
+              draw_button(
+                  ctx,
+                  Rect{rx, ay, chat_w, kActH},
+                  "Open Chat",
+                  ButtonVariant::secondary,
+                  [cb = on_open_conversation, cid = sel.conversation_id]() {
+                    if (cb) {
+                      cb(cid);
+                    }
+                  },
+                  IconKind::chat);
+              rx -= 8.0F;
+            }
+            if (can_settle) {
+              rx -= settle_w;
+              draw_button(
+                  ctx,
+                  Rect{rx, ay, settle_w, kActH},
+                  "Mark Settled",
+                  ButtonVariant::primary,
+                  [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
+                    bridge.settle_coding_thread(tid);
+                    if (toast_fn) {
+                      toast_fn("Marked settled");
+                    }
+                  },
+                  IconKind::check);
+            }
+          };
 
       if (inline_actions) {
         draw_detail_actions(dx + dw, dy);
       }
-      dy += kActH + 8.0F;
+      dy += kActH + 6.0F;
 
-      // Thread Title
+      // Crisp 18px Semibold Title
       const auto title_metrics =
           ctx.atlas.draw_wrapped(ctx.dl, dx, dy, sel.title, 18.0F, th.text, dw, FontStyle::semibold);
-      dy += title_metrics.height + 14.0F;
+      dy += title_metrics.height + 12.0F;
 
       if (!inline_actions && total_act_w > 0.0F) {
         draw_detail_actions(dx + total_act_w, dy);
-        dy += kActH + 14.0F;
+        dy += kActH + 12.0F;
       }
 
-      // Structured 5-Field Metadata Strip (Assignee, Status, Model, PR, Updated) separated by 1px hairlines
-      const bool single_row_meta = dw >= 520.0F;
-      const float meta_h = single_row_meta ? 56.0F : 106.0F;
-      const Rect meta_box{dx, dy, dw, meta_h};
-      ctx.dl.rect(meta_box, 8.0F, th.panel.with_alpha(th.dark ? 0.68F : 0.58F), th.line, 1.0F);
+      // Sleek Single-Line Inline Metadata Bar: 18px mascot + Fern · [Waiting] · opus-4-6 · xhigh · 2h ago
+      constexpr float kMetaRowH = 24.0F;
+      float mx = dx;
+      float my_row = dy;
+      const float max_mx = dx + dw;
 
-      auto draw_meta_assignee = [&](Rect cell) {
-        const float px = cell.x + 12.0F;
-        const float pw = std::max(24.0F, cell.w - 24.0F);
-        ctx.atlas.draw_text(ctx.dl, px, cell.y + 8.0F, "Assignee", 10.6F, th.muted, FontStyle::medium);
-        draw_avatar_companion(ctx, px + 9.0F, cell.y + 36.0F, 18.0F, sel.assignee, CompanionMood::idle, true);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       px + 24.0F,
-                                       cell.y + 26.0F,
-                                       20.0F,
-                                       assignee_prof.name,
-                                       12.4F,
-                                       th.text,
-                                       FontStyle::semibold,
-                                       std::max(20.0F, pw - 24.0F),
-                                       true);
-      };
-
-      auto draw_meta_status = [&](Rect cell) {
-        const float px = cell.x + 12.0F;
-        ctx.atlas.draw_text(ctx.dl, px, cell.y + 8.0F, "Status", 10.6F, th.muted, FontStyle::medium);
-        ctx.push_clip(Rect{px, cell.y + 24.0F, std::max(20.0F, cell.w - 18.0F), 24.0F});
-        draw_badge(ctx, px, cell.y + 27.0F, sel_meta.label, sel_meta.bg, sel_meta.fg, 10.2F);
-        ctx.pop_clip();
-      };
-
-      auto draw_meta_model = [&](Rect cell) {
-        const float px = cell.x + 12.0F;
-        const float pw = std::max(24.0F, cell.w - 24.0F);
-        ctx.atlas.draw_text(ctx.dl, px, cell.y + 8.0F, "Model", 10.6F, th.muted, FontStyle::medium);
-        const std::string_view model_val =
-            sel.model_label.empty() ? std::string_view{snap.settings.model_name} : std::string_view{sel.model_label};
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       px,
-                                       cell.y + 26.0F,
-                                       20.0F,
-                                       model_val,
-                                       12.0F,
-                                       th.text,
-                                       FontStyle::medium,
-                                       pw,
-                                       true);
-      };
-
-      auto draw_meta_pr = [&](Rect cell) {
-        const float px = cell.x + 12.0F;
-        const float pw = std::max(20.0F, cell.w - 24.0F);
-        ctx.atlas.draw_text(ctx.dl, px, cell.y + 8.0F, "PR", 10.6F, th.muted, FontStyle::medium);
-        const std::string_view pr_val = sel.pr_tag.empty() ? std::string_view{"—"} : std::string_view{sel.pr_tag};
+      auto draw_dot_sep = [&ctx, &th](float& cursor_x, float row_y) {
+        const float dot_w = ctx.atlas.measure_text("·", 12.0F, FontStyle::regular);
         ctx.atlas
-            .draw_text_centered_y(ctx.dl, px, cell.y + 26.0F, 20.0F, pr_val, 12.0F, th.text, FontStyle::mono, pw, true);
+            .draw_text_centered_y(ctx.dl, cursor_x + 7.0F, row_y, kMetaRowH, "·", 12.0F, th.muted, FontStyle::regular);
+        cursor_x += dot_w + 14.0F;
       };
 
-      auto draw_meta_updated = [&](Rect cell) {
-        const float px = cell.x + 12.0F;
-        const float pw = std::max(24.0F, cell.w - 24.0F);
-        ctx.atlas.draw_text(ctx.dl, px, cell.y + 8.0F, "Updated", 10.6F, th.muted, FontStyle::medium);
-        const std::string_view upd_val =
-            sel.time_ago.empty() ? std::string_view{"Just now"} : std::string_view{sel.time_ago};
+      // 18px mascot + assignee name
+      draw_avatar_companion(ctx, mx + 9.0F, my_row + kMetaRowH * 0.5F, 18.0F, sel.assignee, CompanionMood::idle, true);
+      mx += 24.0F;
+      const float assignee_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                              mx,
+                                                              my_row,
+                                                              kMetaRowH,
+                                                              assignee_prof.name,
+                                                              12.4F,
+                                                              th.text,
+                                                              FontStyle::medium);
+      mx += assignee_w;
+
+      // Subtle status pill
+      const float pill_est_w = std::ceil(ctx.atlas.measure_text(sel_meta.label, 10.2F, FontStyle::medium) + 16.0F);
+      if (mx + 20.0F + pill_est_w > max_mx && mx > dx) {
+        mx = dx;
+        my_row += kMetaRowH + 4.0F;
+      } else {
+        draw_dot_sep(mx, my_row);
+      }
+      const float pill_h = std::round(10.2F * 1.82F);
+      const float badge_w =
+          draw_badge(ctx, mx, my_row + (kMetaRowH - pill_h) * 0.5F, sel_meta.label, sel_meta.bg, sel_meta.fg, 10.2F);
+      mx += badge_w;
+
+      // Model & effort
+      const std::string model_val = sel.model_label.empty() ? shorten_model_label(snap.settings.model_name)
+                                                            : compact_model_and_effort(sel.model_label);
+      if (!model_val.empty()) {
+        const float mw = ctx.atlas.measure_text(model_val, 12.0F, FontStyle::regular);
+        if (mx + 20.0F + mw > max_mx && mx > dx) {
+          mx = dx;
+          my_row += kMetaRowH + 4.0F;
+        } else {
+          draw_dot_sep(mx, my_row);
+        }
         ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       px,
-                                       cell.y + 26.0F,
-                                       20.0F,
-                                       upd_val,
+                                       mx,
+                                       my_row,
+                                       kMetaRowH,
+                                       model_val,
                                        12.0F,
                                        th.subtext,
                                        FontStyle::regular,
-                                       pw,
+                                       std::max(40.0F, max_mx - mx),
                                        true);
-      };
-
-      if (single_row_meta) {
-        const float w1 = std::round(dw * 0.19F);
-        const float w2 = std::round(dw * 0.22F);
-        const float w3 = std::round(dw * 0.31F);
-        const float w4 = std::round(dw * 0.11F);
-        const float w5 = std::max(40.0F, dw - w1 - w2 - w3 - w4);
-        const std::array<float, 4> divs{dx + w1, dx + w1 + w2, dx + w1 + w2 + w3, dx + w1 + w2 + w3 + w4};
-        for (const float vx : divs) {
-          ctx.dl.vdivider(vx, meta_box.y + 10.0F, meta_box.h - 20.0F, th.line_soft, 1.0F);
-        }
-        draw_meta_assignee(Rect{dx, dy, w1, meta_h});
-        draw_meta_status(Rect{divs[0], dy, w2, meta_h});
-        draw_meta_model(Rect{divs[1], dy, w3, meta_h});
-        draw_meta_pr(Rect{divs[2], dy, w4, meta_h});
-        draw_meta_updated(Rect{divs[3], dy, w5, meta_h});
-      } else {
-        const float row1_h = 53.0F;
-        const float row2_h = meta_h - row1_h;
-        ctx.dl.divider(dx + 12.0F, dy + row1_h, dw - 24.0F, th.line_soft, 1.0F);
-        const float half_w = std::round(dw * 0.5F);
-        ctx.dl.vdivider(dx + half_w, dy + 8.0F, row1_h - 16.0F, th.line_soft, 1.0F);
-        draw_meta_assignee(Rect{dx, dy, half_w, row1_h});
-        draw_meta_status(Rect{dx + half_w, dy, dw - half_w, row1_h});
-
-        const float r2_y = dy + row1_h;
-        const float rw1 = std::round(dw * 0.50F);
-        const float rw2 = std::round(dw * 0.22F);
-        ctx.dl.vdivider(dx + rw1, r2_y + 8.0F, row2_h - 16.0F, th.line_soft, 1.0F);
-        ctx.dl.vdivider(dx + rw1 + rw2, r2_y + 8.0F, row2_h - 16.0F, th.line_soft, 1.0F);
-        draw_meta_model(Rect{dx, r2_y, rw1, row2_h});
-        draw_meta_pr(Rect{dx + rw1, r2_y, rw2, row2_h});
-        draw_meta_updated(Rect{dx + rw1 + rw2, r2_y, dw - rw1 - rw2, row2_h});
+        mx += std::min(mw, std::max(40.0F, max_mx - mx));
       }
 
-      dy += meta_h + 18.0F;
+      // Relative time
+      const std::string time_val = sel.time_ago.empty() ? std::string{"Just now"} : compact_time_ago(sel.time_ago);
+      const float tw = ctx.atlas.measure_text(time_val, 11.8F, FontStyle::regular);
+      if (mx + 20.0F + tw > max_mx && mx > dx) {
+        mx = dx;
+        my_row += kMetaRowH + 4.0F;
+      } else {
+        draw_dot_sep(mx, my_row);
+      }
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     mx,
+                                     my_row,
+                                     kMetaRowH,
+                                     time_val,
+                                     11.8F,
+                                     th.muted,
+                                     FontStyle::regular,
+                                     std::max(32.0F, max_mx - mx),
+                                     true);
+
+      dy = my_row + kMetaRowH + 16.0F;
       ctx.dl.divider(right_pane.x, dy, right_pane.w, th.line, 1.0F);
       dy += 1.0F;
 
-      // Generous Scrollable Markdown Reading Area
+      // Scrollable Markdown description, verification checklist & code blocks
       const Rect detail_vp{right_pane.x, dy, right_pane.w, std::max(16.0F, right_pane.y + right_pane.h - dy)};
       state.detail_scroll.step(ctx.dt_sec);
       ctx.push_clip(detail_vp);
 
-      float my = detail_vp.y + 18.0F - state.detail_scroll.scroll_y;
+      float my = detail_vp.y + 20.0F - state.detail_scroll.scroll_y;
       const float md_start_y = my;
 
       if (!sel.summary.empty()) {
         const auto sum_m =
-            ctx.atlas.measure_wrapped(sel.summary, 12.8F, std::max(40.0F, dw - 28.0F), FontStyle::regular);
-        const Rect sum_box{dx, my, dw, sum_m.height + 16.0F};
-        ctx.dl.rect(sum_box, 6.0F, th.panel, th.line_soft, 1.0F);
-        ctx.dl.rect(Rect{sum_box.x, sum_box.y + 1.0F, 2.5F, std::max(4.0F, sum_box.h - 2.0F)}, 1.25F, th.accent);
-        ctx.atlas
-            .draw_wrapped(ctx.dl, dx + 14.0F, my + 8.0F, sel.summary, 12.8F, th.subtext, std::max(40.0F, dw - 28.0F));
-        my += sum_box.h + 16.0F;
+            ctx.atlas.measure_wrapped(sel.summary, 12.8F, std::max(40.0F, dw - 14.0F), FontStyle::regular);
+        ctx.dl.rect(Rect{dx, my + 2.0F, 2.0F, std::max(12.0F, sum_m.height - 4.0F)}, 1.0F, th.accent_line);
+        ctx.atlas.draw_wrapped(ctx.dl, dx + 12.0F, my, sel.summary, 12.8F, th.subtext, std::max(40.0F, dw - 14.0F));
+        my += sum_m.height + 16.0F;
       }
 
-      const std::string_view detail_md =
-          sel.detail_markdown.empty()
-              ? std::string_view{"*No extended Markdown notes recorded for this coding thread yet.*"}
-              : std::string_view{sel.detail_markdown};
-      md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
-      md_style.base_font_size = 13.5F;
-      md_style.paragraph_spacing = 10.0F;
-      md_style.block_spacing = 12.0F;
-      md_style.soft_break_as_newline = false;
-      const float rendered_h = md::render_markdown(ctx, md_cache, detail_md, md_style, dx, my, dw);
-      my += rendered_h + 28.0F;
+      if (!sel.detail_markdown.empty()) {
+        md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+        md_style.base_font_size = 13.5F;
+        md_style.paragraph_spacing = 10.0F;
+        md_style.block_spacing = 12.0F;
+        md_style.soft_break_as_newline = false;
+        const float rendered_h = md::render_markdown(ctx, md_cache, sel.detail_markdown, md_style, dx, my, dw);
+        my += rendered_h + 28.0F;
+      } else {
+        my += 28.0F;
+      }
 
       ctx.pop_clip();
 
@@ -2002,7 +1591,7 @@ void render_tasks_view(UiCtx& ctx,
     }
   }
 
-  // Draw draggable splitter visual & register top-priority 6px hover/drag gutter.
+  // Crisp vertical splitter & 6px ew_resize gutter
   const bool splitter_active = splitter_hovered || splitter_dragging;
   if (splitter_active) {
     ctx.dl.rect(Rect{splitter_x - 1.0F, body_rect.y, 2.0F, body_rect.h}, 1.0F, th.accent);

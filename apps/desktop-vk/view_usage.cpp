@@ -16,14 +16,14 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kMaxContentWidth = 1160.0F;
-constexpr float kHeaderHeight = 54.0F;
-constexpr float kFilterBarHeight = 44.0F;
+constexpr float kMaxContentWidth = 1080.0F;
+constexpr float kHeaderHeight = 48.0F;
+constexpr float kCardRadius = 8.0F;
 constexpr float kCardPadX = 22.0F;
-constexpr float kCardPadY = 16.0F;
-constexpr float kChartPlotHeight = 224.0F;
-constexpr float kYAxisWidth = 54.0F;
-constexpr float kAgentRowHeight = 42.0F;
+constexpr float kCardPadY = 18.0F;
+constexpr float kChartPlotHeight = 236.0F;
+constexpr float kYAxisWidth = 52.0F;
+constexpr float kAgentRowHeight = 44.0F;
 constexpr std::size_t kMaxLegendAgents = 6U;
 
 constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
@@ -63,6 +63,21 @@ constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
   return format_tokens_compact(static_cast<double>(tokens), false);
 }
 
+[[nodiscard]] std::string add_thousands_commas(std::string_view int_digits) {
+  if (int_digits.size() <= 3U) {
+    return std::string{int_digits};
+  }
+  std::string out;
+  out.reserve(int_digits.size() + 3U);
+  for (std::size_t i = 0U; i < int_digits.size(); ++i) {
+    if (i > 0U && (int_digits.size() - i) % 3U == 0U) {
+      out.push_back(',');
+    }
+    out.push_back(int_digits[i]);
+  }
+  return out;
+}
+
 [[nodiscard]] std::string format_cost_row(double usd) {
   if (usd <= 0.0) {
     return "$0.00";
@@ -72,23 +87,24 @@ constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
   }
   const std::string raw = std::format("{:.2f}", usd);
   const std::size_t dot = raw.find('.');
-  const std::size_t int_len = (dot == std::string::npos) ? raw.size() : dot;
-  if (int_len <= 3U) {
-    return "$" + raw;
-  }
-  std::string out;
-  out.reserve(raw.size() + 3U);
-  out.push_back('$');
-  for (std::size_t i = 0U; i < int_len; ++i) {
-    if (i > 0U && (int_len - i) % 3U == 0U) {
-      out.push_back(',');
-    }
-    out.push_back(raw[i]);
-  }
+  const std::string_view int_part =
+      (dot == std::string::npos) ? std::string_view{raw} : std::string_view{raw}.substr(0U, dot);
+  std::string out = "$" + add_thousands_commas(int_part);
   if (dot != std::string::npos) {
     out.append(raw.substr(dot));
   }
   return out;
+}
+
+[[nodiscard]] std::string format_cost_summary(double usd) {
+  if (usd <= 0.0) {
+    return "$0";
+  }
+  if (usd >= 100.0) {
+    const std::string digits = std::format("{:.0f}", std::round(usd));
+    return "$" + add_thousands_commas(digits);
+  }
+  return format_cost_row(usd);
 }
 
 [[nodiscard]] std::string format_cost_axis(double usd) {
@@ -195,7 +211,7 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
     });
   }
 
-  constexpr std::string_view kHatchedLabel = "Hatched: Coding threads";
+  constexpr std::string_view kHatchedLabel = "Coding threads";
   const float htw = atlas.measure_text(kHatchedLabel, 11.5F, FontStyle::regular);
   items.push_back(LegendEntry{
       .label = std::string{kHatchedLabel},
@@ -327,14 +343,7 @@ void draw_bucket_popover(UiCtx& ctx,
   y += 6.0F;
 
   if (shown_rows == 0U) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   box.x + kPadX,
-                                   y,
-                                   20.0F,
-                                   "No activity in this slot",
-                                   11.5F,
-                                   th.muted,
-                                   FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, box.x + kPadX, y, 20.0F, "No activity", 11.5F, th.muted, FontStyle::regular);
     return;
   }
 
@@ -407,47 +416,81 @@ void render_usage_view(UiCtx& ctx,
   const bool is_cost = (state.metric == UsageMetric::cost);
   const UsageRangeSeries& series = snap.usage.series(state.range);
 
-  // Full canvas background (crisp light-tinted rail canvas in light mode, obsidian bg in dark mode).
   const Color canvas_bg = th.dark ? th.bg : th.rail;
   ctx.dl.rect(area, 0.0F, canvas_bg);
 
-  // Unified architectural margin grid: Header, Filter bar, and Analytics panels share ONE exact left/right edge.
-  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, 28.0F, 96.0F);
-  const float content_x = std::round(area.x + pad_x);
-  const float content_w = std::max(260.0F, std::round(area.w - pad_x * 2.0F));
-  const float content_right = content_x + content_w;
-
-  // -------------------------------------------------------------------------
-  // Sleek 54px Pinned Header Strip
-  // -------------------------------------------------------------------------
+  // Single Unified 48px Top Bar (Usage + 24h|7d|30d + Tokens|Cost | Summary + Refresh)
   const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
   ctx.dl.rect(header_rect, 0.0F, th.surface);
 
-  constexpr float kRefreshW = 96.0F;
-  constexpr float kRefreshH = 30.0F;
-  const float title_max_w = std::max(80.0F, content_w - kRefreshW - 16.0F);
+  constexpr float kHeaderPadX = 20.0F;
+  constexpr float kCtrlH = 28.0F;
+  const float ctrl_y = header_rect.y + (kHeaderHeight - kCtrlH) * 0.5F;
 
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               content_x,
-                               area.y + 8.0F,
-                               title_max_w,
-                               "Token usage",
-                               17.0F,
-                               th.text,
-                               FontStyle::semibold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               content_x,
-                               area.y + 31.5F,
-                               title_max_w,
-                               "Each agent's model usage by hour, and why it ran.",
-                               12.0F,
-                               th.muted,
-                               FontStyle::regular);
+  const float title_x = header_rect.x + kHeaderPadX;
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       title_x,
+                                                       header_rect.y,
+                                                       header_rect.h,
+                                                       "Usage",
+                                                       15.0F,
+                                                       th.text,
+                                                       FontStyle::semibold);
 
-  const Rect refresh_btn{content_right - kRefreshW, area.y + (kHeaderHeight - kRefreshH) * 0.5F, kRefreshW, kRefreshH};
+  constexpr std::array<std::string_view, 3> kRangeLabels{"24h", "7d", "30d"};
+  constexpr std::array<std::string_view, 2> kMetricLabels{"Tokens", "Cost"};
+  constexpr float kRefreshW = 88.0F;
+  const float refresh_x = header_rect.x + header_rect.w - kHeaderPadX - kRefreshW;
+
+  const float range_x = title_x + title_w + 16.0F;
+  constexpr float kRangeW = 138.0F;
+  constexpr float kMetricW = 118.0F;
+  const float metric_x = range_x + kRangeW + 8.0F;
+
+  if (metric_x + kMetricW + 12.0F <= refresh_x) {
+    draw_segmented_control(
+        ctx,
+        Rect{range_x, ctrl_y, kRangeW, kCtrlH},
+        kRangeLabels,
+        range_to_index(state.range),
+        [&state](int idx) {
+          state.range = index_to_range(idx);
+          state.hovered_bucket = -1;
+        },
+        11.8F);
+
+    draw_segmented_control(
+        ctx,
+        Rect{metric_x, ctrl_y, kMetricW, kCtrlH},
+        kMetricLabels,
+        is_cost ? 1 : 0,
+        [&state](int idx) { state.metric = (idx == 1) ? UsageMetric::cost : UsageMetric::tokens; },
+        11.8F);
+  }
+
+  // Right-aligned compact tabular summary (521.0M · $2,649) + Refresh button
+  const float controls_right = metric_x + kMetricW;
+  const float summary_avail = refresh_x - controls_right - 28.0F;
+  if (summary_avail > 96.0F) {
+    const std::string summary = std::format("{} · {}",
+                                            format_tokens_row(series.grand_total_tokens),
+                                            format_cost_summary(series.grand_total_cost_usd));
+    const float sw = std::min(ctx.atlas.measure_text(summary, 12.2F, FontStyle::medium), summary_avail);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   refresh_x - 14.0F - sw,
+                                   header_rect.y,
+                                   header_rect.h,
+                                   summary,
+                                   12.2F,
+                                   th.subtext,
+                                   FontStyle::medium,
+                                   summary_avail,
+                                   true);
+  }
+
   draw_button(
       ctx,
-      refresh_btn,
+      Rect{refresh_x, ctrl_y, kRefreshW, kCtrlH},
       "Refresh",
       ButtonVariant::secondary,
       [&bridge, toast_fn = ctx.on_show_toast]() {
@@ -458,81 +501,21 @@ void render_usage_view(UiCtx& ctx,
       },
       IconKind::refresh);
 
-  ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
+  ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
 
-  // -------------------------------------------------------------------------
-  // Pinned Filter Pill Bar (aligned flush to content_x .. content_right)
-  // -------------------------------------------------------------------------
-  const Rect filter_rect{area.x, area.y + kHeaderHeight, area.w, kFilterBarHeight};
-  ctx.dl.rect(filter_rect, 0.0F, th.surface);
-
-  constexpr std::array<std::string_view, 3> kRangeLabels{"24 hours", "7 days", "30 days"};
-  constexpr std::array<std::string_view, 2> kMetricLabels{"Cost", "Tokens"};
-
-  constexpr float kPillH = 30.0F;
-  const float pill_y = filter_rect.y + (kFilterBarHeight - kPillH) * 0.5F;
-  const float range_w = std::min(224.0F, content_w * 0.62F);
-  const float metric_w = std::min(128.0F, content_w - range_w - 10.0F);
-
-  draw_segmented_control(
-      ctx,
-      Rect{content_x, pill_y, range_w, kPillH},
-      kRangeLabels,
-      range_to_index(state.range),
-      [&state](int idx) {
-        state.range = index_to_range(idx);
-        state.hovered_bucket = -1;
-      },
-      12.2F);
-
-  draw_segmented_control(
-      ctx,
-      Rect{content_x + range_w + 10.0F, pill_y, std::max(84.0F, metric_w), kPillH},
-      kMetricLabels,
-      is_cost ? 0 : 1,
-      [&state](int idx) { state.metric = (idx == 0) ? UsageMetric::cost : UsageMetric::tokens; },
-      12.2F);
-
-  // Subtle right-aligned aggregate summary locked to content_right.
-  const float controls_right = content_x + range_w + 10.0F + metric_w;
-  const float summary_avail = content_right - controls_right - 16.0F;
-  if (summary_avail > 140.0F) {
-    std::string summary = is_cost ? std::format("Total {} · {}",
-                                                format_cost_row(series.grand_total_cost_usd),
-                                                format_tokens_row(series.grand_total_tokens))
-                                  : std::format("Total {} tokens · {}",
-                                                format_tokens_row(series.grand_total_tokens),
-                                                format_cost_row(series.grand_total_cost_usd));
-    if (!snap.usage.last_refreshed_label.empty() && summary_avail > 270.0F) {
-      summary.append(std::format(" · {}", snap.usage.last_refreshed_label));
-    }
-    const float sw = std::min(ctx.atlas.measure_text(summary, 12.0F, FontStyle::regular), summary_avail);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   content_right - sw,
-                                   filter_rect.y,
-                                   kFilterBarHeight,
-                                   summary,
-                                   12.0F,
-                                   th.muted,
-                                   FontStyle::regular,
-                                   summary_avail,
-                                   true);
-  }
-
-  ctx.dl.divider(area.x, filter_rect.y + kFilterBarHeight - 1.0F, area.w, th.line, 1.0F);
-
-  // -------------------------------------------------------------------------
-  // Scrollable Analytics Canvas (aligned flush to content_x .. content_right)
-  // -------------------------------------------------------------------------
-  const float body_top = area.y + kHeaderHeight + kFilterBarHeight;
-  const Rect viewport{area.x, body_top, area.w, std::max(0.0F, area.h - (kHeaderHeight + kFilterBarHeight))};
+  // Scrollable Analytics Canvas (centered max 1080px, generous breathing room)
+  const Rect viewport{area.x, area.y + kHeaderHeight, area.w, std::max(0.0F, area.h - kHeaderHeight)};
   if (viewport.h <= 8.0F) {
     return;
   }
 
+  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, 24.0F, 160.0F);
+  const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
+  const float content_x = std::round(area.x + (area.w - content_w) * 0.5F);
+
   state.scroll.step(ctx.dt_sec);
 
-  // Sort agents for active metric (descending by cost in Cost mode, tokens in Tokens mode).
+  // Sort agents strictly by active metric (descending by cost in Cost mode, tokens in Tokens mode).
   std::vector<const AgentUsageSummary*> sorted_agents;
   sorted_agents.reserve(series.agents.size());
   for (const auto& agent : series.agents) {
@@ -545,9 +528,16 @@ void render_usage_view(UiCtx& ctx,
       }
       return a->total_tokens > b->total_tokens;
     });
+  } else {
+    std::ranges::sort(sorted_agents, [](const AgentUsageSummary* a, const AgentUsageSummary* b) {
+      if (a->total_tokens != b->total_tokens) {
+        return a->total_tokens > b->total_tokens;
+      }
+      return a->total_cost_usd > b->total_cost_usd;
+    });
   }
 
-  // Build global companion stacking order (largest aggregate agent at bottom of each bar).
+  // Global companion stacking order (largest aggregate agent at bottom of each bar).
   std::array<std::size_t, 6> stack_rank{0U, 1U, 2U, 3U, 4U, 5U};
   for (std::size_t i = 0U; i < sorted_agents.size(); ++i) {
     const auto idx = static_cast<std::size_t>(sorted_agents[i]->companion_id);
@@ -565,37 +555,27 @@ void render_usage_view(UiCtx& ctx,
 
   ctx.push_clip(viewport);
 
-  float cursor_y = viewport.y + 16.0F - state.scroll.scroll_y;
+  float cursor_y = viewport.y + 20.0F - state.scroll.scroll_y;
   const float start_y = cursor_y;
 
-  // -------------------------------------------------------------------------
-  // Panel 1: "All agents" Stacked Vertical Bar Chart (flat hairline panel)
-  // -------------------------------------------------------------------------
-  constexpr float kCardHeaderH = 40.0F;
+  // Section 1: "All agents" Stacked Vertical Bar Chart
+  constexpr float kCardTitleH = 22.0F;
   constexpr float kXAxisH = 22.0F;
   const float chart_card_h =
-      kCardPadY + kCardHeaderH + 12.0F + kChartPlotHeight + kXAxisH + 10.0F + legend_h + kCardPadY;
+      kCardPadY + kCardTitleH + 14.0F + kChartPlotHeight + kXAxisH + 10.0F + legend_h + kCardPadY;
   const Rect chart_card{content_x, cursor_y, content_w, chart_card_h};
-  draw_card(ctx, chart_card, 10.0F, false);
+  draw_card(ctx, chart_card, kCardRadius, false);
 
   const float cx = chart_card.x + kCardPadX;
   float cy = chart_card.y + kCardPadY;
-  ctx.atlas.draw_text(ctx.dl, cx, cy, "All agents", 15.0F, th.text, FontStyle::semibold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               cy + 20.0F,
-                               inner_w,
-                               "Stacked by agent. Hover or tap a bar for the breakdown.",
-                               12.2F,
-                               th.muted,
-                               FontStyle::regular);
-  cy += kCardHeaderH + 12.0F;
+  ctx.atlas.draw_text_centered_y(ctx.dl, cx, cy, kCardTitleH, "All agents", 14.0F, th.text, FontStyle::semibold);
+  cy += kCardTitleH + 14.0F;
 
   const Rect plot_rect{cx + kYAxisWidth + 4.0F, cy, std::max(60.0F, inner_w - kYAxisWidth - 4.0F), kChartPlotHeight};
   const double raw_max = is_cost ? series.max_bucket_cost_usd : static_cast<double>(series.max_bucket_tokens);
   const double axis_max = nice_axis_ceiling(raw_max, is_cost);
 
-  // Y-axis ticks & dashed horizontal gridlines (5 ticks: 0%, 25%, 50%, 75%, 100%).
+  // Y-axis ticks & dashed horizontal gridlines (0%, 25%, 50%, 75%, 100%).
   for (int t = 0; t <= 4; ++t) {
     const float frac = static_cast<float>(t) * 0.25F;
     const float gy = std::round(plot_rect.y + plot_rect.h * (1.0F - frac));
@@ -625,8 +605,8 @@ void render_usage_view(UiCtx& ctx,
                                    plot_rect.x + 12.0F,
                                    plot_rect.y,
                                    plot_rect.h,
-                                   "No model usage recorded in this time window yet.",
-                                   13.0F,
+                                   "No usage",
+                                   12.8F,
                                    th.muted,
                                    FontStyle::regular);
   } else {
@@ -668,7 +648,6 @@ void render_usage_view(UiCtx& ctx,
         return ra < rb;
       });
 
-      // Pre-collect drawable sub-segments (solid + hatched) so only the topmost gets rounded top corners.
       struct DrawSeg {
         float h{0.0F};
         Color col{};
@@ -757,40 +736,23 @@ void render_usage_view(UiCtx& ctx,
     lx += item.width + kLegendGapX;
   }
 
-  cursor_y += chart_card_h + 14.0F;
+  cursor_y += chart_card_h + 16.0F;
 
-  // -------------------------------------------------------------------------
-  // Panel 2: "Agents" Shared-Scale Sparkline Rows (flat hairline panel)
-  // -------------------------------------------------------------------------
+  // Section 2: "By agent" Shared-Scale Sparkline Rows
   const float rows_h = series.agents.empty() ? 48.0F : static_cast<float>(series.agents.size()) * kAgentRowHeight;
-  const float agents_card_h = kCardPadY + kCardHeaderH + 8.0F + rows_h + kCardPadY;
+  const float agents_card_h = kCardPadY + kCardTitleH + 10.0F + rows_h + kCardPadY;
   const Rect agents_card{content_x, cursor_y, content_w, agents_card_h};
-  draw_card(ctx, agents_card, 10.0F, false);
+  draw_card(ctx, agents_card, kCardRadius, false);
 
   float ay = agents_card.y + kCardPadY;
-  ctx.atlas.draw_text(ctx.dl, cx, ay, "Agents", 15.0F, th.text, FontStyle::semibold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               cx,
-                               ay + 20.0F,
-                               inner_w,
-                               "Every row uses the same scale. Open an agent to see why it ran.",
-                               12.2F,
-                               th.muted,
-                               FontStyle::regular);
-  ay += kCardHeaderH + 8.0F;
+  ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, kCardTitleH, "By agent", 14.0F, th.text, FontStyle::semibold);
+  ay += kCardTitleH + 10.0F;
 
   if (series.agents.empty()) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   cx,
-                                   ay,
-                                   48.0F,
-                                   "No agent activity recorded yet.",
-                                   13.0F,
-                                   th.muted,
-                                   FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, 48.0F, "No activity", 12.8F, th.muted, FontStyle::regular);
   } else {
-    const float left_col_w = std::clamp(inner_w * 0.18F, 140.0F, 188.0F);
-    const float right_col_w = std::clamp(inner_w * 0.15F, 114.0F, 148.0F);
+    const float left_col_w = std::clamp(inner_w * 0.18F, 136.0F, 180.0F);
+    const float right_col_w = std::clamp(inner_w * 0.16F, 118.0F, 150.0F);
     const float spark_x = cx + left_col_w + 12.0F;
     const float spark_w = std::max(40.0F, inner_w - left_col_w - right_col_w - 24.0F);
 
@@ -802,7 +764,7 @@ void render_usage_view(UiCtx& ctx,
       const Rect row_rect{cx - 8.0F, ay + 2.0F, inner_w + 16.0F, kAgentRowHeight - 4.0F};
       const bool row_hovered = ctx.is_hovered(row_rect);
       if (row_hovered) {
-        ctx.dl.rect(row_rect, 8.0F, th.hover.with_alpha(0.75F));
+        ctx.dl.rect(row_rect, 7.0F, th.hover.with_alpha(0.75F));
       }
 
       // Left: 20px mini 2D mascot + medium agent name
@@ -812,13 +774,13 @@ void render_usage_view(UiCtx& ctx,
                                      row_rect.y,
                                      row_rect.h,
                                      row.agent_name,
-                                     13.2F,
+                                     13.0F,
                                      row_hovered ? th.accent : th.text,
                                      FontStyle::medium,
                                      std::max(24.0F, left_col_w - 32.0F),
                                      true);
 
-      // Middle: shared-scale vertical-bar sparkline (optically lifted ~3px to align with row text & totals)
+      // Middle: shared-scale vertical-bar sparkline
       const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
       constexpr float kSparkH = 22.0F;
       const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
@@ -841,7 +803,7 @@ void render_usage_view(UiCtx& ctx,
         }
       }
 
-      // Right: formatted total + muted share percentage
+      // Right: formatted volume/cost + share percentage
       const std::string total_str = is_cost ? format_cost_row(row.total_cost_usd) : format_tokens_row(row.total_tokens);
       const double pct =
           is_cost
@@ -849,17 +811,17 @@ void render_usage_view(UiCtx& ctx,
               : row.share_pct;
       const std::string pct_str = format_share_pct(pct);
 
-      const float pct_w = ctx.atlas.measure_text(pct_str, 12.0F, FontStyle::regular);
+      const float pct_w = ctx.atlas.measure_text(pct_str, 11.8F, FontStyle::regular);
       const float tot_w = ctx.atlas.measure_text(total_str, 13.0F, FontStyle::semibold);
       const float right_edge = cx + inner_w;
-      constexpr float kPctColW = 42.0F;
+      constexpr float kPctColW = 44.0F;
 
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      right_edge - pct_w,
                                      row_rect.y,
                                      row_rect.h,
                                      pct_str,
-                                     12.0F,
+                                     11.8F,
                                      th.muted,
                                      FontStyle::regular);
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -884,17 +846,16 @@ void render_usage_view(UiCtx& ctx,
     }
   }
 
-  cursor_y += agents_card_h + 28.0F;
+  cursor_y += agents_card_h + 24.0F;
 
   ctx.pop_clip();
 
   state.hovered_bucket = next_hovered;
-  const float total_content_h = cursor_y - start_y + 22.0F;
+  const float total_content_h = cursor_y - start_y + 20.0F;
   state.scroll.set_bounds(total_content_h, viewport.h);
   ctx.register_scroll_region(viewport, &state.scroll);
   draw_scrollbar(ctx, viewport, state.scroll, kUsageScrollId);
 
-  // Render floating hover breakdown popover on top of all clipped cards.
   if (popover.visible) {
     draw_bucket_popover(ctx, area, series, popover.bucket_index, popover.anchor, is_cost);
   }
