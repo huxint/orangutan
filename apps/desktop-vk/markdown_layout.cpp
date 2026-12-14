@@ -308,6 +308,8 @@ void emit_math_box(LaidBlock& out,
         .kind = LaidDecor::Kind::rect,
         .rect = r.translated(origin_x, baseline_y),
         .fill = ink_color,
+        .plain_begin = plain_begin,
+        .plain_end = plain_end,
         .scroll_group = scroll_group,
     });
   }
@@ -316,6 +318,8 @@ void emit_math_box(LaidBlock& out,
         .kind = LaidDecor::Kind::wavy_underline,
         .rect = w.translated(origin_x, baseline_y),
         .fill = error_color.with_alpha(0.78F),
+        .plain_begin = plain_begin,
+        .plain_end = plain_end,
         .scroll_group = scroll_group,
     });
   }
@@ -1064,13 +1068,17 @@ void merge_child_block(LaidBlock& dst, const LaidBlock& child, float dx, float d
   for (LaidDecor d : child.decor) {
     d.rect = d.rect.translated(dx, dy);
     d.scroll_group = 0U;
+    if (d.plain_end > d.plain_begin) {
+      d.plain_begin += actual_base;
+      d.plain_end += actual_base;
+    }
     dst.decor.push_back(std::move(d));
   }
   for (LaidRun r : child.runs) {
     r.box = r.box.translated(dx, dy);
     r.baseline += dy;
     r.scroll_group = 0U;
-    if (r.selectable) {
+    if (r.plain_end > r.plain_begin) {
       r.plain_begin += actual_base;
       r.plain_end += actual_base;
     }
@@ -1727,7 +1735,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
       for (LaidRun r : rs.cells[c].runs) {
         r.box = r.box.translated(dx, dy);
         r.baseline += dy;
-        if (r.selectable) {
+        if (r.plain_end > r.plain_begin) {
           r.plain_begin += cell_plain_base;
           r.plain_end += cell_plain_base;
         }

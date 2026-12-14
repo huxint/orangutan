@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include "stream_reveal.hpp"
+
 namespace orangutan::vkui {
 
 enum class ThemeMode : std::uint8_t {
@@ -36,6 +38,7 @@ struct DesktopPreferences {
   float sidebar_width{0.0F};    ///< 0 = default width; otherwise clamped to [190, 380].
   float inspector_width{0.0F};  ///< 0 = default width; otherwise clamped to [248, 440].
   SendKey send_key{SendKey::enter};
+  StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   bool code_line_numbers{true};
   bool collapse_long_code{true};
   MessageDetails message_details{MessageDetails::hover};

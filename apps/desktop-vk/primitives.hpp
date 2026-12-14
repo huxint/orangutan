@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "stream_reveal.hpp"
 #include "theme.hpp"
 
 namespace orangutan::vkui {
@@ -200,6 +201,15 @@ public:
                    float phase = 0.0F);
   void arc(float cx, float cy, float radius, float start_rad, float sweep_rad, float thickness, Color color);
   void glyph(Rect r, float u0, float v0, float u1, float v1, Color color, float gamma = 0.86F);
+  void glyph_fx(Rect r,
+                float u0,
+                float v0,
+                float u1,
+                float v1,
+                Color color,
+                GlyphRevealEffect effect,
+                float effect_param_px,
+                float gamma = 0.86F);
 
   // Crisp composite UI helpers
   void pill(Rect r, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);

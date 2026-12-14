@@ -919,6 +919,7 @@ struct AgentBridge::Impl {
   std::shared_ptr<asio::cancellation_signal> active_cancel;
   std::string active_turn_conv_id;
   std::string active_turn_msg_id;
+  std::string showcase_stream_full_text;
   bool active_turn_recorded_usage{false};
 
   struct ApprovalGate {
@@ -3694,19 +3695,23 @@ void AgentBridge::seed_showcase_state() {
 void AgentBridge::apply_showcase_stream_cut(float fraction) {
   const float clamped = std::clamp(fraction, 0.05F, 1.0F);
   Impl::StateWrite lock{*impl_};
-  auto cut_list = [clamped](std::vector<ChatMessage>& msgs) -> bool {
+  auto cut_list = [this, clamped](std::vector<ChatMessage>& msgs) -> bool {
     const auto it = std::ranges::find_if(msgs, [](const ChatMessage& m) { return m.id == "m-fern-1"; });
     if (it == msgs.end()) {
       return false;
     }
+    if (impl_->showcase_stream_full_text.empty()) {
+      impl_->showcase_stream_full_text = it->text;
+    }
+    const std::string& full = impl_->showcase_stream_full_text;
     ChatMessage target = std::move(*it);
     msgs.erase(it);
-    std::size_t cut_pos = static_cast<std::size_t>(std::floor(static_cast<float>(target.text.size()) * clamped));
-    cut_pos = std::min(cut_pos, target.text.size());
-    while (cut_pos < target.text.size() && (static_cast<unsigned char>(target.text[cut_pos]) & 0xC0U) == 0x80U) {
+    std::size_t cut_pos = static_cast<std::size_t>(std::floor(static_cast<float>(full.size()) * clamped));
+    cut_pos = std::min(cut_pos, full.size());
+    while (cut_pos < full.size() && (static_cast<unsigned char>(full[cut_pos]) & 0xC0U) == 0x80U) {
       ++cut_pos;
     }
-    target.text.resize(cut_pos);
+    target.text.assign(full.data(), cut_pos);
     target.streaming = true;
     target.reactions.clear();
     target.ctx_used_tokens = 0U;

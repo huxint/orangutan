@@ -433,7 +433,7 @@ void render_page_appearance(UiCtx& ctx,
       y,
       w,
       "Reduce motion",
-      "Snap springs immediately and disable streaming glyph fade-in",
+      "Snap springs immediately and disable streaming text reveal",
       44.0F,
       [&ctx, &prefs, cb = cbs.on_set_reduce_motion](Rect r) {
         draw_toggle_row_switch(ctx,
@@ -531,6 +531,31 @@ void render_page_chat(UiCtx& ctx,
             widget_id("settings.chat.send_key"));
       },
       row_highlight_alpha(state, "send_key"));
+
+  static constexpr std::array<std::string_view, 2> kRevealLabels{"Blur in", "Pixel trail"};
+  draw_settings_row(
+      ctx,
+      x,
+      y,
+      w,
+      "Streaming text reveal",
+      "Entrance style for live streaming glyphs (auto-disabled under Reduce motion)",
+      188.0F,
+      [&ctx, &prefs, cb = cbs.on_set_stream_reveal](Rect r) {
+        draw_segmented_control(
+            ctx,
+            Rect{r.x, r.center_y() - 14.0F, r.w, 28.0F},
+            kRevealLabels,
+            prefs.stream_reveal == StreamRevealStyle::pixel_trail ? 1 : 0,
+            [cb](int idx) {
+              if (cb) {
+                cb(idx == 1 ? StreamRevealStyle::pixel_trail : StreamRevealStyle::blur_in);
+              }
+            },
+            type::label,
+            widget_id("settings.chat.stream_reveal"));
+      },
+      row_highlight_alpha(state, "stream_reveal"));
 
   draw_settings_row(
       ctx,

@@ -23,35 +23,56 @@ namespace {
   return cache;
 }
 
-void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const MarkdownStyle& style) {
+void draw_decor(UiCtx& ctx,
+                const LaidDecor& d,
+                float ox,
+                float oy,
+                const MarkdownStyle& style,
+                std::uint32_t doc_plain_offset,
+                const PaintReveal& reveal) {
+  float alpha_mul = 1.0F;
+  if (reveal.tracker != nullptr && d.plain_end > d.plain_begin) {
+    const std::uint32_t p0 = doc_plain_offset + d.plain_begin;
+    const std::uint32_t p1 = doc_plain_offset + d.plain_end;
+    if (reveal.tracker->has_unsettled_in_range(p0, p1, reveal.now_sec, reveal.style)) {
+      const std::uint32_t mid = p0 + (p1 - p0) / 2U;
+      const GlyphRevealSample s = reveal.tracker->sample(mid, reveal.now_sec, reveal.style);
+      if (!s.visible || s.alpha <= 0.002F) {
+        return;
+      }
+      alpha_mul = std::clamp(s.alpha, 0.0F, 1.0F);
+    }
+  }
+  const Color fill = alpha_mul < 0.999F ? d.fill.with_alpha(d.fill.a * alpha_mul) : d.fill;
+  const Color border = alpha_mul < 0.999F ? d.border.with_alpha(d.border.a * alpha_mul) : d.border;
   const Rect r = d.rect.translated(ox, oy);
   switch (d.kind) {
     case LaidDecor::Kind::rect:
-      ctx.dl.rect(r, d.radius, d.fill, d.border, d.border_w);
+      ctx.dl.rect(r, d.radius, fill, border, d.border_w);
       break;
     case LaidDecor::Kind::divider:
-      ctx.dl.divider(r.x, r.y, r.w, d.fill, std::max(1.0F, r.h));
+      ctx.dl.divider(r.x, r.y, r.w, fill, std::max(1.0F, r.h));
       break;
     case LaidDecor::Kind::circle:
-      ctx.dl.circle(r.center_x(), r.center_y(), r.w * 0.5F, d.fill, d.border, d.border_w);
+      ctx.dl.circle(r.center_x(), r.center_y(), r.w * 0.5F, fill, border, d.border_w);
       break;
     case LaidDecor::Kind::checkbox:
       if (d.checked) {
-        ctx.dl.rect(r, d.radius, d.fill);
-        ctx.dl.icon(IconKind::check, r.center_x(), r.center_y(), 10.0F, d.border);
+        ctx.dl.rect(r, d.radius, fill);
+        ctx.dl.icon(IconKind::check, r.center_x(), r.center_y(), 10.0F, border);
       } else {
-        ctx.dl.rect(r, d.radius, Color{0.0F, 0.0F, 0.0F, 0.0F}, d.border, d.border_w);
+        ctx.dl.rect(r, d.radius, Color{0.0F, 0.0F, 0.0F, 0.0F}, border, d.border_w);
       }
       break;
     case LaidDecor::Kind::icon:
-      ctx.dl.icon(d.icon, r.center_x(), r.center_y(), r.w, d.fill);
+      ctx.dl.icon(d.icon, r.center_x(), r.center_y(), r.w, fill);
       break;
     case LaidDecor::Kind::code_fade: {
       // Soft 3-step gradient veil over bottom of collapsed code block
       const float step_h = r.h / 3.0F;
-      ctx.dl.rect(Rect{r.x, r.y, r.w, step_h}, 0.0F, d.fill.with_alpha(0.35F));
-      ctx.dl.rect(Rect{r.x, r.y + step_h, r.w, step_h}, 0.0F, d.fill.with_alpha(0.72F));
-      ctx.dl.rect(Rect{r.x, r.y + step_h * 2.0F, r.w, step_h + 1.0F}, 0.0F, d.fill.with_alpha(0.96F));
+      ctx.dl.rect(Rect{r.x, r.y, r.w, step_h}, 0.0F, fill.with_alpha(0.35F));
+      ctx.dl.rect(Rect{r.x, r.y + step_h, r.w, step_h}, 0.0F, fill.with_alpha(0.72F));
+      ctx.dl.rect(Rect{r.x, r.y + step_h * 2.0F, r.w, step_h + 1.0F}, 0.0F, fill.with_alpha(0.96F));
       break;
     }
     case LaidDecor::Kind::wavy_underline: {
@@ -64,7 +85,7 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
         const float nx = std::min(r.x + r.w, px + step);
         const float y0 = (seg % 2 == 0) ? (mid_y - amp) : (mid_y + amp);
         const float y1 = (seg % 2 == 0) ? (mid_y + amp) : (mid_y - amp);
-        ctx.dl.line(px, y0, nx, y1, 1.15F, d.fill);
+        ctx.dl.line(px, y0, nx, y1, 1.15F, fill);
         px = nx;
         ++seg;
       }
@@ -72,19 +93,19 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
     }
     case LaidDecor::Kind::math_shimmer: {
       ctx.request_frame(FrameDemand::ambient);
-      ctx.dl.rect(r, d.radius, d.fill.with_alpha(0.14F));
+      ctx.dl.rect(r, d.radius, fill.with_alpha(0.14F));
       const float sweep_w = std::clamp(r.w * 0.34F, 48.0F, 180.0F);
       const float phase = std::fmod(ctx.time_sec * 0.65F, 1.0F);
       const float sx = r.x - sweep_w + phase * (r.w + sweep_w);
       const float x0 = std::max(r.x, sx);
       const float x1 = std::min(r.x + r.w, sx + sweep_w);
       if (x1 > x0 + 1.0F) {
-        ctx.dl.rect(Rect{x0, r.y, x1 - x0, r.h}, d.radius, d.fill.with_alpha(0.55F));
+        ctx.dl.rect(Rect{x0, r.y, x1 - x0, r.h}, d.radius, fill.with_alpha(0.55F));
       }
       break;
     }
     case LaidDecor::Kind::line:
-      ctx.dl.line(r.x + d.aux[0], r.y + d.aux[1], r.x + d.aux[2], r.y + d.aux[3], std::max(0.5F, d.border_w), d.fill);
+      ctx.dl.line(r.x + d.aux[0], r.y + d.aux[1], r.x + d.aux[2], r.y + d.aux[3], std::max(0.5F, d.border_w), fill);
       break;
     case LaidDecor::Kind::dashed_line:
       ctx.dl.dashed_line(r.x + d.aux[0],
@@ -92,7 +113,7 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
                          r.x + d.aux[2],
                          r.y + d.aux[3],
                          std::max(0.5F, d.border_w),
-                         d.fill,
+                         fill,
                          d.aux[4] > 0.0F ? d.aux[4] : 5.0F,
                          d.aux[5] > 0.0F ? d.aux[5] : 4.0F);
       break;
@@ -103,11 +124,11 @@ void draw_decor(UiCtx& ctx, const LaidDecor& d, float ox, float oy, const Markdo
                       r.y + d.aux[3],
                       r.x + d.aux[4],
                       r.y + d.aux[5],
-                      d.fill,
+                      fill,
                       d.radius);
       break;
     case LaidDecor::Kind::arc:
-      ctx.dl.arc(r.center_x(), r.center_y(), d.radius, d.aux[0], d.aux[1], std::max(0.5F, d.border_w), d.fill);
+      ctx.dl.arc(r.center_x(), r.center_y(), d.radius, d.aux[0], d.aux[1], std::max(0.5F, d.border_w), fill);
       break;
   }
   static_cast<void>(style);
@@ -120,25 +141,65 @@ void draw_math_glyphs(UiCtx& ctx,
                       const Rect& clip,
                       std::uint8_t scroll_group,
                       std::uint32_t doc_plain_offset,
-                      const std::function<float(std::uint32_t)>& byte_alpha) {
-  for (const auto& mg : blk.math_glyphs) {
-    if (mg.scroll_group != scroll_group) {
+                      std::uint64_t doc_key,
+                      const PaintReveal& reveal) {
+  const std::size_t n = blk.math_glyphs.size();
+  std::size_t i = 0U;
+  while (i < n) {
+    const LaidMathGlyph& first = blk.math_glyphs[i];
+    if (first.scroll_group != scroll_group) {
+      ++i;
       continue;
     }
-    const float by = oy + mg.baseline_y;
-    if (by + mg.pt * 1.5F < clip.y - 8.0F || by - mg.pt * 2.5F > clip.y + clip.h + 8.0F) {
-      continue;
+
+    // Group contiguous math glyphs belonging to the same formula span so inline math reveals smoothly left-to-right.
+    std::size_t group_end = i + 1U;
+    while (group_end < n && blk.math_glyphs[group_end].scroll_group == scroll_group &&
+           blk.math_glyphs[group_end].plain_begin == first.plain_begin &&
+           blk.math_glyphs[group_end].plain_end == first.plain_end) {
+      ++group_end;
     }
-    Color col = mg.color;
-    if (byte_alpha && mg.plain_end > mg.plain_begin) {
-      const float a = byte_alpha(doc_plain_offset + mg.plain_begin);
-      if (a <= 0.01F) {
+
+    const std::uint32_t p0 = doc_plain_offset + first.plain_begin;
+    const std::uint32_t p1 = doc_plain_offset + first.plain_end;
+    const bool group_unsettled =
+        (reveal.tracker != nullptr) && (first.plain_end > first.plain_begin) &&
+        reveal.tracker->has_unsettled_in_range(p0, p1, reveal.now_sec, reveal.style);
+    const std::size_t group_count = group_end - i;
+    const std::uint32_t span = std::max<std::uint32_t>(1U, p1 - p0);
+
+    for (std::size_t k = 0U; k < group_count; ++k) {
+      const LaidMathGlyph& mg = blk.math_glyphs[i + k];
+      const float by = oy + mg.baseline_y;
+      if (by + mg.pt * 1.5F < clip.y - 8.0F || by - mg.pt * 2.5F > clip.y + clip.h + 8.0F) {
         continue;
       }
-      col = col.with_alpha(col.a * std::clamp(a, 0.0F, 1.0F));
+      if (!group_unsettled) {
+        ctx.atlas.draw_math_glyph(ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color);
+        continue;
+      }
+      const std::uint32_t doc_byte = p0 + static_cast<std::uint32_t>((k * static_cast<std::size_t>(span)) / group_count);
+      const GlyphRevealSample sample = reveal.tracker->sample(doc_byte, reveal.now_sec, reveal.style);
+      ctx.atlas.draw_math_glyph_reveal(
+          ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color, doc_key, doc_byte, reveal.style, sample);
     }
-    ctx.atlas.draw_math_glyph(ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, col);
+
+    i = group_end;
   }
+}
+
+[[nodiscard]] float run_leading_reveal_alpha(const LaidRun& run,
+                                             std::uint32_t doc_plain_offset,
+                                             const PaintReveal& reveal) noexcept {
+  if (reveal.tracker == nullptr || run.plain_end <= run.plain_begin) {
+    return 1.0F;
+  }
+  const std::uint32_t p0 = doc_plain_offset + run.plain_begin;
+  const std::uint32_t p1 = doc_plain_offset + run.plain_end;
+  if (!reveal.tracker->has_unsettled_in_range(p0, p1, reveal.now_sec, reveal.style)) {
+    return 1.0F;
+  }
+  return std::clamp(reveal.tracker->sample(p0, reveal.now_sec, reveal.style).alpha, 0.0F, 1.0F);
 }
 
 void draw_run_with_reveal(UiCtx& ctx,
@@ -146,61 +207,29 @@ void draw_run_with_reveal(UiCtx& ctx,
                           float ox,
                           float oy,
                           std::uint32_t doc_plain_offset,
-                          const std::function<float(std::uint32_t)>& byte_alpha,
+                          std::uint64_t doc_key,
+                          const PaintReveal& reveal,
                           Color color) {
   const float rx = ox + run.box.x + (run.role == RunRole::inline_code ? 5.0F : (run.role == RunRole::footnote_ref ? 2.0F : 0.0F));
   const float baseline = oy + run.baseline;
 
-  if (!byte_alpha || !run.selectable || run.plain_end <= run.plain_begin) {
+  const bool eligible = (reveal.tracker != nullptr) && (run.plain_end > run.plain_begin) &&
+                        (run.selectable || run.role == RunRole::math_text);
+  if (!eligible) {
     ctx.atlas.draw_text_baseline(ctx.dl, rx, baseline, run.text, run.pt, color, run.font);
     return;
   }
 
-  const float a0 = byte_alpha(doc_plain_offset + run.plain_begin);
-  const float a1 = byte_alpha(doc_plain_offset + run.plain_end - 1U);
-  if (a0 >= 0.99F && a1 >= 0.99F) {
-    ctx.atlas.draw_text_baseline(ctx.dl, rx, baseline, run.text, run.pt, color, run.font);
-    return;
-  }
-  if (a0 <= 0.01F && a1 <= 0.01F) {
-    return;
-  }
-
-  // Split the freshly arriving run into at most 4 quantized alpha slices at UTF-8 codepoint boundaries.
-  auto quantize_alpha = [](float a) noexcept -> int {
-    return std::clamp(static_cast<int>(std::round(a * 4.0F)), 0, 4);
+  const TextRevealRun tr{
+      .tracker = reveal.tracker,
+      .style = reveal.style,
+      .doc_key = doc_key,
+      .doc_plain_begin = doc_plain_offset + run.plain_begin,
+      .doc_plain_end = doc_plain_offset + run.plain_end,
+      .now_sec = reveal.now_sec,
+      .map_span_linearly = (run.role == RunRole::math_text),
   };
-  const std::string_view sv = run.text;
-  std::size_t seg_start = 0U;
-  int seg_q = quantize_alpha(byte_alpha(doc_plain_offset + run.plain_begin));
-  std::size_t pos = 0U;
-  while (pos < sv.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
-    if (len == 0U) {
-      break;
-    }
-    const std::uint32_t doc_pos =
-        doc_plain_offset + run.plain_begin + static_cast<std::uint32_t>(std::min<std::size_t>(pos, run.plain_end - run.plain_begin - 1U));
-    const int q = quantize_alpha(byte_alpha(doc_pos));
-    if (q != seg_q && pos > seg_start) {
-      if (seg_q > 0) {
-        const float dx = ctx.atlas.caret_x_for_offset(sv, seg_start, run.pt, run.font);
-        const float alpha = static_cast<float>(seg_q) * 0.25F;
-        ctx.atlas.draw_text_baseline(
-            ctx.dl, rx + dx, baseline, sv.substr(seg_start, pos - seg_start), run.pt, color.with_alpha(color.a * alpha), run.font);
-      }
-      seg_start = pos;
-      seg_q = q;
-    }
-    pos += len;
-  }
-  if (seg_start < sv.size() && seg_q > 0) {
-    const float dx = ctx.atlas.caret_x_for_offset(sv, seg_start, run.pt, run.font);
-    const float alpha = static_cast<float>(seg_q) * 0.25F;
-    ctx.atlas.draw_text_baseline(
-        ctx.dl, rx + dx, baseline, sv.substr(seg_start), run.pt, color.with_alpha(color.a * alpha), run.font);
-  }
+  ctx.atlas.draw_text_baseline_reveal(ctx.dl, rx, baseline, run.text, run.pt, color, run.font, tr);
 }
 
 [[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
@@ -574,7 +603,7 @@ float paint_markdown(UiCtx& ctx,
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
-      draw_decor(ctx, d, x, by, style);
+      draw_decor(ctx, d, x, by, style, layout.block_plain_offset[bi], options.reveal);
     }
 
     // Horizontally scrolled interior (e.g. wide GFM tables, display math, Mermaid diagrams, scroll_group == 1)
@@ -591,7 +620,7 @@ float paint_markdown(UiCtx& ctx,
         if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
           continue;
         }
-        draw_decor(ctx, d, x - scroll_x, by, style);
+        draw_decor(ctx, d, x - scroll_x, by, style, layout.block_plain_offset[bi], options.reveal);
       }
       for (const auto& run : blk.runs) {
         if (run.scroll_group != 1U) {
@@ -601,10 +630,15 @@ float paint_markdown(UiCtx& ctx,
         if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
           continue;
         }
-        if (run.role == RunRole::inline_code) {
-          ctx.dl.rect(r, 4.0F, run.bg, run.border, run.border.a > 0.01F ? 1.0F : 0.0F);
-        } else if (run.role == RunRole::footnote_ref) {
-          ctx.dl.rect(r, 3.0F, run.bg);
+        const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
+        if (run.role == RunRole::inline_code && decor_a > 0.002F) {
+          ctx.dl.rect(r,
+                      4.0F,
+                      run.bg.with_alpha(run.bg.a * decor_a),
+                      run.border.with_alpha(run.border.a * decor_a),
+                      run.border.a > 0.01F ? 1.0F : 0.0F);
+        } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
+          ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
         }
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -615,17 +649,19 @@ float paint_markdown(UiCtx& ctx,
         Color col = run.color;
         if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
           col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.4F);
-          ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col, 1.0F);
+          ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
           if (run.url != run.text) {
             ctx.set_tooltip(r, run.url);
           }
         }
-        draw_run_with_reveal(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], options.byte_alpha, col);
-        if (run.role == RunRole::strikethrough) {
-          ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col, 1.0F);
+        draw_run_with_reveal(
+            ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], options.doc_key, options.reveal, col);
+        if (run.role == RunRole::strikethrough && decor_a > 0.002F) {
+          ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
         }
       }
-      draw_math_glyphs(ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.byte_alpha);
+      draw_math_glyphs(
+          ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
       ctx.pop_clip();
 
       // Edge scroll fade indicators + clickable edge nudge affordances
@@ -663,10 +699,15 @@ float paint_markdown(UiCtx& ctx,
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
-      if (run.role == RunRole::inline_code) {
-        ctx.dl.rect(r, 4.0F, run.bg, run.border, run.border.a > 0.01F ? 1.0F : 0.0F);
-      } else if (run.role == RunRole::footnote_ref) {
-        ctx.dl.rect(r, 3.0F, run.bg);
+      const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
+      if (run.role == RunRole::inline_code && decor_a > 0.002F) {
+        ctx.dl.rect(r,
+                    4.0F,
+                    run.bg.with_alpha(run.bg.a * decor_a),
+                    run.border.with_alpha(run.border.a * decor_a),
+                    run.border.a > 0.01F ? 1.0F : 0.0F);
+      } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
+        ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
       }
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -678,17 +719,17 @@ float paint_markdown(UiCtx& ctx,
       Color col = run.color;
       if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
         col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.4F);
-        ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col, 1.0F);
+        ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
         if (run.url != run.text) {
           ctx.set_tooltip(r, run.url);
         }
       }
-      draw_run_with_reveal(ctx, run, x, by, layout.block_plain_offset[bi], options.byte_alpha, col);
-      if (run.role == RunRole::strikethrough) {
-        ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col, 1.0F);
+      draw_run_with_reveal(ctx, run, x, by, layout.block_plain_offset[bi], options.doc_key, options.reveal, col);
+      if (run.role == RunRole::strikethrough && decor_a > 0.002F) {
+        ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
       }
     }
-    draw_math_glyphs(ctx, blk, x, by, clip, 0U, layout.block_plain_offset[bi], options.byte_alpha);
+    draw_math_glyphs(ctx, blk, x, by, clip, 0U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
 
     // Streaming unclosed code block pulse indicator in header
     if (blk.is_streaming_code && !blk.runs.empty()) {

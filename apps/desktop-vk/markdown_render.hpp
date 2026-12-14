@@ -10,6 +10,7 @@
 #include "font_atlas.hpp"
 #include "markdown_ast.hpp"
 #include "markdown_layout.hpp"
+#include "stream_reveal.hpp"
 #include "theme.hpp"
 #include "widgets.hpp"
 
@@ -88,6 +89,13 @@ private:
   BlockLayoutCache layout_cache_{4096U};
 };
 
+/// Optional streaming reveal state passed into `paint_markdown` for per-glyph Blur in / Pixel trail rendering.
+struct PaintReveal {
+  const StreamRevealTracker* tracker{nullptr};
+  StreamRevealStyle style{StreamRevealStyle::blur_in};
+  float now_sec{0.0F};
+};
+
 /// Optional hooks and interactive state passed into `paint_markdown`.
 struct PaintOptions {
   std::uint64_t doc_key{0};
@@ -95,8 +103,8 @@ struct PaintOptions {
   std::function<void(std::string_view)> on_jump_footnote{};
   std::function<float(std::size_t)> get_table_scroll_x{};
   std::function<void(std::size_t, float)> set_table_scroll_x{};
-  /// Optional per-document-byte alpha callback for streaming reveal fade-in (returns alpha in [0, 1]).
-  std::function<float(std::uint32_t)> byte_alpha{};
+  /// Optional streaming reveal context (unbroken HarfBuzz per-glyph Blur in / Pixel trail).
+  PaintReveal reveal{};
 };
 
 /// Per-document persistent interactive state (code collapse, Mermaid Source toggle, horizontal scroll).

@@ -800,6 +800,58 @@ void FontAtlas::emit_shaped_glyph(DrawList& dl,
   dl.glyph(r, entry->u0, entry->v0, entry->u1, entry->v1, color, gamma);
 }
 
+void FontAtlas::emit_shaped_glyph_reveal(DrawList& dl,
+                                         const ShapedGlyph& g,
+                                         float origin_x,
+                                         float baseline_y,
+                                         std::uint32_t px_size,
+                                         Color color,
+                                         float gamma,
+                                         const GlyphRevealSample& sample,
+                                         bool emit_particles,
+                                         std::uint64_t doc_key,
+                                         std::uint32_t doc_byte) {
+  if (sample.settled) {
+    emit_shaped_glyph(dl, g, origin_x, baseline_y, px_size, color, gamma);
+    return;
+  }
+
+  const float phys_x = (origin_x + g.x + g.x_offset) * dpr_;
+  const float phys_y = (baseline_y + g.y_offset) * dpr_;
+
+  const float q = std::floor(phys_x * 4.0F + 0.5F);
+  const int int_phys_x = static_cast<int>(std::floor(q * 0.25F));
+  const auto subpx_bin = static_cast<std::uint8_t>(static_cast<int>(q) - int_phys_x * 4);
+  const int int_phys_y = static_cast<int>(std::round(phys_y));
+
+  const GlyphEntry* entry = get_glyph_by_id(g.face, g.glyph, px_size, subpx_bin);
+  if (entry == nullptr || entry->bitmap_w_px == 0U || entry->bitmap_h_px == 0U) {
+    return;
+  }
+
+  const float inv_dpr = 1.0F / dpr_;
+  const Rect r{
+      static_cast<float>(int_phys_x + entry->bitmap_left_px) * inv_dpr,
+      static_cast<float>(int_phys_y - entry->bitmap_top_px) * inv_dpr,
+      static_cast<float>(entry->bitmap_w_px) * inv_dpr,
+      static_cast<float>(entry->bitmap_h_px) * inv_dpr,
+  };
+
+  if (sample.visible && sample.alpha > 0.002F) {
+    const Color tinted = color.with_alpha(color.a * std::clamp(sample.alpha, 0.0F, 1.0F));
+    dl.glyph_fx(r, entry->u0, entry->v0, entry->u1, entry->v1, tinted, sample.effect, sample.effect_param_px, gamma);
+  }
+
+  if (emit_particles && sample.age_sec > 0.0F) {
+    const PixelParticleBatch batch =
+        sample_pixel_trail_particles(doc_key, doc_byte, r.x, r.y, r.w, r.h, sample.age_sec);
+    for (std::uint8_t pi = 0U; pi < batch.count; ++pi) {
+      const PixelParticle& p = batch.items[pi];
+      dl.rect(Rect{p.x, p.y, p.size, p.size}, 0.0F, color.with_alpha(color.a * p.alpha));
+    }
+  }
+}
+
 float FontAtlas::measure_text(std::string_view utf8, float size_pt, FontStyle style) {
   return shape_line(utf8, size_pt, style).width;
 }
@@ -862,6 +914,51 @@ float FontAtlas::draw_text_baseline(DrawList& dl,
     drawn_w += ell.width;
   }
   return drawn_w;
+}
+
+float FontAtlas::draw_text_baseline_reveal(DrawList& dl,
+                                           float x,
+                                           float baseline_y,
+                                           std::string_view utf8,
+                                           float size_pt,
+                                           Color color,
+                                           FontStyle style,
+                                           const TextRevealRun& reveal) {
+  if (utf8.empty()) {
+    return 0.0F;
+  }
+  if (reveal.tracker == nullptr || reveal.doc_plain_end <= reveal.doc_plain_begin ||
+      !reveal.tracker->has_unsettled_in_range(reveal.doc_plain_begin, reveal.doc_plain_end, reveal.now_sec, reveal.style)) {
+    return draw_text_baseline(dl, x, baseline_y, utf8, size_pt, color, style);
+  }
+
+  const std::uint32_t px = pt_to_px(size_pt, dpr_);
+  const float gamma = text_gamma_for(color);
+  const ShapedLine& shaped = shape_line(utf8, size_pt, style);
+  const std::uint32_t span = std::max<std::uint32_t>(1U, reveal.doc_plain_end - reveal.doc_plain_begin);
+  const std::size_t glyph_count = std::max<std::size_t>(1U, shaped.glyphs.size());
+
+  bool has_prev_cluster = false;
+  std::uint32_t prev_cluster = 0U;
+  for (std::size_t gi = 0U; gi < shaped.glyphs.size(); ++gi) {
+    const ShapedGlyph& g = shaped.glyphs[gi];
+    const std::uint32_t local_off = reveal.map_span_linearly
+                                        ? static_cast<std::uint32_t>((gi * static_cast<std::size_t>(span)) / glyph_count)
+                                        : std::min<std::uint32_t>(g.cluster, span - 1U);
+    const std::uint32_t doc_byte = reveal.doc_plain_begin + local_off;
+    const GlyphRevealSample sample = reveal.tracker->sample(doc_byte, reveal.now_sec, reveal.style);
+    const bool distinct_cluster = !has_prev_cluster || g.cluster != prev_cluster;
+    has_prev_cluster = true;
+    prev_cluster = g.cluster;
+
+    if (sample.settled) {
+      emit_shaped_glyph(dl, g, x, baseline_y, px, color, gamma);
+    } else {
+      const bool emit_particles = (reveal.style == StreamRevealStyle::pixel_trail) && distinct_cluster;
+      emit_shaped_glyph_reveal(dl, g, x, baseline_y, px, color, gamma, sample, emit_particles, reveal.doc_key, doc_byte);
+    }
+  }
+  return shaped.width;
 }
 
 float FontAtlas::draw_text(DrawList& dl,
@@ -1329,6 +1426,30 @@ void FontAtlas::draw_math_glyph(DrawList& dl,
   const float gamma = text_gamma_for(color);
   const ShapedGlyph g{.glyph = glyph_id, .face = impl_->math_face, .x = 0.0F};
   emit_shaped_glyph(dl, g, x, baseline_y, px, color, gamma);
+}
+
+void FontAtlas::draw_math_glyph_reveal(DrawList& dl,
+                                       std::uint32_t glyph_id,
+                                       float x,
+                                       float baseline_y,
+                                       float size_pt,
+                                       Color color,
+                                       std::uint64_t doc_key,
+                                       std::uint32_t doc_byte,
+                                       StreamRevealStyle style,
+                                       const GlyphRevealSample& sample) {
+  if (glyph_id == 0U || !impl_ || impl_->math_face == kNoFace) {
+    return;
+  }
+  if (sample.settled) {
+    draw_math_glyph(dl, glyph_id, x, baseline_y, size_pt, color);
+    return;
+  }
+  const std::uint32_t px = math_pt_to_px(size_pt, dpr_);
+  const float gamma = text_gamma_for(color);
+  const ShapedGlyph g{.glyph = glyph_id, .face = impl_->math_face, .x = 0.0F};
+  const bool emit_particles = (style == StreamRevealStyle::pixel_trail);
+  emit_shaped_glyph_reveal(dl, g, x, baseline_y, px, color, gamma, sample, emit_particles, doc_key, doc_byte);
 }
 
 }  // namespace orangutan::vkui

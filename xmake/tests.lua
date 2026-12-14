@@ -69,6 +69,7 @@ target("test-desktop-core")
         path.join(root, "apps/desktop-vk/mermaid_ast.cpp"),
         path.join(root, "apps/desktop-vk/mermaid_layout.cpp"),
         path.join(root, "apps/desktop-vk/settings_registry.cpp"),
+        path.join(root, "apps/desktop-vk/stream_reveal.cpp"),
         path.join(root, "apps/desktop-vk/text_editor.cpp"),
         path.join(root, "apps/desktop-vk/text_shaping.cpp")
     )

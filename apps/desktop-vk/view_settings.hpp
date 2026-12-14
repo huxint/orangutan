@@ -40,6 +40,7 @@ struct SettingsSheetCallbacks {
   std::function<void(bool)> on_set_reduce_motion{};
   std::function<void(bool)> on_set_animate_companions{};
   std::function<void(SendKey)> on_set_send_key{};
+  std::function<void(StreamRevealStyle)> on_set_stream_reveal{};
   std::function<void(bool)> on_set_code_line_numbers{};
   std::function<void(bool)> on_set_collapse_long_code{};
   std::function<void(MessageDetails)> on_set_message_details{};

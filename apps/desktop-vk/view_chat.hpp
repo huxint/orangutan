@@ -13,6 +13,7 @@
 #include "markdown_render.hpp"
 #include "parallel_run_widget.hpp"
 #include "primitives.hpp"
+#include "stream_reveal.hpp"
 #include "text_editor.hpp"
 #include "widgets.hpp"
 
@@ -23,12 +24,6 @@ inline constexpr std::uint64_t kChatComposerFocusId = widget_id("chat.composer")
 
 /// Stable widget focus ID for the in-chat message search input.
 inline constexpr std::uint64_t kChatSearchFocusId = widget_id("chat.search");
-
-/// Arrival checkpoint for streaming glyph fade-in (plain-text bytes up to `plain_end` arrived at `arrived_time`).
-struct RevealCheckpoint {
-  std::uint32_t plain_end{0};
-  float arrived_time{0.0F};
-};
 
 /// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
 struct MessageRender {
@@ -41,8 +36,7 @@ struct MessageRender {
   std::uint64_t applied_epoch{0};
   md::Document doc{};
   md::DocLayout layout{};
-  std::vector<RevealCheckpoint> reveal{};
-  std::uint32_t last_plain_bytes{0};
+  StreamRevealTracker reveal{};
   std::unordered_map<std::size_t, bool> code_expanded{};
   std::unordered_map<std::size_t, float> table_scroll_x{};
 };
@@ -78,8 +72,15 @@ struct ChatCallbacks {
   bool code_line_numbers{true};
   bool collapse_long_code{true};
   SendKey send_key{SendKey::enter};
+  StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   MessageDetails message_details{MessageDetails::hover};
 };
+
+/// Immediately converge all active streaming text reveals (e.g. on Stop/Cancel or Reduce Motion).
+void converge_chat_reveals(ChatViewState& state) noexcept;
+
+/// Mark cached streaming text reveals detached so returning to Chats settles accumulated history crisply.
+void detach_chat_reveals(ChatViewState& state) noexcept;
 
 /// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.
 void render_chat_view(UiCtx& ctx,

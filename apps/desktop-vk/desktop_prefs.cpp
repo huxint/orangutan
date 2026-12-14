@@ -92,6 +92,11 @@ DesktopPreferences parse_preferences(std::string_view json) {
       out.send_key = *e;
     }
   }
+  if (const auto it = parsed.find("stream_reveal"); it != parsed.end() && it->is_string()) {
+    if (const auto e = core::parse_enum<StreamRevealStyle>(it->get_ref<const std::string&>()); e.has_value()) {
+      out.stream_reveal = *e;
+    }
+  }
   if (const auto it = parsed.find("code_line_numbers"); it != parsed.end() && it->is_boolean()) {
     out.code_line_numbers = it->get<bool>();
   }
@@ -134,6 +139,7 @@ std::string serialize_preferences(const DesktopPreferences& prefs) {
   j["sidebar_width"] = prefs.sidebar_width;
   j["inspector_width"] = prefs.inspector_width;
   j["send_key"] = std::string{core::enum_name(prefs.send_key)};
+  j["stream_reveal"] = std::string{core::enum_name(prefs.stream_reveal)};
   j["code_line_numbers"] = prefs.code_line_numbers;
   j["collapse_long_code"] = prefs.collapse_long_code;
   j["message_details"] = std::string{core::enum_name(prefs.message_details)};

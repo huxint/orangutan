@@ -464,6 +464,32 @@ struct PendingHoverBar {
   std::uint64_t msg_hash{0ULL};
 };
 
+[[nodiscard]] std::uint32_t count_layout_codepoints_in_range(const md::DocLayout& layout,
+                                                             std::uint32_t begin,
+                                                             std::uint32_t end) noexcept {
+  if (end <= begin || layout.blocks.empty()) {
+    return 0U;
+  }
+  std::uint32_t chars = 0U;
+  for (std::size_t bi = layout.blocks.size(); bi > 0U; --bi) {
+    const std::size_t idx = bi - 1U;
+    const std::uint32_t b_start = layout.block_plain_offset[idx];
+    const auto b_len = static_cast<std::uint32_t>(layout.blocks[idx]->plain.size());
+    const std::uint32_t b_end = b_start + b_len;
+    if (b_end <= begin) {
+      break;
+    }
+    if (b_start < end && b_len > 0U) {
+      const std::uint32_t s = std::max(begin, b_start) - b_start;
+      const std::uint32_t e = std::min(end, b_end) - b_start;
+      if (e > s) {
+        chars += count_utf8_codepoints(std::string_view{layout.blocks[idx]->plain}.substr(s, e - s));
+      }
+    }
+  }
+  return chars > 0U ? chars : (end - begin);
+}
+
 [[nodiscard]] MessageRender& resolve_message_render(ChatViewState& state,
                                                     FontAtlas& atlas,
                                                     md::MarkdownCache& md_cache,
@@ -508,26 +534,14 @@ struct PendingHoverBar {
     entry.width = avail_w;
     entry.style_hash = sh;
     entry.applied_epoch = entry.layout_epoch;
-
-    if (msg.streaming && !state.reduce_motion && entry.layout.total_plain_bytes > entry.last_plain_bytes) {
-      entry.reveal.push_back(RevealCheckpoint{
-          .plain_end = entry.layout.total_plain_bytes,
-          .arrived_time = time_sec,
-      });
-    }
-    entry.last_plain_bytes = entry.layout.total_plain_bytes;
   }
 
-  // Prune reveal checkpoints whose fade window has fully elapsed.
-  if (!entry.reveal.empty()) {
-    constexpr float kRevealWindow = 0.22F;
-    while (entry.reveal.size() > 1U && (time_sec - entry.reveal.front().arrived_time) > kRevealWindow) {
-      entry.reveal.erase(entry.reveal.begin());
-    }
-    if (!msg.streaming && (time_sec - entry.reveal.back().arrived_time) > kRevealWindow) {
-      entry.reveal.clear();
-    }
+  const std::uint32_t total_plain = entry.layout.total_plain_bytes;
+  std::uint32_t delta_chars = 0U;
+  if (entry.reveal.initialized() && total_plain > entry.reveal.known_bytes()) {
+    delta_chars = count_layout_codepoints_in_range(entry.layout, entry.reveal.known_bytes(), total_plain);
   }
+  entry.reveal.observe(total_plain, delta_chars, msg.streaming, msg.stopped, state.reduce_motion, time_sec);
 
   return entry;
 }
@@ -537,7 +551,8 @@ struct PendingHoverBar {
                                                            const ChatMessage& msg,
                                                            float item_content_y,
                                                            float body_offset_in_item,
-                                                           float time_sec) {
+                                                           float time_sec,
+                                                           StreamRevealStyle reveal_style) {
   md::PaintOptions opts{};
   opts.doc_key = widget_id(msg.id);
   opts.on_toggle_code_collapse = [&cached](std::size_t bi) {
@@ -559,16 +574,11 @@ struct PendingHoverBar {
       }
     }
   };
-  if (!state.reduce_motion && !cached.reveal.empty()) {
-    opts.byte_alpha = [&cached, time_sec](std::uint32_t byte_pos) -> float {
-      constexpr float kFadeSec = 0.16F;
-      for (const auto& cp : cached.reveal) {
-        if (byte_pos < cp.plain_end) {
-          const float age = std::max(0.0F, time_sec - cp.arrived_time);
-          return std::clamp(age / kFadeSec, 0.0F, 1.0F);
-        }
-      }
-      return 1.0F;
+  if (!state.reduce_motion && cached.reveal.is_active(time_sec, reveal_style)) {
+    opts.reveal = md::PaintReveal{
+        .tracker = &cached.reveal,
+        .style = reveal_style,
+        .now_sec = time_sec,
     };
   }
   return opts;
@@ -1276,6 +1286,18 @@ void draw_composer_model_popover(UiCtx& ctx,
 
 }  // namespace
 
+void converge_chat_reveals(ChatViewState& state) noexcept {
+  for (auto& [_, entry] : state.msg_cache) {
+    entry.reveal.converge();
+  }
+}
+
+void detach_chat_reveals(ChatViewState& state) noexcept {
+  for (auto& [_, entry] : state.msg_cache) {
+    entry.reveal.detach();
+  }
+}
+
 TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept {
   if (focus_id == kChatComposerFocusId) {
     return &state.composer;
@@ -1509,11 +1531,11 @@ void render_chat_view(UiCtx& ctx,
         }
 
         if (item.cached_md != nullptr) {
-          if (!state.reduce_motion && !item.cached_md->reveal.empty()) {
+          if (!state.reduce_motion && item.cached_md->reveal.is_active(ctx.time_sec, cbs.stream_reveal)) {
             ctx.request_frame(FrameDemand::active);
           }
           const auto paint_opts = build_message_paint_options(
-              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
+              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec, cbs.stream_reveal);
           md::paint_markdown(ctx, item.cached_md->layout, user_md_style, bubble.x + 15.0F, body_y, paint_opts);
         }
 
@@ -1640,11 +1662,11 @@ void render_chat_view(UiCtx& ctx,
         }
 
         if (item.cached_md != nullptr) {
-          if (!state.reduce_motion && !item.cached_md->reveal.empty()) {
+          if (!state.reduce_motion && item.cached_md->reveal.is_active(ctx.time_sec, cbs.stream_reveal)) {
             ctx.request_frame(FrameDemand::active);
           }
           const auto paint_opts = build_message_paint_options(
-              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec);
+              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec, cbs.stream_reveal);
           ctx.push_clip(bubble);
           md::paint_markdown(ctx, item.cached_md->layout, agent_md_style, bubble.x + 16.0F, body_y, paint_opts);
           if (msg.streaming) {
@@ -2613,7 +2635,8 @@ void render_chat_view(UiCtx& ctx,
     }
     ctx.add_hit(
         send_btn,
-        [&bridge, toast_cb = ctx.on_show_toast]() {
+        [&bridge, &state, toast_cb = ctx.on_show_toast]() {
+          converge_chat_reveals(state);
           bridge.stop_active_turn();
           trigger_toast(toast_cb, "Stopping active turn…");
         },

@@ -630,6 +630,49 @@ void DrawList::glyph(Rect r, float u0, float v0, float u1, float v1, Color color
   emit(inst);
 }
 
+void DrawList::glyph_fx(Rect r,
+                        float u0,
+                        float v0,
+                        float u1,
+                        float v1,
+                        Color color,
+                        GlyphRevealEffect effect,
+                        float effect_param_px,
+                        float gamma) {
+  if (r.w <= 0.0F || r.h <= 0.0F) {
+    return;
+  }
+  if (effect == GlyphRevealEffect::none ||
+      (effect == GlyphRevealEffect::blur_in && effect_param_px <= 0.02F) ||
+      (effect == GlyphRevealEffect::pixel_trail && effect_param_px <= 1.02F)) {
+    glyph(r, u0, v0, u1, v1, color, gamma);
+    return;
+  }
+
+  const float param_phys = effect_param_px * dpr_;
+  const float pad_phys = (effect == GlyphRevealEffect::blur_in)
+                             ? std::ceil(param_phys * 1.65F + 1.5F)
+                             : std::ceil(param_phys * 0.5F + 1.0F);
+
+  UiInstance inst{};
+  inst.rect[0] = r.x * dpr_ - pad_phys;
+  inst.rect[1] = r.y * dpr_ - pad_phys;
+  inst.rect[2] = r.w * dpr_ + pad_phys * 2.0F;
+  inst.rect[3] = r.h * dpr_ + pad_phys * 2.0F;
+  inst.radii[0] = param_phys;
+  inst.radii[1] = pad_phys;
+  fill_rgba(inst.color, color);
+  inst.uv[0] = u0;
+  inst.uv[1] = v0;
+  inst.uv[2] = u1;
+  inst.uv[3] = v1;
+  inst.params[0] = 1.0F;
+  inst.params[1] = static_cast<float>(effect);
+  inst.params[2] = gamma;
+  inst.params[3] = 1.0F;
+  emit(inst);
+}
+
 void DrawList::pill(Rect r, Color fill, Color border, float border_w) {
   rect(r, std::min(r.w, r.h) * 0.5F, fill, border, border_w);
 }

@@ -57,15 +57,16 @@ struct SettingSpec {
   std::string_view keywords{};
 };
 
-inline constexpr std::array<SettingSpec, 23> kSettingSpecs = {{
+inline constexpr std::array<SettingSpec, 24> kSettingSpecs = {{
     // Personal -> Appearance
     {SettingsPage::appearance, "theme", "Theme", "Follow system appearance or pin Light / Dark mode", "dark light system color mode"},
     {SettingsPage::appearance, "ui_zoom", "Interface zoom", "Scale typography and chrome (90% – 125%)", "scale dpi font size magnification"},
-    {SettingsPage::appearance, "reduce_motion", "Reduce motion", "Snap spring transitions and disable streaming fade-in", "accessibility animation spring instant"},
+    {SettingsPage::appearance, "reduce_motion", "Reduce motion", "Snap spring transitions and disable streaming text reveal", "accessibility animation spring instant"},
     {SettingsPage::appearance, "animate_companions", "Companion animations", "Subtle idle breathing and blinks on Forest Companions", "mascot pet avatar idle"},
 
     // Personal -> Chat & Rendering
     {SettingsPage::chat, "send_key", "Send shortcut", "Choose Enter or Ctrl+Enter to submit messages", "keyboard composer newline submit"},
+    {SettingsPage::chat, "stream_reveal", "Streaming text reveal", "Choose Blur in or Pixel trail entrance animation for live streaming replies", "streaming blur pixel trail animation reveal"},
     {SettingsPage::chat, "code_line_numbers", "Code line numbers", "Display tabular line numbers inside fenced code blocks", "markdown gutter syntax monospace"},
     {SettingsPage::chat, "collapse_long_code", "Collapse long code blocks", "Fold code blocks over 30 lines with an expand toggle", "markdown fold truncate"},
     {SettingsPage::chat, "message_details", "Message metadata", "Show tokens, cache hit rate, and copy action on hover or always", "footer telemetry tokens hover"},

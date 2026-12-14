@@ -46,6 +46,7 @@ struct LaunchOptions {
   bool help{false};
   float screenshot_time{0.0F};
   float stream_cut{-1.0F};
+  std::optional<StreamRevealStyle> stream_reveal{};
 };
 
 void print_help() {
@@ -76,6 +77,7 @@ void print_help() {
                "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
                "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
                "  --stream-cut <0..1>     Truncate showcase Markdown message at fraction and mark streaming\n"
+               "  --stream-reveal <mode>  Streaming text reveal style: blur_in|pixel_trail (default: blur_in)\n"
                "  --showcase              Populate realistic multi-agent workspace showcase state\n"
                "  --palette               Open the Ctrl+K Command Palette on startup\n"
                "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
@@ -160,6 +162,16 @@ template <typename T>
   }
   if (v == "cost") {
     return UsageMetric::cost;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] std::optional<StreamRevealStyle> parse_stream_reveal(std::string_view v) noexcept {
+  if (v == "blur_in" || v == "blur-in" || v == "blur") {
+    return StreamRevealStyle::blur_in;
+  }
+  if (v == "pixel_trail" || v == "pixel-trail" || v == "pixel") {
+    return StreamRevealStyle::pixel_trail;
   }
   return std::nullopt;
 }
@@ -264,6 +276,14 @@ template <typename T>
         return false;
       }
       opts.stream_cut = *parsed;
+    } else if (a == "--stream-reveal" && i + 1 < argc) {
+      const std::string_view val = argv[++i];
+      const auto parsed = parse_stream_reveal(val);
+      if (!parsed) {
+        std::println(stderr, "Invalid --stream-reveal '{}': expected blur_in|pixel_trail", val);
+        return false;
+      }
+      opts.stream_reveal = *parsed;
     } else if (a == "--width" && i + 1 < argc) {
       const auto parsed = parse_number<int>(argv[++i]);
       if (!parsed) {
@@ -296,6 +316,9 @@ template <typename T>
     prefs.theme = opts.dark_mode ? ThemeMode::dark : ThemeMode::light;
     prefs.animate_companions = animate;
     prefs.inspector_visible = opts.show_inspector;
+  }
+  if (opts.stream_reveal.has_value()) {
+    prefs.stream_reveal = *opts.stream_reveal;
   }
   const bool eff_dark = opts.explicit_theme
                             ? opts.dark_mode
@@ -591,8 +614,18 @@ int main(int argc, char** argv) {
     DrawList dl;
     const float w = static_cast<float>(opts.width);
     const float h = static_cast<float>(opts.height);
+    if (opts.showcase && opts.stream_cut > 0.0F) {
+      // Seed settled historical prefix on frame 1, then inject the trailing SSE delta at t=0
+      // so offscreen screenshots verify both crisp history and active Blur in / Pixel trail frontiers.
+      const float base_cut = std::max(0.05F, opts.stream_cut - 0.04F);
+      bridge.apply_showcase_stream_cut(base_cut);
+      app.render(dl, atlas, w, h, 1.0F);
+      app.render(dl, atlas, w, h, 1.0F);
+      bridge.apply_showcase_stream_cut(opts.stream_cut);
+      app.render(dl, atlas, w, h, 1.0F);
+    }
     if (opts.screenshot_time > 0.0F) {
-      // Step deterministic 1/60s frames so springs, scrolls, and fade-in clocks converge accurately at --time T.
+      // Step deterministic 1/60s frames so springs, scrolls, and streaming reveal clocks converge accurately at --time T.
       constexpr float kStep = 1.0F / 60.0F;
       float elapsed = 0.0F;
       while (elapsed + 1e-4F < opts.screenshot_time) {

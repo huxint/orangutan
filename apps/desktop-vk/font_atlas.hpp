@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "primitives.hpp"
+#include "stream_reveal.hpp"
 #include "text_shaping.hpp"
 #include "text_types.hpp"
 
@@ -36,6 +37,17 @@ struct WrappedLine {
   std::size_t byte_start{0};
   std::size_t byte_end{0};
   float width{0.0F};
+};
+
+/// Non-owning per-run parameters for FontAtlas per-glyph streaming reveal (zero heap allocation).
+struct TextRevealRun {
+  const StreamRevealTracker* tracker{nullptr};
+  StreamRevealStyle style{StreamRevealStyle::blur_in};
+  std::uint64_t doc_key{0ULL};
+  std::uint32_t doc_plain_begin{0U};
+  std::uint32_t doc_plain_end{0U};
+  float now_sec{0.0F};
+  bool map_span_linearly{false};
 };
 
 class FontAtlas {
@@ -79,6 +91,15 @@ public:
                            FontStyle style = FontStyle::regular,
                            float max_width = 0.0F,
                            bool ellipsis = false);
+  /// Shape `utf8` unbroken via HarfBuzz and render each glyph with per-glyph streaming reveal (1-tap when settled).
+  float draw_text_baseline_reveal(DrawList& dl,
+                                  float x,
+                                  float baseline_y,
+                                  std::string_view utf8,
+                                  float size_pt,
+                                  Color color,
+                                  FontStyle style,
+                                  const TextRevealRun& reveal);
   float draw_text_centered_y(DrawList& dl,
                              float x,
                              float box_y,
@@ -133,6 +154,17 @@ public:
                        float baseline_y,
                        float size_pt,
                        Color color);
+  /// Render a single STIX Two Math glyph with streaming reveal (falls back to 1-tap `draw_math_glyph` when settled).
+  void draw_math_glyph_reveal(DrawList& dl,
+                              std::uint32_t glyph_id,
+                              float x,
+                              float baseline_y,
+                              float size_pt,
+                              Color color,
+                              std::uint64_t doc_key,
+                              std::uint32_t doc_byte,
+                              StreamRevealStyle style,
+                              const GlyphRevealSample& sample);
 
   [[nodiscard]] bool dirty() const noexcept {
     return dirty_;
@@ -191,6 +223,17 @@ private:
                          std::uint32_t px_size,
                          Color color,
                          float gamma);
+  void emit_shaped_glyph_reveal(DrawList& dl,
+                                const ShapedGlyph& g,
+                                float origin_x,
+                                float baseline_y,
+                                std::uint32_t px_size,
+                                Color color,
+                                float gamma,
+                                const GlyphRevealSample& sample,
+                                bool emit_particles,
+                                std::uint64_t doc_key,
+                                std::uint32_t doc_byte);
 
   float dpr_{1.0F};
   std::uint32_t atlas_w_{kDefaultAtlasWidth};

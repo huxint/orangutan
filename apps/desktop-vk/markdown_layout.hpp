@@ -138,6 +138,8 @@ struct LaidDecor {
   float border_w{0.0F};
   bool checked{false};
   IconKind icon{IconKind::alert_circle};
+  std::uint32_t plain_begin{0U};
+  std::uint32_t plain_end{0U};
   std::uint8_t scroll_group{0};
 };
 

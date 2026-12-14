@@ -484,6 +484,9 @@ void DesktopApp::set_view(NavView v) noexcept {
   if (view_ == v) {
     return;
   }
+  if (view_ == NavView::chat || v == NavView::chat) {
+    detach_chat_reveals(chat_state_);
+  }
   const int prev_slot = rail_slot_for_view(view_);
   const int next_slot = rail_slot_for_view(v);
   view_ = v;
@@ -1285,6 +1288,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         return;
       }
       if (bridge_.snapshot()->busy) {
+        converge_chat_reveals(chat_state_);
         bridge_.stop_active_turn();
         show_toast("Stopping active turn…");
       }
@@ -2318,6 +2322,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .code_line_numbers = prefs_.code_line_numbers,
         .collapse_long_code = prefs_.collapse_long_code,
         .send_key = prefs_.send_key,
+        .stream_reveal = prefs_.stream_reveal,
         .message_details = prefs_.message_details,
     };
     render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
@@ -3149,6 +3154,9 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
               prefs_.reduce_motion = next;
               motion_.set_reduced(next);
               chat_state_.reduce_motion = next;
+              if (next) {
+                converge_chat_reveals(chat_state_);
+              }
               mark_prefs_dirty();
             },
         .on_set_animate_companions =
@@ -3160,6 +3168,11 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
         .on_set_send_key =
             [this](SendKey sk) {
               prefs_.send_key = sk;
+              mark_prefs_dirty();
+            },
+        .on_set_stream_reveal =
+            [this](StreamRevealStyle style) {
+              prefs_.stream_reveal = style;
               mark_prefs_dirty();
             },
         .on_set_code_line_numbers =

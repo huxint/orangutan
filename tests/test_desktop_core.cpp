@@ -26,6 +26,7 @@
 #include "mermaid_layout.hpp"
 #include "motion.hpp"
 #include "settings_registry.hpp"
+#include "stream_reveal.hpp"
 #include "text_editor.hpp"
 #include "text_shaping.hpp"
 
@@ -2082,6 +2083,7 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
     p.sidebar_width = 280.0F;
     p.inspector_width = 340.0F;
     p.send_key = SendKey::ctrl_enter;
+    p.stream_reveal = StreamRevealStyle::pixel_trail;
     p.code_line_numbers = false;
     p.collapse_long_code = false;
     p.message_details = MessageDetails::always;
@@ -2092,6 +2094,7 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
     const std::string json = serialize_preferences(p);
     REQUIRE(json.contains("\"theme\": \"dark\""));
     REQUIRE(json.contains("\"send_key\": \"ctrl_enter\""));
+    REQUIRE(json.contains("\"stream_reveal\": \"pixel_trail\""));
     REQUIRE(parse_preferences(json) == p);
   }
 
@@ -2104,6 +2107,7 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
       "sidebar_width": 9999,
       "inspector_width": 310,
       "send_key": "ctrl_enter",
+      "stream_reveal": "laser_beam",
       "reasoning_effort": "turbo",
       "context_budget": 100
     })";
@@ -2115,6 +2119,7 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
     REQUIRE(p.sidebar_width == Catch::Approx(def.sidebar_width));
     REQUIRE(p.inspector_width == Catch::Approx(310.0F));
     REQUIRE(p.send_key == SendKey::ctrl_enter);
+    REQUIRE(p.stream_reveal == StreamRevealStyle::blur_in);
     REQUIRE(p.reasoning_effort == def.reasoning_effort);
     REQUIRE(p.context_budget == def.context_budget);
 
@@ -2194,6 +2199,15 @@ TEST_CASE("SettingsRegistry parses all 9 page slugs and ranks cross-page search 
     const auto vk_hits = search_settings("vulkan");
     REQUIRE_FALSE(vk_hits.empty());
     REQUIRE(kSettingSpecs[vk_hits.front()].page == SettingsPage::about);
+
+    // Keyword matches for "pixel" and "blur" locate Streaming text reveal on Chat & Rendering.
+    const auto pixel_hits = search_settings("pixel");
+    REQUIRE_FALSE(pixel_hits.empty());
+    REQUIRE(kSettingSpecs[pixel_hits.front()].id == "stream_reveal");
+    REQUIRE(kSettingSpecs[pixel_hits.front()].page == SettingsPage::chat);
+    const auto blur_hits = search_settings("blur");
+    REQUIRE_FALSE(blur_hits.empty());
+    REQUIRE(kSettingSpecs[blur_hits.front()].id == "stream_reveal");
 
     // Unmatched query yields empty results.
     REQUIRE(search_settings("nonexistent_xyz_setting").empty());
@@ -3229,5 +3243,271 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     md::MarkdownStyle s4 = s1;
     s4.checkbox_border = hex(0xABCDEF);
     REQUIRE(s1.style_hash() != s4.style_hash());
+  }
+}
+
+// ===========================================================================
+// Streaming text reveal frontier pacer, curves & deterministic Pixel trail
+// ===========================================================================
+
+TEST_CASE("StreamRevealTracker staggers bursty SSE deltas monotonically with CJK parity and lag upper bound",
+          "[unit][desktop-core][stream-reveal]") {
+  using namespace orangutan::vkui;
+
+  SECTION("ASCII and 3-byte CJK bursts stagger per character at identical cadence") {
+    StreamRevealTracker ascii_tracker;
+    ascii_tracker.observe_text("", true, false, false, 1.0F);
+    ascii_tracker.observe_text("ABCD", true, false, false, 1.0F);
+
+    StreamRevealTracker cjk_tracker;
+    cjk_tracker.observe_text("", true, false, false, 1.0F);
+    const std::string cjk = "你好世界";  // 4 codepoints, 12 UTF-8 bytes
+    REQUIRE(count_utf8_codepoints(cjk) == 4U);
+    cjk_tracker.observe_text(cjk, true, false, false, 1.0F);
+
+    for (std::uint32_t i = 0U; i < 4U; ++i) {
+      const auto b_ascii = ascii_tracker.birth_time(i);
+      const auto b_cjk = cjk_tracker.birth_time(i * 3U);
+      REQUIRE(b_ascii.has_value());
+      REQUIRE(b_cjk.has_value());
+      REQUIRE(*b_ascii == Catch::Approx(*b_cjk).margin(1e-5F));
+      if (i > 0U) {
+        REQUIRE(*b_ascii > *ascii_tracker.birth_time(i - 1U));
+      }
+    }
+    REQUIRE(ascii_tracker.is_active(1.05F, StreamRevealStyle::blur_in));
+    REQUIRE(ascii_tracker.has_unsettled_in_range(0U, 4U, 1.05F, StreamRevealStyle::blur_in));
+  }
+
+  SECTION("High-speed bursts stay strictly within kMaxFrontierLagSec and never stall throughput") {
+    StreamRevealTracker tracker;
+    tracker.observe(0U, 0U, true, false, false, 0.0F);
+
+    std::uint32_t total = 0U;
+    float t = 0.0F;
+    // Simulate 10 consecutive 16ms frames each dumping 60 chars (~3750 chars/sec).
+    for (int frame = 0; frame < 10; ++frame) {
+      total += 60U;
+      tracker.observe(total, 60U, true, false, false, t);
+
+      const auto last_birth = tracker.birth_time(total - 1U);
+      REQUIRE(last_birth.has_value());
+      REQUIRE(*last_birth >= t - 1e-5F);
+      REQUIRE(*last_birth <= t + StreamRevealConfig::kMaxFrontierLagSec + 1e-4F);
+      t += 0.016F;
+    }
+
+    // Verify monotonicity across the entire frontier and eventual settlement.
+    float prev_birth = -1.0F;
+    for (std::uint32_t b = 0U; b < total; b += 15U) {
+      const auto bt = tracker.birth_time(b);
+      if (bt.has_value()) {
+        REQUIRE(*bt >= prev_birth - 1e-6F);
+        prev_birth = *bt;
+      }
+    }
+
+    const float settle_t = t + StreamRevealConfig::kMaxFrontierLagSec + StreamRevealConfig::kBlurInDurationSec + 0.02F;
+    tracker.observe(total, 0U, false, false, false, settle_t);
+    REQUIRE_FALSE(tracker.is_active(settle_t, StreamRevealStyle::blur_in));
+    REQUIRE_FALSE(tracker.is_active(settle_t, StreamRevealStyle::pixel_trail));
+    REQUIRE(tracker.settled_bytes() == total);
+  }
+}
+
+TEST_CASE("StreamRevealTracker settles history on session switch, converges on stop/reduce_motion, and handles shrinks",
+          "[unit][desktop-core][stream-reveal]") {
+  using namespace orangutan::vkui;
+
+  SECTION("Cold attach to an in-progress streaming session renders arrived history crisply and animates only new tail") {
+    StreamRevealTracker tracker;
+    const std::string history(600U, 'a');
+    tracker.observe_text(history, /*streaming=*/true, /*stopped=*/false, /*reduce_motion=*/false, /*now=*/5.0F);
+
+    // Every historical byte must already be settled with zero active animation.
+    REQUIRE_FALSE(tracker.is_active(5.0F, StreamRevealStyle::blur_in));
+    REQUIRE_FALSE(tracker.has_unsettled_in_range(0U, 600U, 5.0F, StreamRevealStyle::blur_in));
+    const GlyphRevealSample hist_sample = tracker.sample(300U, 5.0F, StreamRevealStyle::blur_in);
+    REQUIRE(hist_sample.settled);
+    REQUIRE(hist_sample.effect == GlyphRevealEffect::none);
+    REQUIRE(hist_sample.alpha == Catch::Approx(1.0F));
+
+    // Subsequent SSE arrival animates ONLY the new trailing frontier.
+    const std::string extended = history + " fresh tail";
+    tracker.observe_text(extended, true, false, false, 5.05F);
+    REQUIRE(tracker.is_active(5.06F, StreamRevealStyle::blur_in));
+    REQUIRE_FALSE(tracker.has_unsettled_in_range(0U, 600U, 5.06F, StreamRevealStyle::blur_in));
+    REQUIRE(tracker.has_unsettled_in_range(600U, static_cast<std::uint32_t>(extended.size()), 5.06F,
+                                           StreamRevealStyle::blur_in));
+    REQUIRE(tracker.sample(599U, 5.06F, StreamRevealStyle::blur_in).settled);
+    REQUIRE_FALSE(tracker.sample(600U, 5.06F, StreamRevealStyle::blur_in).settled);
+
+    // Detaching (e.g. leaving Chats view) and returning after background accumulation settles accumulated history.
+    tracker.detach();
+    const std::string after_return = extended + " accumulated while away in another view";
+    tracker.observe_text(after_return, true, false, false, 8.0F);
+    REQUIRE_FALSE(tracker.is_active(8.0F, StreamRevealStyle::blur_in));
+    REQUIRE(tracker.sample(static_cast<std::uint32_t>(after_return.size() - 1U), 8.0F, StreamRevealStyle::blur_in)
+                .settled);
+  }
+
+  SECTION("Stop/cancel and reduce_motion converge immediately with zero remaining animation") {
+    StreamRevealTracker stop_tracker;
+    stop_tracker.observe_text("", true, false, false, 1.0F);
+    stop_tracker.observe_text("streaming tokens", true, false, false, 1.02F);
+    REQUIRE(stop_tracker.is_active(1.04F, StreamRevealStyle::blur_in));
+
+    stop_tracker.observe_text("streaming tokens", false, /*stopped=*/true, false, 1.05F);
+    REQUIRE_FALSE(stop_tracker.is_active(1.05F, StreamRevealStyle::blur_in));
+    REQUIRE(stop_tracker.sample(10U, 1.05F, StreamRevealStyle::blur_in).settled);
+    REQUIRE(stop_tracker.sample(10U, 1.05F, StreamRevealStyle::blur_in).alpha == Catch::Approx(1.0F));
+
+    StreamRevealTracker rm_tracker;
+    rm_tracker.observe_text("", true, false, false, 2.0F);
+    rm_tracker.observe_text("more tokens", true, false, false, 2.02F);
+    REQUIRE(rm_tracker.is_active(2.04F, StreamRevealStyle::pixel_trail));
+
+    rm_tracker.observe_text("more tokens", true, false, /*reduce_motion=*/true, 2.05F);
+    REQUIRE_FALSE(rm_tracker.is_active(2.05F, StreamRevealStyle::pixel_trail));
+    REQUIRE(rm_tracker.sample(5U, 2.05F, StreamRevealStyle::pixel_trail).settled);
+  }
+
+  SECTION("Normal streaming completion lets the final tokens finish smoothly then settles to idle") {
+    StreamRevealTracker tracker;
+    tracker.observe_text("", true, false, false, 1.0F);
+    tracker.observe_text("Final word", true, false, false, 1.0F);
+    // Stream finishes normally 10ms later without stopped=true.
+    tracker.observe_text("Final word", false, false, false, 1.01F);
+    REQUIRE(tracker.is_active(1.10F, StreamRevealStyle::blur_in));
+
+    const float after_done = 1.0F + StreamRevealConfig::kMaxFrontierLagSec + StreamRevealConfig::kBlurInDurationSec + 0.05F;
+    tracker.observe_text("Final word", false, false, false, after_done);
+    REQUIRE_FALSE(tracker.is_active(after_done, StreamRevealStyle::blur_in));
+    REQUIRE(tracker.segments().empty());
+  }
+
+  SECTION("Plain-text shrink on Markdown delimiter closure truncates safely and resumes on next delta") {
+    StreamRevealTracker tracker;
+    tracker.observe_text("", true, false, false, 1.0F);
+    tracker.observe_text("Value $x^2", true, false, false, 1.0F);  // 10 bytes
+    // Closing `$` removes delimiter byte in plain text (10 -> 9 bytes).
+    tracker.observe_text("Value x^2", true, false, false, 1.02F);
+    REQUIRE(tracker.known_bytes() == 9U);
+
+    tracker.observe_text("Value x^2 next", true, false, false, 1.05F);
+    REQUIRE(tracker.known_bytes() == 14U);
+    const auto b_new = tracker.birth_time(9U);
+    REQUIRE(b_new.has_value());
+    REQUIRE(*b_new >= 1.05F - 1e-5F);
+  }
+}
+
+TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy optical and allocation-free contracts",
+          "[unit][desktop-core][stream-reveal]") {
+  using namespace orangutan::vkui;
+
+  SECTION("Blur in transitions from transparent + ~1.6px soft focus to 1-tap crisp over ~380ms") {
+    const GlyphRevealSample pre = evaluate_glyph_reveal(0.0F, StreamRevealStyle::blur_in);
+    REQUIRE_FALSE(pre.visible);
+    REQUIRE_FALSE(pre.settled);
+    REQUIRE(pre.alpha == Catch::Approx(0.0F));
+    REQUIRE(pre.effect_param_px == Catch::Approx(StreamRevealConfig::kBlurInMaxRadiusPx));
+
+    const GlyphRevealSample early = evaluate_glyph_reveal(0.06F, StreamRevealStyle::blur_in);
+    const GlyphRevealSample mid = evaluate_glyph_reveal(0.19F, StreamRevealStyle::blur_in);
+    const GlyphRevealSample late = evaluate_glyph_reveal(0.32F, StreamRevealStyle::blur_in);
+    REQUIRE(early.visible);
+    REQUIRE(early.effect == GlyphRevealEffect::blur_in);
+    REQUIRE(mid.effect == GlyphRevealEffect::blur_in);
+    REQUIRE(early.alpha < mid.alpha);
+    REQUIRE(mid.alpha < late.alpha);
+    REQUIRE(early.effect_param_px > mid.effect_param_px);
+    REQUIRE(mid.effect_param_px > late.effect_param_px);
+
+    const GlyphRevealSample done = evaluate_glyph_reveal(StreamRevealConfig::kBlurInDurationSec, StreamRevealStyle::blur_in);
+    REQUIRE(done.settled);
+    REQUIRE(done.effect == GlyphRevealEffect::none);
+    REQUIRE(done.alpha == Catch::Approx(1.0F));
+    REQUIRE(done.effect_param_px == Catch::Approx(0.0F));
+  }
+
+  SECTION("Pixel trail starts as low-contrast ~3px blocks and sharpens to 1-tap crisp over ~360ms") {
+    const GlyphRevealSample pre = evaluate_glyph_reveal(0.0F, StreamRevealStyle::pixel_trail);
+    REQUIRE_FALSE(pre.visible);
+    REQUIRE_FALSE(pre.settled);
+    REQUIRE(pre.effect_param_px == Catch::Approx(StreamRevealConfig::kPixelTrailMaxCellPx));
+
+    const GlyphRevealSample early = evaluate_glyph_reveal(0.04F, StreamRevealStyle::pixel_trail);
+    const GlyphRevealSample mid = evaluate_glyph_reveal(0.18F, StreamRevealStyle::pixel_trail);
+    const GlyphRevealSample late = evaluate_glyph_reveal(0.31F, StreamRevealStyle::pixel_trail);
+    REQUIRE(early.visible);
+    REQUIRE(early.effect == GlyphRevealEffect::pixel_trail);
+    REQUIRE(early.alpha > 0.25F);
+    REQUIRE(early.alpha < 0.60F);  // Low contrast on initial pixel-block emergence.
+    REQUIRE(early.effect_param_px > 2.4F);
+    REQUIRE(early.effect_param_px <= 3.01F);
+    REQUIRE(early.effect_param_px > mid.effect_param_px);
+    REQUIRE(mid.effect_param_px > late.effect_param_px);
+    REQUIRE(early.alpha < mid.alpha);
+    REQUIRE(mid.alpha < late.alpha);
+
+    const GlyphRevealSample done =
+        evaluate_glyph_reveal(StreamRevealConfig::kPixelTrailDurationSec, StreamRevealStyle::pixel_trail);
+    REQUIRE(done.settled);
+    REQUIRE(done.effect == GlyphRevealEffect::none);
+    REQUIRE(done.alpha == Catch::Approx(1.0F));
+    REQUIRE(done.effect_param_px == Catch::Approx(0.0F));
+  }
+
+  SECTION("Pixel trail particles are deterministic by (doc_key, byte_offset), 1-2 square 2-3px dots, drifting and fading") {
+    const PixelParticleBatch a = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
+    const PixelParticleBatch b = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
+    REQUIRE(a.count == b.count);
+    REQUIRE(a.count >= 1U);
+    REQUIRE(a.count <= 2U);
+    for (std::uint8_t i = 0U; i < a.count; ++i) {
+      REQUIRE(a.items[i].x == b.items[i].x);
+      REQUIRE(a.items[i].y == b.items[i].y);
+      REQUIRE(a.items[i].size == b.items[i].size);
+      REQUIRE(a.items[i].alpha == b.items[i].alpha);
+      REQUIRE(a.items[i].size >= 2.0F);
+      REQUIRE(a.items[i].size <= 3.0F);
+      REQUIRE(a.items[i].alpha > 0.0F);
+      REQUIRE(a.items[i].alpha <= 0.60F);
+    }
+
+    // Distinct byte offsets and document keys produce distinct trajectories across a sample window.
+    bool saw_count_1 = false;
+    bool saw_count_2 = false;
+    bool saw_distinct_pos = false;
+    for (std::uint32_t off = 0U; off < 32U; ++off) {
+      const PixelParticleBatch p = sample_pixel_trail_particles(99ULL, off, 10.0F, 20.0F, 10.0F, 14.0F, 0.08F);
+      REQUIRE(p.count >= 1U);
+      REQUIRE(p.count <= 2U);
+      saw_count_1 = saw_count_1 || (p.count == 1U);
+      saw_count_2 = saw_count_2 || (p.count == 2U);
+      if (off > 0U && std::abs(p.items[0].x - a.items[0].x) > 0.01F) {
+        saw_distinct_pos = true;
+      }
+    }
+    REQUIRE(saw_count_1);
+    REQUIRE(saw_count_2);
+    REQUIRE(saw_distinct_pos);
+
+    const PixelParticleBatch other_doc = sample_pixel_trail_particles(43ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
+    REQUIRE((other_doc.count != a.count || other_doc.items[0].x != a.items[0].x || other_doc.items[0].y != a.items[0].y));
+
+    // Particles drift over time and fade out completely by the end of the reveal window.
+    const PixelParticleBatch t_early = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.04F);
+    const PixelParticleBatch t_late = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.18F);
+    REQUIRE(t_early.count >= 1U);
+    REQUIRE(t_late.count >= 1U);
+    REQUIRE(std::hypot(t_late.items[0].x - t_early.items[0].x, t_late.items[0].y - t_early.items[0].y) > 0.25F);
+    REQUIRE(t_late.items[0].alpha < t_early.items[0].alpha);
+
+    const PixelParticleBatch t_end =
+        sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, StreamRevealConfig::kPixelTrailDurationSec);
+    REQUIRE(t_end.count == 0U);
+    REQUIRE(sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 0.0F, 14.0F, 0.08F).count == 0U);
   }
 }

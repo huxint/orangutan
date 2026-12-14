@@ -715,6 +715,84 @@ vec4 shadeIconSDF() {
 }
 
 // ============================================================================
+// Streaming Glyph Reveal Sampling (Zero-Padded Tight UV Box)
+// ============================================================================
+
+float sampleGlyphZeroPad(vec2 uv, vec4 tightUv, vec2 texel) {
+  vec2 halfTexel = texel * 0.5;
+  vec2 wl = clamp((uv - (tightUv.xy - halfTexel)) / texel, 0.0, 1.0);
+  vec2 wr = clamp(((tightUv.zw + halfTexel) - uv) / texel, 0.0, 1.0);
+  vec2 w = wl * wr;
+  float mask = w.x * w.y;
+  if (mask <= 0.0001) {
+    return 0.0;
+  }
+  vec2 minUv = tightUv.xy + halfTexel;
+  vec2 maxUv = tightUv.zw - halfTexel;
+  vec2 safeUv = clamp(uv, min(minUv, maxUv), max(minUv, maxUv));
+  return texture(uGlyphAtlas, safeUv).r * mask;
+}
+
+float sampleGlyphBlur(vec2 localPos, vec2 quadSize, vec4 tightUv, float blurPx, float padPx) {
+  vec2 texel = 1.0 / vec2(textureSize(uGlyphAtlas, 0));
+  vec2 origPos = localPos - vec2(padPx);
+  vec2 origSize = max(quadSize - vec2(2.0 * padPx), vec2(1.0));
+  vec2 baseUv = mix(tightUv.xy, tightUv.zw, origPos / origSize);
+
+  float r = max(blurPx, 0.001);
+  vec2 dInner = vec2(r * 0.75) * texel;
+  vec2 dAxial = vec2(r * 1.40) * texel;
+  vec2 dOuter = vec2(r * 1.55) * texel;
+
+  float sum = sampleGlyphZeroPad(baseUv, tightUv, texel) * 1.00;
+  sum += sampleGlyphZeroPad(baseUv + vec2(-dInner.x, -dInner.y), tightUv, texel) * 0.57;
+  sum += sampleGlyphZeroPad(baseUv + vec2( dInner.x, -dInner.y), tightUv, texel) * 0.57;
+  sum += sampleGlyphZeroPad(baseUv + vec2(-dInner.x,  dInner.y), tightUv, texel) * 0.57;
+  sum += sampleGlyphZeroPad(baseUv + vec2( dInner.x,  dInner.y), tightUv, texel) * 0.57;
+
+  sum += sampleGlyphZeroPad(baseUv + vec2(-dAxial.x, 0.0), tightUv, texel) * 0.375;
+  sum += sampleGlyphZeroPad(baseUv + vec2( dAxial.x, 0.0), tightUv, texel) * 0.375;
+  sum += sampleGlyphZeroPad(baseUv + vec2(0.0, -dAxial.y), tightUv, texel) * 0.375;
+  sum += sampleGlyphZeroPad(baseUv + vec2(0.0,  dAxial.y), tightUv, texel) * 0.375;
+
+  sum += sampleGlyphZeroPad(baseUv + vec2(-dOuter.x, -dOuter.y), tightUv, texel) * 0.09;
+  sum += sampleGlyphZeroPad(baseUv + vec2( dOuter.x, -dOuter.y), tightUv, texel) * 0.09;
+  sum += sampleGlyphZeroPad(baseUv + vec2(-dOuter.x,  dOuter.y), tightUv, texel) * 0.09;
+  sum += sampleGlyphZeroPad(baseUv + vec2( dOuter.x,  dOuter.y), tightUv, texel) * 0.09;
+
+  return sum * (1.0 / 5.14);
+}
+
+float sampleGlyphPixel(vec2 localPos, vec2 quadSize, vec4 tightUv, float cellPx, float padPx) {
+  vec2 texel = 1.0 / vec2(textureSize(uGlyphAtlas, 0));
+  vec2 origPos = localPos - vec2(padPx);
+  vec2 origSize = max(quadSize - vec2(2.0 * padPx), vec2(1.0));
+  vec2 invOrig = 1.0 / origSize;
+  vec2 baseUv = mix(tightUv.xy, tightUv.zw, origPos * invOrig);
+
+  float cell = max(cellPx, 1.0);
+  vec2 center = origSize * 0.5;
+  vec2 cellCenter = floor((origPos - center) / cell + 0.5) * cell + center;
+  vec2 q = vec2(cell * 0.18);
+
+  float c0 = sampleGlyphZeroPad(mix(tightUv.xy, tightUv.zw, (cellCenter + vec2(-q.x, -q.y)) * invOrig), tightUv, texel);
+  float c1 = sampleGlyphZeroPad(mix(tightUv.xy, tightUv.zw, (cellCenter + vec2( q.x, -q.y)) * invOrig), tightUv, texel);
+  float c2 = sampleGlyphZeroPad(mix(tightUv.xy, tightUv.zw, (cellCenter + vec2(-q.x,  q.y)) * invOrig), tightUv, texel);
+  float c3 = sampleGlyphZeroPad(mix(tightUv.xy, tightUv.zw, (cellCenter + vec2( q.x,  q.y)) * invOrig), tightUv, texel);
+  float avg4 = (c0 + c1 + c2 + c3) * 0.25;
+  float max4 = max(max(c0, c1), max(c2, c3));
+  float covBox = mix(avg4, max4, 0.20);
+
+  float dpr = max(pc.viewport.w, 0.5);
+  float pxBlend = smoothstep(1.0, 1.40, cell / dpr);
+  if (pxBlend >= 0.999) {
+    return covBox;
+  }
+  float covSharp = sampleGlyphZeroPad(baseUv, tightUv, texel);
+  return mix(covSharp, covBox, pxBlend);
+}
+
+// ============================================================================
 // Main Fragment Entry Point
 // ============================================================================
 
@@ -759,12 +837,20 @@ void main() {
       col = vec4(fillCol.rgb, fillCol.a * outerAlpha);
     }
   } else if (kind == 1) {
-    vec2 uv = mix(vUv.xy, vUv.zw, vLocalUv);
-    float cov = texture(uGlyphAtlas, uv).r;
+    float gamma = (vParams.z > 0.01) ? vParams.z : 0.86;
+    int glyphMode = int(vParams.y + 0.5);
+    float cov = 0.0;
+    if (glyphMode == 0) {
+      vec2 uv = mix(vUv.xy, vUv.zw, vLocalUv);
+      cov = texture(uGlyphAtlas, uv).r;
+    } else if (glyphMode == 1) {
+      cov = sampleGlyphBlur(vLocalPos, vSize, vUv, vRadii.x, vRadii.y);
+    } else {
+      cov = sampleGlyphPixel(vLocalPos, vSize, vUv, vRadii.x, vRadii.y);
+    }
     if (cov <= 0.002) {
       discard;
     }
-    float gamma = (vParams.z > 0.01) ? vParams.z : 0.86;
     cov = pow(cov, gamma);
     col = vec4(vColor.rgb, vColor.a * cov);
   } else if (kind == 2) {
