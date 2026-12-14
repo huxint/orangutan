@@ -1609,3 +1609,143 @@ TEST_CASE("shaped_caret_x and shaped_hit_test_x respect UTF-8 clusters and gaps"
   REQUIRE(shaped_hit_test_x(line, text, 36.0F) == text.size());
   REQUIRE(shaped_hit_test_x(line, text, 99.0F) == text.size());
 }
+
+TEST_CASE("Markdown AST parses setext headings, GFM alerts, footnotes, and streaming inline closure",
+          "[unit][desktop-core][markdown]") {
+  SECTION("setext headings === and --- without breaking thematic breaks or lists") {
+    const md::Document doc = md::parse("Main Title\n===\n\nSection Two\n---\n\nParagraph\n\n---\n\nText\n- list item\n");
+    REQUIRE(doc.blocks.size() == 6U);
+    REQUIRE(doc.blocks[0].is<md::Heading>());
+    REQUIRE(doc.blocks[0].as<md::Heading>()->level == 1);
+    REQUIRE(md::plain_text(doc.blocks[0].as<md::Heading>()->spans) == "Main Title");
+
+    REQUIRE(doc.blocks[1].is<md::Heading>());
+    REQUIRE(doc.blocks[1].as<md::Heading>()->level == 2);
+    REQUIRE(md::plain_text(doc.blocks[1].as<md::Heading>()->spans) == "Section Two");
+
+    REQUIRE(doc.blocks[2].is<md::Paragraph>());
+    REQUIRE(doc.blocks[3].is<md::ThematicBreak>());
+    REQUIRE(doc.blocks[4].is<md::Paragraph>());
+    REQUIRE(doc.blocks[5].is<md::List>());
+  }
+
+  SECTION("GFM alerts parse all 5 kinds case-insensitively and leave regular quotes unset") {
+    const md::Document doc = md::parse("> [!NOTE]\n> First note.\n\n"
+                                       "> [!tip]\n> Helpful tip.\n\n"
+                                       "> [!IMPORTANT]\n> Key detail.\n\n"
+                                       "> [!WARNING]\n> Watch out.\n\n"
+                                       "> [!CAUTION]\n> Destructive.\n\n"
+                                       "> Plain quote.\n");
+    REQUIRE(doc.blocks.size() == 6U);
+    REQUIRE(doc.blocks[0].as<md::Blockquote>()->alert == md::AlertKind::note);
+    REQUIRE(doc.blocks[1].as<md::Blockquote>()->alert == md::AlertKind::tip);
+    REQUIRE(doc.blocks[2].as<md::Blockquote>()->alert == md::AlertKind::important);
+    REQUIRE(doc.blocks[3].as<md::Blockquote>()->alert == md::AlertKind::warning);
+    REQUIRE(doc.blocks[4].as<md::Blockquote>()->alert == md::AlertKind::caution);
+    REQUIRE_FALSE(doc.blocks[5].as<md::Blockquote>()->alert.has_value());
+    REQUIRE(md::plain_text(doc.blocks[0].as<md::Blockquote>()->blocks[0].as<md::Paragraph>()->spans) == "First note.");
+  }
+
+  SECTION("footnote references and definitions preserve regular links") {
+    const md::Document doc = md::parse("Claim[^1] and [^not-fn](https://oran.dev).\n\n"
+                                       "[^1]: Supporting detail.\n"
+                                       "    Continuation line.\n");
+    REQUIRE(doc.blocks.size() == 2U);
+    const auto* para = doc.blocks[0].as<md::Paragraph>();
+    REQUIRE(para != nullptr);
+    REQUIRE(std::ranges::any_of(para->spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::footnote_ref && s.text == "1";
+    }));
+    REQUIRE(std::ranges::any_of(para->spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::link && s.url == "https://oran.dev";
+    }));
+
+    const auto* fn = doc.blocks[1].as<md::FootnoteDef>();
+    REQUIRE(fn != nullptr);
+    REQUIRE(fn->label == "1");
+    REQUIRE(fn->blocks.size() == 1U);
+    REQUIRE(md::plain_text(fn->blocks[0].as<md::Paragraph>()->spans) == "Supporting detail.\nContinuation line.");
+  }
+
+  SECTION("streaming=true speculatively closes dangling inline markers in the final block only") {
+    const md::Document bold_doc = md::parse("Hello **world", {.streaming = true});
+    REQUIRE(bold_doc.blocks.size() == 1U);
+    const auto& bold_spans = bold_doc.blocks[0].as<md::Paragraph>()->spans;
+    REQUIRE(bold_spans.size() == 2U);
+    REQUIRE(bold_spans[0].kind == md::InlineKind::text);
+    REQUIRE(bold_spans[1].kind == md::InlineKind::bold);
+    REQUIRE(bold_spans[1].text == "world");
+
+    const md::Document code_doc = md::parse("Run `xmake test", {.streaming = true});
+    REQUIRE(code_doc.blocks[0].as<md::Paragraph>()->spans.back().kind == md::InlineKind::inline_code);
+    REQUIRE(code_doc.blocks[0].as<md::Paragraph>()->spans.back().text == "xmake test");
+
+    const md::Document link_doc = md::parse("See [docs](https://oran", {.streaming = true});
+    const auto& link_spans = link_doc.blocks[0].as<md::Paragraph>()->spans;
+    REQUIRE(link_spans.back().kind == md::InlineKind::link);
+    REQUIRE(link_spans.back().text == "docs");
+    REQUIRE(link_spans.back().url.empty());
+
+    // Lone trailing opener waiting for next token is hidden cleanly.
+    const md::Document lone_doc = md::parse("Ready **", {.streaming = true});
+    REQUIRE(md::plain_text(lone_doc.blocks[0].as<md::Paragraph>()->spans) == "Ready ");
+  }
+}
+
+TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary across rich documents",
+          "[unit][desktop-core][markdown][streaming]") {
+  const std::string corpus =
+      "# Release Summary\n\n"
+      "Setext Heading\n"
+      "===\n\n"
+      "Intro with **bold**, `inline_code`, and footnote[^1].\n\n"
+      "> [!IMPORTANT]\n"
+      "> 已接入 `personal.db`，支持增量解析与实时流式渲染。\n\n"
+      "| Metric | Before | After |\n"
+      "| :--- | ---: | ---: |\n"
+      "| Idle CPU | 28.4% | 0.2% |\n"
+      "| Frame p95 | 14.2ms | 1.8ms |\n\n"
+      "- [x] Incremental AST reuse\n"
+      "- [ ] LayoutTree block cache\n"
+      "  - Nested bullet\n\n"
+      "```cpp\n"
+      "auto doc = md::parse_appended(prev, text, {.streaming = true});\n"
+      "```\n\n"
+      "Subheading\n"
+      "---\n\n"
+      "Final paragraph with [link](https://oran.dev) and ~~strike~~.\n\n"
+      "[^1]: Benchmarked on 1440x900 release build.\n";
+
+  // Collect every valid UTF-8 codepoint boundary in `corpus`.
+  std::vector<std::size_t> boundaries;
+  for (std::size_t i = 0; i < corpus.size();) {
+    boundaries.push_back(i);
+    char32_t cp = 0;
+    i += orangutan::vkui::decode_utf8_codepoint(corpus, i, cp);
+  }
+  boundaries.push_back(corpus.size());
+
+  SECTION("single-step append from every prefix equals full parse (streaming=false and streaming=true)") {
+    for (const bool streaming : {false, true}) {
+      const md::ParseOptions opt{.streaming = streaming};
+      const md::Document expected_full = md::parse(corpus, opt);
+      for (const std::size_t cut : boundaries) {
+        const md::Document prefix_doc = md::parse(std::string_view{corpus}.substr(0, cut), opt);
+        const md::Document actual = md::parse_appended(prefix_doc, corpus, opt);
+        REQUIRE(actual == expected_full);
+      }
+    }
+  }
+
+  SECTION("continuous chunk-by-chunk streaming equals full parse at every step") {
+    md::Document stream_doc;
+    for (const std::size_t cut : boundaries) {
+      const std::string_view prefix = std::string_view{corpus}.substr(0, cut);
+      stream_doc = md::parse_appended(stream_doc, prefix, {.streaming = true});
+      const md::Document expected = md::parse(prefix, {.streaming = true});
+      REQUIRE(stream_doc == expected);
+    }
+    const md::Document finalized = md::parse_appended(stream_doc, corpus, {.streaming = false});
+    REQUIRE(finalized == md::parse(corpus, {.streaming = false}));
+  }
+}

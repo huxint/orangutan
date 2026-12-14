@@ -478,6 +478,39 @@ find_matching_html_close(std::string_view text, std::size_t from, std::string_vi
   return lines;
 }
 
+void split_lines_with_ranges(std::string_view input,
+                             std::uint32_t base_offset,
+                             std::vector<std::string_view>& lines,
+                             std::vector<std::pair<std::uint32_t, std::uint32_t>>& ranges) {
+  lines.clear();
+  ranges.clear();
+  if (input.empty()) {
+    return;
+  }
+  std::size_t start = 0;
+  while (start <= input.size()) {
+    std::size_t pos = start;
+    while (pos < input.size() && input[pos] != '\n' && input[pos] != '\r') {
+      ++pos;
+    }
+    std::size_t next_start = pos;
+    if (pos < input.size()) {
+      if (input[pos] == '\r' && pos + 1 < input.size() && input[pos + 1] == '\n') {
+        next_start = pos + 2;
+      } else {
+        next_start = pos + 1;
+      }
+    }
+    lines.push_back(input.substr(start, pos - start));
+    ranges.emplace_back(base_offset + static_cast<std::uint32_t>(start),
+                        base_offset + static_cast<std::uint32_t>(next_start));
+    if (pos >= input.size() || next_start == input.size()) {
+      break;
+    }
+    start = next_start;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Multi-language syntax tokenizer
 // ---------------------------------------------------------------------------
@@ -1592,7 +1625,11 @@ find_matching_backticks(std::string_view text, std::size_t from, std::size_t run
   return inner;
 }
 
-void parse_inlines_impl(std::string_view text, InlineKind active_style, int depth, std::vector<InlineSpan>& out) {
+void parse_inlines_impl(std::string_view text,
+                        InlineKind active_style,
+                        int depth,
+                        std::vector<InlineSpan>& out,
+                        bool close_unmatched = false) {
   if (depth > 8) {
     append_span(out, active_style, text);
     return;
@@ -1665,6 +1702,17 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
         }
         append_span(out, InlineKind::inline_code, inner);
         i = close + ticks;
+        continue;
+      }
+      if (close_unmatched) {
+        std::string_view inner = text.substr(i + ticks);
+        if (!inner.empty() && inner.front() == ' ') {
+          inner.remove_prefix(1);
+        }
+        if (!inner.empty()) {
+          append_span(out, InlineKind::inline_code, inner);
+        }
+        i = text.size();
         continue;
       }
       if (ticks == 1) {
@@ -1783,6 +1831,19 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
       }
     }
 
+    // Footnote reference: [^label] (must not be followed by '(' link target).
+    if (ch == '[' && i + 2 < text.size() && text[i + 1] == '^') {
+      std::size_t j = i + 2;
+      while (j < text.size() && text[j] != ']' && text[j] != '[' && !is_ascii_space(text[j]) && text[j] != '\n') {
+        ++j;
+      }
+      if (j > i + 2 && j < text.size() && text[j] == ']' && (j + 1 >= text.size() || text[j + 1] != '(')) {
+        append_span(out, InlineKind::footnote_ref, text.substr(i + 2, j - (i + 2)));
+        i = j + 1;
+        continue;
+      }
+    }
+
     // Markdown link: [label](url).
     if (ch == '[' && !no_close_bracket) {
       std::size_t bracket_depth = 1;
@@ -1837,6 +1898,15 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
           i = k + 1;
           continue;
         }
+        if (close_unmatched) {
+          const std::string_view raw_label = text.substr(i + 1, j - (i + 1));
+          const std::string display = plain_text(parse_inlines(raw_label));
+          if (!display.empty()) {
+            append_span(out, InlineKind::link, display, "");
+          }
+          i = text.size();
+          continue;
+        }
       } else if (bracket_depth > 0) {
         no_close_bracket = true;
       }
@@ -1856,15 +1926,24 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
     }
 
     // Strikethrough: ~~...~~.
-    if (ch == '~' && !no_close_tilde2 && text.substr(i).starts_with("~~") && i + 2 < text.size() &&
-        !is_ascii_space(text[i + 2])) {
-      const std::size_t close = find_closing_delim(text, i + 2, "~~");
-      if (close != std::string_view::npos) {
-        parse_inlines_impl(text.substr(i + 2, close - (i + 2)), InlineKind::strikethrough, depth + 1, out);
-        i = close + 2;
+    if (ch == '~' && !no_close_tilde2 && text.substr(i).starts_with("~~")) {
+      if (i + 2 < text.size() && !is_ascii_space(text[i + 2])) {
+        const std::size_t close = find_closing_delim(text, i + 2, "~~");
+        if (close != std::string_view::npos) {
+          parse_inlines_impl(text.substr(i + 2, close - (i + 2)), InlineKind::strikethrough, depth + 1, out);
+          i = close + 2;
+          continue;
+        }
+        if (close_unmatched) {
+          parse_inlines_impl(text.substr(i + 2), InlineKind::strikethrough, depth + 1, out, true);
+          i = text.size();
+          continue;
+        }
+        no_close_tilde2 = true;
+      } else if (close_unmatched && i + 2 == text.size()) {
+        i = text.size();
         continue;
       }
-      no_close_tilde2 = true;
     }
 
     // Emphasis: *** / ** / * and ___ / __ / _.
@@ -1875,9 +1954,9 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
         ++run_len;
       }
 
-      const auto try_delim = [text, &i, active_style, depth, &out, is_under](std::string_view delim,
-                                                                             InlineKind style,
-                                                                             bool& failed_flag) -> bool {
+      const auto try_delim = [text, &i, active_style, depth, &out, is_under, close_unmatched](std::string_view delim,
+                                                                                              InlineKind style,
+                                                                                              bool& failed_flag) -> bool {
         if (failed_flag || !text.substr(i).starts_with(delim)) {
           return false;
         }
@@ -1890,6 +1969,12 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
         }
         const std::size_t close = find_closing_delim(text, body_start, delim);
         if (close == std::string_view::npos) {
+          if (close_unmatched) {
+            const InlineKind merged = combine_emphasis(active_style, style);
+            parse_inlines_impl(text.substr(body_start), merged, depth + 1, out, true);
+            i = text.size();
+            return true;
+          }
           failed_flag = true;
           return false;
         }
@@ -1922,6 +2007,11 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
         }
       }
       if (matched) {
+        continue;
+      }
+      // In streaming mode, suppress lone trailing `*`/`**`/`***` markers waiting for the next token.
+      if (close_unmatched && !is_under && run_len <= 3 && i + run_len == text.size()) {
+        i = text.size();
         continue;
       }
       append_span(out, active_style, text.substr(i, run_len));
@@ -2407,6 +2497,111 @@ struct ListMarker {
   return true;
 }
 
+[[nodiscard]] std::vector<InlineSpan> parse_inlines_opts(std::string_view text, bool close_unmatched) {
+  std::vector<InlineSpan> out;
+  parse_inlines_impl(text, InlineKind::text, 0, out, close_unmatched);
+  return out;
+}
+
+[[nodiscard]] std::optional<int> match_setext_underline(std::string_view line) noexcept {
+  const std::size_t lead = count_leading_spaces(line);
+  if (lead > 3 || lead >= line.size()) {
+    return std::nullopt;
+  }
+  const char marker = line[lead];
+  if (marker != '=' && marker != '-') {
+    return std::nullopt;
+  }
+  std::size_t pos = lead;
+  while (pos < line.size() && line[pos] == marker) {
+    ++pos;
+  }
+  const std::size_t count = pos - lead;
+  if (count < 3) {
+    return std::nullopt;
+  }
+  while (pos < line.size()) {
+    if (!is_ascii_space(line[pos])) {
+      return std::nullopt;
+    }
+    ++pos;
+  }
+  return marker == '=' ? 1 : 2;
+}
+
+[[nodiscard]] std::optional<AlertKind> match_alert_marker(std::string_view line) noexcept {
+  const std::string_view trimmed = trim_spaces(line);
+  if (trimmed.size() < 6 || !trimmed.starts_with("[!") || trimmed.back() != ']') {
+    return std::nullopt;
+  }
+  const std::string_view tag = trimmed.substr(2, trimmed.size() - 3);
+  auto ieq = [](std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const char ca = (a[i] >= 'a' && a[i] <= 'z') ? static_cast<char>(a[i] - 'a' + 'A') : a[i];
+      if (ca != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (ieq(tag, "NOTE")) {
+    return AlertKind::note;
+  }
+  if (ieq(tag, "TIP")) {
+    return AlertKind::tip;
+  }
+  if (ieq(tag, "IMPORTANT")) {
+    return AlertKind::important;
+  }
+  if (ieq(tag, "WARNING")) {
+    return AlertKind::warning;
+  }
+  if (ieq(tag, "CAUTION")) {
+    return AlertKind::caution;
+  }
+  return std::nullopt;
+}
+
+struct FootnoteDefMatch {
+  std::string label;
+  std::string_view rest;
+};
+
+[[nodiscard]] std::optional<FootnoteDefMatch> match_footnote_def(std::string_view line) {
+  const std::size_t lead = count_leading_spaces(line);
+  if (lead > 3 || lead + 4 >= line.size() || line[lead] != '[' || line[lead + 1] != '^') {
+    return std::nullopt;
+  }
+  std::size_t pos = lead + 2;
+  while (pos < line.size() && line[pos] != ']' && line[pos] != '[' && !is_ascii_space(line[pos])) {
+    ++pos;
+  }
+  if (pos == lead + 2 || pos + 1 >= line.size() || line[pos] != ']' || line[pos + 1] != ':') {
+    return std::nullopt;
+  }
+  std::size_t rest_pos = pos + 2;
+  if (rest_pos < line.size() && (line[rest_pos] == ' ' || line[rest_pos] == '\t')) {
+    ++rest_pos;
+  }
+  return FootnoteDefMatch{
+      .label = std::string{line.substr(lead + 2, pos - (lead + 2))},
+      .rest = line.substr(rest_pos),
+  };
+}
+
+[[nodiscard]] bool is_all_blank_from(const std::vector<std::string_view>& lines, std::size_t idx) noexcept {
+  while (idx < lines.size()) {
+    if (!is_blank_line(lines[idx])) {
+      return false;
+    }
+    ++idx;
+  }
+  return true;
+}
+
 [[nodiscard]] bool is_whitespace_only_spans(std::span<const InlineSpan> spans) noexcept {
   return std::ranges::all_of(spans, [](const InlineSpan& s) {
     return s.kind == InlineKind::soft_break || s.kind == InlineKind::hard_break ||
@@ -2417,7 +2612,8 @@ struct ListMarker {
 [[nodiscard]] bool starts_non_paragraph_block(const std::vector<std::string_view>& lines, std::size_t idx) {
   const std::string_view line = lines[idx];
   if (is_blank_line(line) || is_thematic_break(line) || is_html_hr_line(line) || is_pure_html_wrapper_line(line) ||
-      match_atx_heading(line).has_value() || match_fence_open(line).has_value() || is_blockquote_line(line)) {
+      match_atx_heading(line).has_value() || match_fence_open(line).has_value() || is_blockquote_line(line) ||
+      match_footnote_def(line).has_value()) {
     return true;
   }
   if (std::size_t probe = idx; try_skip_html_banner_block(lines, probe)) {
@@ -2437,9 +2633,14 @@ struct ListMarker {
   return false;
 }
 
-[[nodiscard]] std::vector<BlockNode> parse_blocks(const std::vector<std::string_view>& lines, int depth);
+[[nodiscard]] std::vector<BlockNode>
+parse_blocks(const std::vector<std::string_view>& lines,
+             std::span<const std::pair<std::uint32_t, std::uint32_t>> ranges,
+             int depth,
+             bool streaming_tail);
 
-[[nodiscard]] ListItem parse_list_item(const std::vector<std::string_view>& item_lines, int depth) {
+[[nodiscard]] ListItem
+parse_list_item(const std::vector<std::string_view>& item_lines, int depth, bool streaming_tail) {
   ListItem item;
   if (item_lines.empty()) {
     return item;
@@ -2457,7 +2658,7 @@ struct ListMarker {
   }
 
   if (item_lines.size() == 1) {
-    item.spans = parse_inlines(first);
+    item.spans = parse_inlines_opts(first, streaming_tail);
     return item;
   }
 
@@ -2481,19 +2682,33 @@ struct ListMarker {
     ++child_start;
   }
 
-  item.spans = parse_inlines(lead_text);
+  const bool has_children = child_start < item_lines.size() && !is_all_blank_from(item_lines, child_start);
+  item.spans = parse_inlines_opts(lead_text, streaming_tail && !has_children);
 
   if (child_start < item_lines.size()) {
     std::vector<std::string_view> sub_lines(item_lines.begin() + static_cast<std::ptrdiff_t>(child_start),
                                             item_lines.end());
-    item.children = parse_blocks(sub_lines, depth + 1);
+    item.children = parse_blocks(sub_lines, {}, depth + 1, streaming_tail);
   }
   return item;
 }
 
-[[nodiscard]] std::vector<BlockNode> parse_blocks(const std::vector<std::string_view>& lines, int depth) {
+[[nodiscard]] std::vector<BlockNode>
+parse_blocks(const std::vector<std::string_view>& lines,
+             std::span<const std::pair<std::uint32_t, std::uint32_t>> ranges,
+             int depth,
+             bool streaming_tail) {
   std::vector<BlockNode> blocks;
   std::size_t i = 0;
+
+  auto emit_block = [&](BlockVariant val, std::size_t start_line, std::size_t end_line_excl) {
+    BlockNode node{.value = std::move(val)};
+    if (depth == 0 && start_line < ranges.size() && end_line_excl > start_line && end_line_excl <= ranges.size()) {
+      node.source_begin = ranges[start_line].first;
+      node.source_end = ranges[end_line_excl - 1U].second;
+    }
+    blocks.push_back(std::move(node));
+  };
 
   while (i < lines.size()) {
     if (is_blank_line(lines[i])) {
@@ -2501,13 +2716,15 @@ struct ListMarker {
       continue;
     }
 
+    const std::size_t block_start = i;
+
     // HTML comments, pure hero/badge <img> blocks, <hr>, and structural wrapper lines.
     if (try_skip_html_comment_block(lines, i) || try_skip_html_banner_block(lines, i)) {
       continue;
     }
     if (is_html_hr_line(lines[i])) {
-      blocks.push_back(BlockNode{.value = ThematicBreak{}});
       ++i;
+      emit_block(ThematicBreak{}, block_start, i);
       continue;
     }
     if (is_pure_html_wrapper_line(lines[i])) {
@@ -2541,37 +2758,86 @@ struct ListMarker {
           .closed = closed,
       };
       cb.lines = tokenize_code(cb.code, cb.language);
-      blocks.push_back(BlockNode{.value = std::move(cb)});
+      emit_block(std::move(cb), block_start, i);
       continue;
     }
 
     // Thematic break (must be checked before unordered list markers like "---" / "***").
     if (is_thematic_break(lines[i])) {
-      blocks.push_back(BlockNode{.value = ThematicBreak{}});
       ++i;
+      emit_block(ThematicBreak{}, block_start, i);
       continue;
     }
 
     // ATX heading (# .. ######).
     if (const auto heading = match_atx_heading(lines[i]); heading.has_value()) {
-      blocks.push_back(BlockNode{.value = Heading{
-                                     .level = heading->level,
-                                     .spans = parse_inlines(heading->content),
-                                 }});
       ++i;
+      const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+      emit_block(Heading{.level = heading->level, .spans = parse_inlines_opts(heading->content, is_final)},
+                 block_start,
+                 i);
       continue;
     }
 
-    // Blockquote (> ...).
+    // Footnote definition: [^label]: body (+ indented continuations).
+    if (depth < MAX_BLOCK_DEPTH) {
+      if (const auto fn = match_footnote_def(lines[i]); fn.has_value()) {
+        std::vector<std::string_view> fn_lines;
+        if (!fn->rest.empty()) {
+          fn_lines.push_back(fn->rest);
+        }
+        ++i;
+        while (i < lines.size()) {
+          if (is_blank_line(lines[i])) {
+            std::size_t look = i;
+            while (look < lines.size() && is_blank_line(lines[look])) {
+              ++look;
+            }
+            if (look < lines.size() && (count_leading_spaces(lines[look]) >= 2 || lines[look].starts_with('\t'))) {
+              while (i < look) {
+                fn_lines.emplace_back();
+                ++i;
+              }
+              continue;
+            }
+            break;
+          }
+          if (lines[i].starts_with('\t')) {
+            fn_lines.push_back(lines[i].substr(1));
+            ++i;
+            continue;
+          }
+          if (const std::size_t sp = count_leading_spaces(lines[i]); sp >= 2) {
+            fn_lines.push_back(strip_indent(lines[i], std::min<std::size_t>(sp, 4)));
+            ++i;
+            continue;
+          }
+          break;
+        }
+        const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+        emit_block(FootnoteDef{.label = fn->label, .blocks = parse_blocks(fn_lines, {}, depth + 1, is_final)},
+                   block_start,
+                   i);
+        continue;
+      }
+    }
+
+    // Blockquote (> ...), with optional GFM Alert header (> [!NOTE] .. > [!CAUTION]).
     if (depth < MAX_BLOCK_DEPTH && is_blockquote_line(lines[i])) {
       std::vector<std::string_view> quoted;
       while (i < lines.size() && is_blockquote_line(lines[i])) {
         quoted.push_back(strip_blockquote_prefix(lines[i]));
         ++i;
       }
-      blocks.push_back(BlockNode{.value = Blockquote{
-                                     .blocks = parse_blocks(quoted, depth + 1),
-                                 }});
+      std::optional<AlertKind> alert;
+      if (!quoted.empty()) {
+        if (const auto matched_alert = match_alert_marker(quoted[0]); matched_alert.has_value()) {
+          alert = *matched_alert;
+          quoted.erase(quoted.begin());
+        }
+      }
+      const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+      emit_block(Blockquote{.alert = alert, .blocks = parse_blocks(quoted, {}, depth + 1, is_final)}, block_start, i);
       continue;
     }
 
@@ -2587,24 +2853,40 @@ struct ListMarker {
             table.headers.push_back(parse_inlines(cell));
           }
           i += 2;
+          std::vector<std::vector<std::string>> raw_rows;
           while (i < lines.size() && !is_blank_line(lines[i]) && lines[i].contains('|') &&
                  !match_fence_open(lines[i]).has_value() && !match_atx_heading(lines[i]).has_value() &&
                  !is_blockquote_line(lines[i]) && !is_thematic_break(lines[i])) {
-            const std::vector<std::string> row_strs = split_table_cells(lines[i]);
+            raw_rows.push_back(split_table_cells(lines[i]));
+            ++i;
+          }
+          const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+          const std::size_t col_count = table.headers.size();
+          table.rows.reserve(raw_rows.size());
+          for (std::size_t r = 0; r < raw_rows.size(); ++r) {
+            const auto& row_strs = raw_rows[r];
+            const bool is_last_row = is_final && (r + 1 == raw_rows.size());
+            std::size_t last_nonempty_col = col_count;
+            if (is_last_row) {
+              for (std::size_t c = std::min(col_count, row_strs.size()); c > 0; --c) {
+                if (!row_strs[c - 1].empty()) {
+                  last_nonempty_col = c - 1;
+                  break;
+                }
+              }
+            }
             TableRow row;
-            row.reserve(table.headers.size());
-            const std::size_t col_count = table.headers.size();
+            row.reserve(col_count);
             for (std::size_t c = 0; c < col_count; ++c) {
               if (c < row_strs.size()) {
-                row.push_back(parse_inlines(row_strs[c]));
+                row.push_back(parse_inlines_opts(row_strs[c], is_last_row && c == last_nonempty_col));
               } else {
                 row.emplace_back();
               }
             }
             table.rows.push_back(std::move(row));
-            ++i;
           }
-          blocks.push_back(BlockNode{.value = std::move(table)});
+          emit_block(std::move(table), block_start, i);
           continue;
         }
       }
@@ -2618,6 +2900,7 @@ struct ListMarker {
         list.ordered = first_marker->ordered;
         list.start_index = first_marker->ordered ? first_marker->number : 1;
         const std::size_t base_indent = first_marker->indent;
+        std::vector<std::vector<std::string_view>> collected_items;
 
         while (i < lines.size()) {
           const auto marker = match_list_marker(lines[i]);
@@ -2653,7 +2936,6 @@ struct ListMarker {
                 }
                 continue;
               }
-              // Loose list: blank line before the next sibling item of the same list.
               if (next_lm.has_value() && next_lm->indent == base_indent && next_lm->ordered == list.ordered &&
                   !is_thematic_break(lines[look])) {
                 i = look;
@@ -2686,7 +2968,7 @@ struct ListMarker {
             }
             // Lazy continuation line (non-block line directly after text without blank line).
             if (match_atx_heading(lines[i]).has_value() || match_fence_open(lines[i]).has_value() ||
-                is_blockquote_line(lines[i])) {
+                is_blockquote_line(lines[i]) || match_footnote_def(lines[i]).has_value()) {
               break;
             }
             if (item_lines.empty() || is_blank_line(item_lines.back())) {
@@ -2696,20 +2978,35 @@ struct ListMarker {
             ++i;
           }
 
-          list.items.push_back(parse_list_item(item_lines, depth));
+          collected_items.push_back(std::move(item_lines));
         }
 
-        blocks.push_back(BlockNode{.value = std::move(list)});
+        const bool is_final_list = streaming_tail && is_all_blank_from(lines, i);
+        list.items.reserve(collected_items.size());
+        for (std::size_t k = 0; k < collected_items.size(); ++k) {
+          const bool item_tail = is_final_list && (k + 1 == collected_items.size());
+          list.items.push_back(parse_list_item(collected_items[k], depth, item_tail));
+        }
+
+        emit_block(std::move(list), block_start, i);
         continue;
       }
     }
 
-    // Paragraph (collect consecutive lines until a block boundary).
+    // Paragraph (or Setext Heading if immediately underlined by === / ---).
     std::string para_text;
     bool first_line = true;
+    std::optional<int> setext_level;
     while (i < lines.size()) {
-      if (!first_line && starts_non_paragraph_block(lines, i)) {
-        break;
+      if (!first_line) {
+        if (const auto lvl = match_setext_underline(lines[i]); lvl.has_value()) {
+          setext_level = *lvl;
+          ++i;
+          break;
+        }
+        if (starts_non_paragraph_block(lines, i)) {
+          break;
+        }
       }
       if (!first_line) {
         para_text.push_back('\n');
@@ -2718,9 +3015,14 @@ struct ListMarker {
       first_line = false;
       ++i;
     }
-    std::vector<InlineSpan> spans = parse_inlines(para_text);
+    const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+    std::vector<InlineSpan> spans = parse_inlines_opts(para_text, is_final);
     if (!is_whitespace_only_spans(spans)) {
-      blocks.push_back(BlockNode{.value = Paragraph{.spans = std::move(spans)}});
+      if (setext_level.has_value()) {
+        emit_block(Heading{.level = *setext_level, .spans = std::move(spans)}, block_start, i);
+      } else {
+        emit_block(Paragraph{.spans = std::move(spans)}, block_start, i);
+      }
     }
   }
 
@@ -2772,6 +3074,12 @@ void append_blocks_plain_text(std::span<const BlockNode> blocks, std::string& ou
             }
           } else if constexpr (std::is_same_v<T, ThematicBreak>) {
             out.append("---");
+          } else if constexpr (std::is_same_v<T, FootnoteDef>) {
+            out.push_back('[');
+            out.push_back('^');
+            out.append(node.label);
+            out.append("]: ");
+            append_blocks_plain_text(node.blocks, out);
           }
         },
         blocks[idx].value);
@@ -2798,11 +3106,58 @@ std::vector<CodeLine> tokenize_code(std::string_view code, std::string_view lang
   return out;
 }
 
-Document parse(std::string_view markdown) {
+Document parse(std::string_view markdown, ParseOptions options) {
   Document doc;
   doc.source_hash = fnv1a_64(markdown);
-  const std::vector<std::string_view> lines = split_lines(markdown);
-  doc.blocks = parse_blocks(lines, 0);
+  doc.source_size = markdown.size();
+  std::vector<std::string_view> lines;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
+  split_lines_with_ranges(markdown, 0U, lines, ranges);
+  doc.blocks = parse_blocks(lines, ranges, 0, options.streaming);
+  return doc;
+}
+
+Document parse_appended(const Document& previous, std::string_view markdown, ParseOptions options) {
+  if (previous.blocks.size() < 3U || markdown.size() < previous.source_size) {
+    return parse(markdown, options);
+  }
+  if (markdown.size() == previous.source_size && fnv1a_64(markdown) == previous.source_hash) {
+    // Only reuse verbatim if streaming option couldn't have changed the final block; otherwise reparse tail.
+    if (!options.streaming) {
+      return previous;
+    }
+  }
+  if (fnv1a_64(markdown.substr(0, previous.source_size)) != previous.source_hash) {
+    return parse(markdown, options);
+  }
+
+  // Keep every top-level block strictly before the second-to-last block; reparse from blocks[n-2].source_begin
+  // so setext underlines, table delimiters, list continuations, and streaming-tail closing always match full parse.
+  const std::size_t keep_count = previous.blocks.size() - 2U;
+  const std::uint32_t reparse_offset = previous.blocks[keep_count].source_begin;
+  if (reparse_offset == 0U || reparse_offset > markdown.size()) {
+    return parse(markdown, options);
+  }
+  // Guard: ensure reparse_offset starts at a clean line boundary (and no open HTML banner crosses it).
+  if (markdown[reparse_offset - 1U] != '\n' && markdown[reparse_offset - 1U] != '\r') {
+    return parse(markdown, options);
+  }
+
+  Document doc;
+  doc.source_hash = fnv1a_64(markdown);
+  doc.source_size = markdown.size();
+  doc.blocks.reserve(previous.blocks.size() + 2U);
+  for (std::size_t k = 0; k < keep_count; ++k) {
+    doc.blocks.push_back(previous.blocks[k]);
+  }
+
+  std::vector<std::string_view> tail_lines;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> tail_ranges;
+  split_lines_with_ranges(markdown.substr(reparse_offset), reparse_offset, tail_lines, tail_ranges);
+  std::vector<BlockNode> tail_blocks = parse_blocks(tail_lines, tail_ranges, 0, options.streaming);
+  for (auto& b : tail_blocks) {
+    doc.blocks.push_back(std::move(b));
+  }
   return doc;
 }
 

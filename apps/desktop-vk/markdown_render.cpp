@@ -83,6 +83,7 @@ constexpr float kMinLayoutWidth = 40.0F;
     case InlineKind::inline_code:
       return FontStyle::mono;
     case InlineKind::link:
+    case InlineKind::footnote_ref:
       return base_style == FontStyle::regular ? FontStyle::medium : base_style;
     case InlineKind::text:
     case InlineKind::strikethrough:
@@ -1136,6 +1137,17 @@ wrap_code_block(FontAtlas& atlas, const CodeBlock& block, const MarkdownStyle& s
             }
           }
           return MarkdownMetrics{.width = eff_w, .height = kRuleH};
+        } else if constexpr (std::is_same_v<T, FootnoteDef>) {
+          MarkdownStyle fstyle = style;
+          fstyle.base_font_size = std::max(type::meta, style.base_font_size - 2.0F);
+          fstyle.text = style.muted;
+          const std::string prefix = "[" + node.label + "] ";
+          const float pw = atlas.measure_text(prefix, fstyle.base_font_size, FontStyle::semibold);
+          if (ctx != nullptr) {
+            ctx->atlas.draw_text(ctx->dl, x, y, prefix, fstyle.base_font_size, style.link, FontStyle::semibold);
+          }
+          const auto inner = draw_or_measure_blocks(ctx, atlas, node.blocks, fstyle, x + pw, y, std::max(kMinLayoutWidth, eff_w - pw), list_depth);
+          return MarkdownMetrics{.width = pw + inner.width, .height = inner.height};
         }
       },
       block.value);
