@@ -332,11 +332,56 @@ struct ChatPaneWidths {
 // ---------------------------------------------------------------------------
 
 DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
-    : bridge_(bridge), active_theme_(cfg.dark_mode ? dark_ : light_), dark_mode_(cfg.dark_mode),
-      animate_companions_(cfg.animate_companions), gpu_name_(std::move(cfg.gpu_name)), view_(cfg.initial_view),
-      inspector_visible_(cfg.inspector_visible), palette_open_(cfg.palette_open) {
+    : bridge_(bridge),
+      prefs_(cfg.initial_prefs),
+      persist_preferences_(cfg.persist_preferences),
+      system_dark_(cfg.system_dark),
+      dark_mode_(cfg.dark_mode),
+      animate_companions_(cfg.animate_companions),
+      gpu_name_(std::move(cfg.gpu_name)),
+      view_(cfg.initial_view),
+      inspector_visible_(cfg.inspector_visible),
+      palette_open_(cfg.palette_open) {
+  prefs_.ui_zoom = snap_ui_zoom(prefs_.ui_zoom);
+  if (cfg.explicit_theme) {
+    prefs_.theme = cfg.dark_mode ? ThemeMode::dark : ThemeMode::light;
+  }
+  sync_effective_theme();
+  active_theme_ = dark_mode_ ? dark_ : light_;
+
+  if (prefs_.sidebar_width >= 190.0F && prefs_.sidebar_width <= 380.0F) {
+    sidebar_width_ = prefs_.sidebar_width;
+  }
+  if (prefs_.inspector_width >= 248.0F && prefs_.inspector_width <= 440.0F) {
+    inspector_width_ = prefs_.inspector_width;
+  }
+  motion_.set_reduced(prefs_.reduce_motion);
+  chat_state_.reduce_motion = prefs_.reduce_motion;
+
+  // Apply persisted model / effort / context budget overrides to the live bridge when non-empty.
+  if (persist_preferences_) {
+    const auto snap = bridge_.snapshot();
+    std::string eff_model = !prefs_.default_model.empty() ? prefs_.default_model : snap->settings.model_name;
+    ReasoningEffort eff_effort = snap->settings.reasoning_effort;
+    if (prefs_.reasoning_effort == "low") {
+      eff_effort = ReasoningEffort::low;
+    } else if (prefs_.reasoning_effort == "medium") {
+      eff_effort = ReasoningEffort::medium;
+    } else if (prefs_.reasoning_effort == "high") {
+      eff_effort = ReasoningEffort::high;
+    } else if (prefs_.reasoning_effort == "xhigh") {
+      eff_effort = ReasoningEffort::xhigh;
+    }
+    if (!prefs_.default_model.empty() || !prefs_.reasoning_effort.empty()) {
+      bridge_.set_model_and_effort(std::move(eff_model), eff_effort);
+    }
+    if (prefs_.context_budget >= 16384U && prefs_.context_budget <= 2'000'000U) {
+      bridge_.set_context_budget(prefs_.context_budget);
+    }
+  }
+
   inspector_state_.active_tab = cfg.initial_inspector_tab;
-  chat_state_.inspector_open = cfg.inspector_visible;
+  chat_state_.inspector_open = inspector_visible_;
   usage_state_.range = cfg.initial_usage_range;
   usage_state_.metric = cfg.initial_usage_metric;
   active_focus_id_ = palette_open_ ? kPaletteSearchFocusId : ((view_ == NavView::chat) ? kChatComposerFocusId : 0ULL);
@@ -350,6 +395,66 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
   motion_.snap_spring(kHubBodyEnterId, 1.0F);
   motion_.snap_spring(kPaletteOpenId, palette_open_ ? 1.0F : 0.0F);
   motion_.snap_spring(kPaletteSelYId, 0.0F);
+}
+
+void DesktopApp::sync_effective_theme() noexcept {
+  switch (prefs_.theme) {
+    case ThemeMode::system:
+      dark_mode_ = system_dark_;
+      break;
+    case ThemeMode::light:
+      dark_mode_ = false;
+      break;
+    case ThemeMode::dark:
+      dark_mode_ = true;
+      break;
+  }
+}
+
+void DesktopApp::mark_prefs_dirty() noexcept {
+  if (!persist_preferences_) {
+    return;
+  }
+  prefs_dirty_ = true;
+  prefs_save_timer_ = 0.40F;
+}
+
+void DesktopApp::set_dark_mode(bool dark) noexcept {
+  set_theme_mode(dark ? ThemeMode::dark : ThemeMode::light);
+}
+
+void DesktopApp::set_theme_mode(ThemeMode mode) noexcept {
+  prefs_.theme = mode;
+  sync_effective_theme();
+  mark_prefs_dirty();
+}
+
+void DesktopApp::on_system_theme_changed(bool system_dark) noexcept {
+  system_dark_ = system_dark;
+  if (prefs_.theme == ThemeMode::system) {
+    sync_effective_theme();
+  }
+}
+
+void DesktopApp::set_ui_zoom(float zoom) noexcept {
+  const float snapped = snap_ui_zoom(zoom);
+  if (std::abs(snapped - prefs_.ui_zoom) > 0.005F) {
+    prefs_.ui_zoom = snapped;
+    mark_prefs_dirty();
+  }
+}
+
+void DesktopApp::flush_preferences() {
+  if (!persist_preferences_ || !prefs_dirty_) {
+    return;
+  }
+  prefs_.animate_companions = animate_companions_;
+  prefs_.inspector_visible = inspector_visible_;
+  prefs_.sidebar_width = sidebar_width_;
+  prefs_.inspector_width = inspector_width_;
+  bridge_.save_preferences(prefs_);
+  prefs_dirty_ = false;
+  prefs_save_timer_ = 0.0F;
 }
 
 void DesktopApp::set_view(NavView v) noexcept {
@@ -870,8 +975,23 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       return;
     }
     if (ev.shift && c == 't') {
-      dark_mode_ = !dark_mode_;
+      set_dark_mode(!dark_mode_);
       show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+      return;
+    }
+    if (!ev.shift && (c == '=' || c == '+')) {
+      set_ui_zoom(step_ui_zoom(prefs_.ui_zoom, +1));
+      show_toast(std::format("Zoom {}%", static_cast<int>(std::lround(prefs_.ui_zoom * 100.0F))));
+      return;
+    }
+    if (!ev.shift && c == '-') {
+      set_ui_zoom(step_ui_zoom(prefs_.ui_zoom, -1));
+      show_toast(std::format("Zoom {}%", static_cast<int>(std::lround(prefs_.ui_zoom * 100.0F))));
+      return;
+    }
+    if (!ev.shift && c == '0') {
+      set_ui_zoom(1.0F);
+      show_toast("Zoom 100%");
       return;
     }
   }
@@ -1179,7 +1299,8 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       break;
     case KeyCode::enter:
       if (active_focus_id_ == kChatComposerFocusId) {
-        if (ev.shift) {
+        const bool should_send = (prefs_.send_key == SendKey::ctrl_enter) ? ev.ctrl : !ev.shift;
+        if (!should_send) {
           ed->insert_newline();
         } else if (!submit_chat_composer(bridge_, chat_state_) && bridge_.snapshot()->busy) {
           show_toast("Wait for the current response to finish");
@@ -1211,6 +1332,12 @@ void DesktopApp::tick(float dt_sec) {
   for (float& bounce : sidebar_pet_bounces_) {
     if (bounce > 0.0F) {
       bounce = std::max(0.0F, bounce - dt_sec_ * 2.6F);
+    }
+  }
+  if (prefs_dirty_ && prefs_save_timer_ > 0.0F) {
+    prefs_save_timer_ -= dt_sec_;
+    if (prefs_save_timer_ <= 0.0F) {
+      flush_preferences();
     }
   }
 }
@@ -2034,6 +2161,8 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
         .inspector_open = inspector_visible_,
         .animate_companions = animate_companions_,
+        .code_line_numbers = prefs_.code_line_numbers,
+        .collapse_long_code = prefs_.collapse_long_code,
     };
     render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }

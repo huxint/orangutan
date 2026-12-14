@@ -10,6 +10,7 @@
 
 #include "agent_bridge.hpp"
 #include "desktop_model.hpp"
+#include "desktop_prefs.hpp"
 #include "font_atlas.hpp"
 #include "markdown_render.hpp"
 #include "motion.hpp"
@@ -71,7 +72,11 @@ struct KeyEvent {
 /// Startup configuration for the pure-Vulkan 4-pane DesktopApp shell.
 struct UiConfig {
   bool dark_mode{false};
+  bool explicit_theme{false};
+  bool system_dark{false};
   bool animate_companions{true};
+  bool persist_preferences{false};
+  DesktopPreferences initial_prefs{};
   NavView initial_view{NavView::chat};
   bool inspector_visible{true};
   InspectorTab initial_inspector_tab{InspectorTab::coding};
@@ -91,11 +96,19 @@ public:
     return view_;
   }
 
-  void set_dark_mode(bool dark) noexcept {
-    dark_mode_ = dark;
-  }
+  void set_dark_mode(bool dark) noexcept;
+  void set_theme_mode(ThemeMode mode) noexcept;
+  void on_system_theme_changed(bool system_dark) noexcept;
+  void set_ui_zoom(float zoom) noexcept;
+  void flush_preferences();
   [[nodiscard]] bool dark_mode() const noexcept {
     return dark_mode_;
+  }
+  [[nodiscard]] float ui_zoom() const noexcept {
+    return prefs_.ui_zoom;
+  }
+  [[nodiscard]] const DesktopPreferences& preferences() const noexcept {
+    return prefs_;
   }
 
   void set_gpu_name(std::string name) {
@@ -178,11 +191,19 @@ private:
   void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_command_palette(UiCtx& ctx, const AgentSnapshot& snap);
 
+  void mark_prefs_dirty() noexcept;
+  void sync_effective_theme() noexcept;
+
   AgentBridge& bridge_;
   Theme light_{light_theme()};
   Theme dark_{dark_theme()};
   Theme active_theme_{light_theme()};
   MotionStore motion_{};
+  DesktopPreferences prefs_{};
+  bool persist_preferences_{false};
+  bool prefs_dirty_{false};
+  float prefs_save_timer_{0.0F};
+  bool system_dark_{false};
   bool dark_mode_{false};
   bool animate_companions_{true};
   std::string gpu_name_{"Vulkan"};

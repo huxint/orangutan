@@ -401,10 +401,7 @@ struct DesktopSettingsView {
   std::string provider_name{"local-demo"};
   ReasoningEffort reasoning_effort{ReasoningEffort::high};
   std::string permission_policy{"ask"};
-  double temperature{0.2};
   std::uint64_t context_budget{200000};
-  bool auto_compact{true};
-  bool sound_notifications{true};
   std::string config_path{};
   std::vector<std::string> available_models{};
 };

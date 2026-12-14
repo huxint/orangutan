@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "desktop_model.hpp"
+#include "desktop_prefs.hpp"
 
 namespace orangutan::vkui {
 
@@ -74,9 +75,10 @@ public:
   void update_agent_config(CompanionId id, std::string model, ReasoningEffort effort, std::string handbook);
   void set_model_and_effort(std::string model, ReasoningEffort effort);
   void set_context_budget(std::uint64_t tokens);
-  void set_auto_compact(bool enabled);
-  void set_sound_notifications(bool enabled);
-  void set_temperature(double temperature);
+
+  /// Load/save persisted desktop preferences via `io::PrivateDirectory` (no-op in showcase mode).
+  [[nodiscard]] DesktopPreferences load_preferences() const;
+  void save_preferences(const DesktopPreferences& prefs) const;
 
   void refresh_usage();
   void refresh_workspace_files();

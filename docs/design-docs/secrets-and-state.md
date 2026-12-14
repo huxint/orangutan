@@ -76,7 +76,11 @@ and preservation rules.
 The host selects the workspace and database paths. `RuntimeAssembly` defaults to
 `sessions.db`, `memory.db` and `audit.db` under `<workspace>/.orangutan`. The host
 owns directory privacy and exclusion; `io::PrivateDirectory` provides private
-files and a directory lock.
+files and a directory lock. `orangutan-desktop` stores UI preferences atomically
+under `<state_dir>/desktop-preferences.json` via `io::PrivateDirectory` (theme,
+zoom, reduced motion, rendering toggles, layout widths, and optional default model
+overrides; never credentials and never session-only permission policies; skipped in
+`--showcase` and `--screenshot` runs).
 
 `AgentSessionOptions` carries the session ID, agent key, approval identity and
 memory scope. Reusing a session ID and agent key resumes the stored conversation.

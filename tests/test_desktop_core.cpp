@@ -17,6 +17,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "desktop_model.hpp"
+#include "desktop_prefs.hpp"
 #include "markdown_ast.hpp"
 #include "markdown_layout.hpp"
 #include "motion.hpp"
@@ -1951,5 +1952,68 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(it_num != tbl_blk.runs.end());
     REQUIRE(it_hdr != tbl_blk.runs.end());
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
+  }
+}
+
+TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invalid or unknown inputs",
+          "[unit][desktop-core][prefs]") {
+  using namespace orangutan::vkui;
+
+  SECTION("valid preferences survive serialize -> parse roundtrip identically") {
+    DesktopPreferences p{};
+    p.theme = ThemeMode::dark;
+    p.ui_zoom = 1.25F;
+    p.reduce_motion = true;
+    p.animate_companions = false;
+    p.inspector_visible = false;
+    p.sidebar_width = 280.0F;
+    p.inspector_width = 340.0F;
+    p.send_key = SendKey::ctrl_enter;
+    p.code_line_numbers = false;
+    p.collapse_long_code = false;
+    p.message_details = MessageDetails::always;
+    p.default_model = "claude-opus-4-6";
+    p.reasoning_effort = "xhigh";
+    p.context_budget = 512000U;
+
+    const std::string json = serialize_preferences(p);
+    REQUIRE(json.contains("\"theme\": \"dark\""));
+    REQUIRE(json.contains("\"send_key\": \"ctrl_enter\""));
+    REQUIRE(parse_preferences(json) == p);
+  }
+
+  SECTION("unknown keys are ignored and out-of-range or invalid values fall back field-by-field") {
+    const std::string mixed = R"({
+      "future_flag": 42,
+      "theme": "ultraviolet",
+      "ui_zoom": 9.5,
+      "reduce_motion": true,
+      "sidebar_width": 9999,
+      "inspector_width": 310,
+      "send_key": "ctrl_enter",
+      "reasoning_effort": "turbo",
+      "context_budget": 100
+    })";
+    const DesktopPreferences p = parse_preferences(mixed);
+    const DesktopPreferences def{};
+    REQUIRE(p.theme == def.theme);
+    REQUIRE(p.ui_zoom == Catch::Approx(def.ui_zoom));
+    REQUIRE(p.reduce_motion == true);
+    REQUIRE(p.sidebar_width == Catch::Approx(def.sidebar_width));
+    REQUIRE(p.inspector_width == Catch::Approx(310.0F));
+    REQUIRE(p.send_key == SendKey::ctrl_enter);
+    REQUIRE(p.reasoning_effort == def.reasoning_effort);
+    REQUIRE(p.context_budget == def.context_budget);
+
+    // Malformed JSON yields defaults without throwing.
+    REQUIRE(parse_preferences("{not valid json") == def);
+  }
+
+  SECTION("step_ui_zoom steps through discrete stops and clamps endpoints") {
+    REQUIRE(step_ui_zoom(1.00F, +1) == Catch::Approx(1.10F));
+    REQUIRE(step_ui_zoom(1.10F, +1) == Catch::Approx(1.25F));
+    REQUIRE(step_ui_zoom(1.25F, +1) == Catch::Approx(1.25F));
+    REQUIRE(step_ui_zoom(1.00F, -1) == Catch::Approx(0.90F));
+    REQUIRE(step_ui_zoom(0.90F, -1) == Catch::Approx(0.90F));
   }
 }

@@ -37,6 +37,7 @@ struct LaunchOptions {
   std::uint32_t width{1440U};
   std::uint32_t height{900U};
   bool dark_mode{false};
+  bool explicit_theme{false};
   bool demo_mode{true};
   bool showcase{false};
   bool palette_open{false};
@@ -180,8 +181,10 @@ template <typename T>
       opts.validate = true;
     } else if (a == "--dark") {
       opts.dark_mode = true;
+      opts.explicit_theme = true;
     } else if (a == "--light") {
       opts.dark_mode = false;
+      opts.explicit_theme = true;
     } else if (a == "--no-inspector") {
       opts.show_inspector = false;
     } else if (a == "--workspace" && i + 1 < argc) {
@@ -198,6 +201,7 @@ template <typename T>
         return false;
       }
       opts.dark_mode = (val == "dark");
+      opts.explicit_theme = true;
     } else if (a == "--view" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_view(val);
@@ -273,12 +277,29 @@ template <typename T>
   return true;
 }
 
-[[nodiscard]] UiConfig build_ui_config(const LaunchOptions& opts, bool animate, std::string gpu_name) {
+[[nodiscard]] UiConfig build_ui_config(const LaunchOptions& opts,
+                                       bool animate,
+                                       std::string gpu_name,
+                                       bool persist_prefs = false,
+                                       DesktopPreferences prefs = {},
+                                       bool system_dark = false) {
+  if (!persist_prefs) {
+    prefs.theme = opts.dark_mode ? ThemeMode::dark : ThemeMode::light;
+    prefs.animate_companions = animate;
+    prefs.inspector_visible = opts.show_inspector;
+  }
+  const bool eff_dark = opts.explicit_theme
+                            ? opts.dark_mode
+                            : (prefs.theme == ThemeMode::system ? system_dark : (prefs.theme == ThemeMode::dark));
   return UiConfig{
-      .dark_mode = opts.dark_mode,
-      .animate_companions = animate,
+      .dark_mode = eff_dark,
+      .explicit_theme = opts.explicit_theme,
+      .system_dark = system_dark,
+      .animate_companions = persist_prefs ? prefs.animate_companions : animate,
+      .persist_preferences = persist_prefs,
+      .initial_prefs = std::move(prefs),
       .initial_view = opts.initial_view,
-      .inspector_visible = opts.show_inspector,
+      .inspector_visible = opts.show_inspector && (persist_prefs ? prefs.inspector_visible : true),
       .initial_inspector_tab = opts.inspector_tab,
       .initial_usage_range = opts.usage_range,
       .initial_usage_metric = opts.usage_metric,
@@ -375,9 +396,11 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
     }
   }
 
-  if (area->y < static_cast<int>(kTitlebarHeight)) {
-    const auto* app = static_cast<const DesktopApp*>(data);
-    if (app != nullptr && app->is_titlebar_drag_point(static_cast<float>(area->x), static_cast<float>(area->y))) {
+  if (const auto* app = static_cast<const DesktopApp*>(data); app != nullptr) {
+    const float z = std::max(0.5F, app->ui_zoom());
+    const float lx = static_cast<float>(area->x) / z;
+    const float ly = static_cast<float>(area->y) / z;
+    if (ly < kTitlebarHeight && app->is_titlebar_drag_point(lx, ly)) {
       return SDL_HITTEST_DRAGGABLE;
     }
   }
@@ -459,6 +482,12 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
   } else if (kev.key == SDLK_COMMA) {
     out.code = KeyCode::character;
     out.ch = ',';
+  } else if (kev.key == SDLK_EQUALS || kev.key == SDLK_KP_PLUS) {
+    out.code = KeyCode::character;
+    out.ch = '=';
+  } else if (kev.key == SDLK_MINUS || kev.key == SDLK_KP_MINUS) {
+    out.code = KeyCode::character;
+    out.ch = '-';
   }
   return out;
 }
@@ -618,8 +647,12 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  const bool system_dark = (SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
+  const bool persist_prefs = !opts.showcase;
+  const DesktopPreferences loaded_prefs = persist_prefs ? bridge.load_preferences() : DesktopPreferences{};
+
   FontAtlas atlas;
-  if (!atlas.init(query_window_dpr(window), renderer.max_image_dimension_2d())) {
+  if (!atlas.init(query_window_dpr(window) * snap_ui_zoom(loaded_prefs.ui_zoom), renderer.max_image_dimension_2d())) {
     std::println(stderr, "FreeType2 font init failed");
     renderer.shutdown();
     SDL_DestroyWindow(window);
@@ -628,7 +661,8 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  DesktopApp app{bridge, build_ui_config(opts, true, renderer.device_name())};
+  DesktopApp app{bridge,
+                 build_ui_config(opts, true, renderer.device_name(), persist_prefs, loaded_prefs, system_dark)};
   bool running = true;
   app.set_window_callbacks([window]() { static_cast<void>(SDL_MinimizeWindow(window)); },
                            [window]() {
@@ -693,20 +727,23 @@ int main(int argc, char** argv) {
             atlas.set_dpr(query_window_dpr(window));
             break;
           }
+          case SDL_EVENT_SYSTEM_THEME_CHANGED:
+            app.on_system_theme_changed(SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
+            break;
           case SDL_EVENT_MOUSE_MOTION:
             app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
-            app.on_mouse_move(ev.motion.x, ev.motion.y);
+            app.on_mouse_move(ev.motion.x / app.ui_zoom(), ev.motion.y / app.ui_zoom());
             break;
           case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (ev.button.button == SDL_BUTTON_LEFT) {
               app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
-              app.on_mouse_down(ev.button.x, ev.button.y);
+              app.on_mouse_down(ev.button.x / app.ui_zoom(), ev.button.y / app.ui_zoom());
             }
             break;
           case SDL_EVENT_MOUSE_BUTTON_UP:
             if (ev.button.button == SDL_BUTTON_LEFT) {
               app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
-              app.on_mouse_up(ev.button.x, ev.button.y);
+              app.on_mouse_up(ev.button.x / app.ui_zoom(), ev.button.y / app.ui_zoom());
             }
             break;
           case SDL_EVENT_MOUSE_WHEEL: {
@@ -768,10 +805,11 @@ int main(int argc, char** argv) {
       int lw = static_cast<int>(opts.width);
       int lh = static_cast<int>(opts.height);
       SDL_GetWindowSize(window, &lw, &lh);
-      const float dpr = query_window_dpr(window);
-      atlas.set_dpr(dpr);
+      const float zoom = app.ui_zoom();
+      const float eff_dpr = query_window_dpr(window) * zoom;
+      atlas.set_dpr(eff_dpr);
 
-      app.render(dl, atlas, static_cast<float>(lw), static_cast<float>(lh), dpr);
+      app.render(dl, atlas, static_cast<float>(lw) / zoom, static_cast<float>(lh) / zoom, eff_dpr);
       cursors.apply(app.desired_cursor());
       renderer.render_frame(dl, atlas, app.theme().bg);
       const float frame_ms =
@@ -780,6 +818,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  app.flush_preferences();
   bridge.set_wake_callback(nullptr);
   static_cast<void>(SDL_SetWindowHitTest(window, nullptr, nullptr));
   SDL_StopTextInput(window);

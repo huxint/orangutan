@@ -1969,26 +1969,18 @@ void render_settings_view(UiCtx& ctx,
                                }
                              });
 
-    draw_settings_toggle_row(ctx,
-                             col_x,
-                             y,
-                             col_w,
-                             "Right inspector",
-                             cbs.inspector_visible,
-                             [cb = cbs.on_set_inspector_visible](bool next) {
-                               if (cb) {
-                                 cb(next);
-                               }
-                             });
-
     draw_settings_toggle_row(
         ctx,
         col_x,
         y,
         col_w,
-        "Notification sounds",
-        snap.settings.sound_notifications,
-        [&bridge](bool next) { bridge.set_sound_notifications(next); },
+        "Right inspector",
+        cbs.inspector_visible,
+        [cb = cbs.on_set_inspector_visible](bool next) {
+          if (cb) {
+            cb(next);
+          }
+        },
         false);
   } else if (active_cat == 1) {
     // Category 1: Models (ALL model & context settings strictly here)
@@ -2017,10 +2009,6 @@ void render_settings_view(UiCtx& ctx,
         .draw_text_centered_y(ctx.dl, col_x + col_w - ctx_tw, y, kRowH, ctx_val, type::code, th.subtext, FontStyle::mono);
     y += kRowH;
     ctx.dl.divider(col_x, y, col_w, th.line_soft, 1.0F);
-
-    draw_settings_toggle_row(ctx, col_x, y, col_w, "Auto-compact", snap.settings.auto_compact, [&bridge](bool next) {
-      bridge.set_auto_compact(next);
-    });
 
     const std::string provider_label =
         snap.demo_mode ? "Local Demo" : (snap.settings.provider_name.empty() ? "Live" : snap.settings.provider_name);

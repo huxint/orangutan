@@ -36,6 +36,7 @@
 #include <oran/core/time.hpp>
 #include <oran/core/turn_id.hpp>
 #include <oran/hook.hpp>
+#include <oran/io/private_directory.hpp>
 #include <oran/memory.hpp>
 #include <oran/storage/pool.hpp>
 #include <oran/storage/sqlite.hpp>
@@ -1488,10 +1489,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
         .provider_name = impl_->route.primary.profile,
         .reasoning_effort = ReasoningEffort::high,
         .permission_policy = impl_->state.permission_policy,
-        .temperature = 0.2,
         .context_budget = 200000U,
-        .auto_compact = true,
-        .sound_notifications = true,
         .config_path = opts.config_path,
         .available_models = std::move(avail_models),
     };
@@ -2506,19 +2504,44 @@ void AgentBridge::set_context_budget(std::uint64_t tokens) {
   impl_->state.settings.context_budget = std::clamp<std::uint64_t>(tokens, 16384U, 2'000'000U);
 }
 
-void AgentBridge::set_auto_compact(bool enabled) {
-  Impl::StateWrite lock{*impl_};
-  impl_->state.settings.auto_compact = enabled;
+DesktopPreferences AgentBridge::load_preferences() const {
+  std::string state_dir;
+  bool showcase = false;
+  {
+    std::lock_guard lock{impl_->mu};
+    state_dir = impl_->state.state_dir;
+    showcase = impl_->showcase_pinned;
+  }
+  if (showcase || state_dir.empty()) {
+    return DesktopPreferences{};
+  }
+  auto dir = io::PrivateDirectory::open(state_dir);
+  if (!dir) {
+    return DesktopPreferences{};
+  }
+  auto raw = dir->read("desktop-preferences.json", 65536U);
+  if (!raw || !raw->has_value()) {
+    return DesktopPreferences{};
+  }
+  return parse_preferences(**raw);
 }
 
-void AgentBridge::set_sound_notifications(bool enabled) {
-  Impl::StateWrite lock{*impl_};
-  impl_->state.settings.sound_notifications = enabled;
-}
-
-void AgentBridge::set_temperature(double temperature) {
-  Impl::StateWrite lock{*impl_};
-  impl_->state.settings.temperature = std::clamp(temperature, 0.0, 2.0);
+void AgentBridge::save_preferences(const DesktopPreferences& prefs) const {
+  std::string state_dir;
+  bool showcase = false;
+  {
+    std::lock_guard lock{impl_->mu};
+    state_dir = impl_->state.state_dir;
+    showcase = impl_->showcase_pinned;
+  }
+  if (showcase || state_dir.empty()) {
+    return;
+  }
+  auto dir = io::PrivateDirectory::open(state_dir);
+  if (!dir) {
+    return;
+  }
+  static_cast<void>(dir->write("desktop-preferences.json", serialize_preferences(prefs)));
 }
 
 void AgentBridge::refresh_usage() {

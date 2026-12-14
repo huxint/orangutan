@@ -58,15 +58,16 @@ target("test-desktop-core")
     set_kind("binary")
     set_group("oran-tests")
     set_default(false)
-    add_includedirs(path.join(root, "apps/desktop-vk"), { public = false })
+    add_includedirs(path.join(root, "apps/desktop-vk"), path.join(root, "include"), { public = false })
     add_files(
         path.join(root, "tests/test_desktop_core.cpp"),
+        path.join(root, "apps/desktop-vk/desktop_prefs.cpp"),
         path.join(root, "apps/desktop-vk/markdown_ast.cpp"),
         path.join(root, "apps/desktop-vk/markdown_layout.cpp"),
         path.join(root, "apps/desktop-vk/text_editor.cpp"),
         path.join(root, "apps/desktop-vk/text_shaping.cpp")
     )
-    add_packages("catch2")
+    add_packages("catch2", "nlohmann_json")
     add_tests("default", { runargs = { "--reporter=console", "--verbosity=normal" } })
     on_run(function (target)
         os.execv(target:targetfile(), { "--reporter=console", "--verbosity=normal" })
