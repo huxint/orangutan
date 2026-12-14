@@ -52,7 +52,7 @@ constexpr std::string_view kPersonalScopeKey = "personal:owner";
 constexpr std::string_view kSharedScopeKey = "workspace:shared";
 constexpr std::string_view kAgentKey = "oran";
 constexpr std::size_t kCompanionCount = 6U;
-constexpr std::size_t kMaxWorkspaceEntries = 240U;
+constexpr std::size_t kMaxWorkspaceEntries = 1024U;
 constexpr std::uint8_t kMaxWorkspaceDepth = 3U;
 constexpr std::size_t kMaxPreviewBytes = 32U * 1024U;
 constexpr std::size_t kMaxRecentTools = 40U;
@@ -663,8 +663,9 @@ build_usage_series(UsageRange range, std::int64_t now_epoch_ms, const std::vecto
 void scan_dir_recursive(const std::filesystem::path& root,
                         const std::filesystem::path& dir,
                         std::uint8_t depth,
+                        std::size_t entry_limit,
                         std::vector<WorkspaceFileEntry>& out) {
-  if (depth > kMaxWorkspaceDepth || out.size() >= kMaxWorkspaceEntries) {
+  if (depth > kMaxWorkspaceDepth || out.size() >= entry_limit) {
     return;
   }
   std::error_code ec;
@@ -694,14 +695,31 @@ void scan_dir_recursive(const std::filesystem::path& root,
     return a.path().filename().string() < b.path().filename().string();
   });
 
-  for (const auto& entry : entries) {
-    if (out.size() >= kMaxWorkspaceEntries) {
-      break;
+  // At workspace root, reserve capacity for root-level files (e.g. README.md) so deep subdirectories never starve them.
+  std::size_t sub_limit = entry_limit;
+  if (depth == 0U) {
+    std::size_t root_files = 0U;
+    for (const auto& entry : entries) {
+      std::error_code file_ec;
+      if (!entry.is_directory(file_ec) && !file_ec) {
+        ++root_files;
+      }
     }
+    sub_limit = (entry_limit > root_files) ? (entry_limit - root_files) : 0U;
+  }
+
+  for (const auto& entry : entries) {
     std::error_code item_ec;
     const bool is_dir = entry.is_directory(item_ec);
     if (item_ec) {
       continue;
+    }
+    const std::size_t limit_for_entry = (depth == 0U && is_dir) ? sub_limit : entry_limit;
+    if (out.size() >= limit_for_entry) {
+      if (depth == 0U && is_dir) {
+        continue;
+      }
+      break;
     }
     const auto rel = std::filesystem::relative(entry.path(), root, item_ec);
     if (item_ec) {
@@ -720,15 +738,15 @@ void scan_dir_recursive(const std::filesystem::path& root,
         .depth = depth,
     });
     if (is_dir && depth < kMaxWorkspaceDepth) {
-      scan_dir_recursive(root, entry.path(), static_cast<std::uint8_t>(depth + 1U), out);
+      scan_dir_recursive(root, entry.path(), static_cast<std::uint8_t>(depth + 1U), sub_limit, out);
     }
   }
 }
 
 [[nodiscard]] std::vector<WorkspaceFileEntry> scan_workspace_entries(const std::filesystem::path& root) {
   std::vector<WorkspaceFileEntry> out;
-  out.reserve(128U);
-  scan_dir_recursive(root, root, 0U, out);
+  out.reserve(256U);
+  scan_dir_recursive(root, root, 0U, kMaxWorkspaceEntries, out);
   return out;
 }
 
@@ -2417,7 +2435,7 @@ void AgentBridge::seed_showcase_state() {
           .kind = ConversationKind::pinned,
           .subtitle = "6 members",
           .avatar_companion = CompanionId::pip,
-          .preview_text = "Pip: 15/15 C++26 test suites green · tag ready",
+          .preview_text = "Pip: 16/16 C++26 test suites green · tag ready",
           .time_label = "Fri",
           .unread_count = 0U,
           .members = {CompanionId::oran,
@@ -2535,7 +2553,7 @@ void AgentBridge::seed_showcase_state() {
           .cache_hit_pct = 99.2,
           .latency_ms = 1180U,
           .tool_name = "WorkspaceAudit",
-          .tool_summary = "15/15 suites green · 0 validation warnings · 68 MB RSS",
+          .tool_summary = "16/16 suites green · 0 validation warnings · 68 MB RSS",
           .turns_count = 1U,
           .status = "done",
       },
@@ -2631,7 +2649,7 @@ void AgentBridge::seed_showcase_state() {
                   "| :--- | :---: | ---: |\n"
                   "| SDF UI + Hatched Bars | 0.9 ms | Ready |\n"
                   "| FreeType2 CJK + Mono | 0.3 ms | Ready |\n"
-                  "| 3D PBR Companions (×6) | 0.5 ms | Verified |\n",
+                  "| 2D SDF Mascots (×6) | 0.5 ms | Verified |\n",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:22 PM",
@@ -2736,7 +2754,7 @@ void AgentBridge::seed_showcase_state() {
           .id = "rel-1",
           .is_user = false,
           .speaker = CompanionId::pip,
-          .text = "All 15 C++26 runtime test suites and `orangutan-desktop --validate` passed. Tag `v2.0.0` is staged "
+          .text = "All 16 C++26 test suites and `orangutan-desktop --validate` passed. Tag `v2.0.0` is staged "
                   "pending release checklist sign-off.",
           .timestamp_label = "02:15 PM",
           .date_group = "Today",
@@ -2769,7 +2787,7 @@ void AgentBridge::seed_showcase_state() {
                   .assignee = CompanionId::scout,
                   .title = "核查仓库与测试状态",
                   .status = "done",
-                  .detail = "15/15 核心测试通过 · 0 警告"},
+                  .detail = "16/16 核心测试通过 · 0 警告"},
       SubTaskCard{.id = "st2",
                   .assignee = CompanionId::fern,
                   .title = "起草 v2.0 发布清单",
@@ -2994,7 +3012,7 @@ void AgentBridge::seed_showcase_state() {
                    .due_at_ms = ts + 7200000LL,
                    .completed = false},
       ReminderView{.id = "r3",
-                   .title = "确认 15 个 C++26 单元测试与 Vulkan 校验全绿",
+                   .title = "确认 16 个 C++26 单元测试与 Vulkan 校验全绿",
                    .due_at_ms = ts - 1800000LL,
                    .completed = true},
   };
@@ -3056,7 +3074,7 @@ void AgentBridge::seed_showcase_state() {
           .tool_name = "ShellExec",
           .target = "xmake test -j4",
           .status = "done",
-          .output_excerpt = "15/15 test targets passed (100%)",
+          .output_excerpt = "16/16 test targets passed (100%)",
           .duration_ms = 4120U,
           .time_label = "03:19 PM",
           .agent = CompanionId::scout,

@@ -195,8 +195,25 @@ void append_broken_chunks(FontAtlas& atlas,
   const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
 
   for (const InlineSpan& span : spans) {
-    if (span.kind == InlineKind::soft_break || span.kind == InlineKind::hard_break) {
+    if (span.kind == InlineKind::hard_break ||
+        (span.kind == InlineKind::soft_break && md_style.soft_break_as_newline)) {
       atoms.push_back(FlowAtom{.kind = span.kind, .is_newline = true});
+      continue;
+    }
+    if (span.kind == InlineKind::soft_break) {
+      if (!atoms.empty() && !atoms.back().is_space && !atoms.back().is_newline) {
+        const float sw = atlas.measure_text(" ", font_size, base_style);
+        atoms.push_back(FlowAtom{
+            .kind = InlineKind::text,
+            .style = base_style,
+            .font_size = font_size,
+            .text = " ",
+            .url = {},
+            .width = sw,
+            .is_space = true,
+            .is_newline = false,
+        });
+      }
       continue;
     }
     if (span.text.empty()) {
@@ -414,9 +431,14 @@ void trim_trailing_space(FlowLine& line, FontAtlas& atlas) {
   float cur_w = 0.0F;
   float max_w = 0.0F;
   for (const InlineSpan& span : spans) {
-    if (span.kind == InlineKind::soft_break || span.kind == InlineKind::hard_break) {
+    if (span.kind == InlineKind::hard_break ||
+        (span.kind == InlineKind::soft_break && md_style.soft_break_as_newline)) {
       max_w = std::max(max_w, cur_w);
       cur_w = 0.0F;
+      continue;
+    }
+    if (span.kind == InlineKind::soft_break) {
+      cur_w += atlas.measure_text(" ", font_size, base_style);
       continue;
     }
     if (span.kind == InlineKind::inline_code) {
@@ -1202,6 +1224,7 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .block_spacing = 10.0F,
       .list_indent = 20.0F,
       .max_width = 680.0F,
+      .soft_break_as_newline = true,
       .text = theme.text,
       .muted = theme.muted,
       .link = theme.link,
@@ -1230,6 +1253,7 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .block_spacing = 9.0F,
       .list_indent = 18.0F,
       .max_width = 520.0F,
+      .soft_break_as_newline = true,
       .text = theme.bubble_user_text,
       .muted = hex(0xFFFFFF, 0.78F),
       .link = hex(0xFFFFFF, 0.96F),

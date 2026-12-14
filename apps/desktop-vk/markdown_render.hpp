@@ -51,6 +51,7 @@ struct MarkdownStyle {
   float block_spacing{10.0F};
   float list_indent{20.0F};
   float max_width{680.0F};
+  bool soft_break_as_newline{false};
 
   Color text{};
   Color muted{};

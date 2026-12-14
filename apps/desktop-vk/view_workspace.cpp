@@ -375,18 +375,21 @@ void render_memory_view(UiCtx& ctx,
 
   ctx.dl.divider(area.x, area.y + kHeaderHeight - 1.0F, area.w, th.line, 1.0F);
 
-  // Filter & Search Toolbar
+  const float outer_margin_x = std::clamp(area.w * 0.035F, 18.0F, 40.0F);
+  const float content_w = std::min(900.0F, std::max(260.0F, area.w - outer_margin_x * 2.0F - 10.0F));
+  const float content_x = area.x + (area.w - content_w) * 0.5F;
+
+  // Filter & Search Toolbar (aligned vertically to the notes list column below)
   const Rect bar_rect{area.x, area.y + kHeaderHeight, area.w, kToolbarHeight};
   ctx.dl.rect(bar_rect, 0.0F, th.surface);
 
   constexpr std::array<std::string_view, 3> kScopeFilters{"All", "Personal", "Shared"};
-  const float bar_inner_w = std::max(200.0F, area.w - pad_x * 2.0F);
-  const float seg_w = std::min(220.0F, bar_inner_w * 0.42F);
-  const float search_w = std::clamp(bar_inner_w - seg_w - 14.0F, 120.0F, 420.0F);
+  const float seg_w = std::min(220.0F, content_w * 0.42F);
+  const float search_w = std::max(120.0F, content_w - seg_w - 14.0F);
   const float ctrl_y = bar_rect.y + (kToolbarHeight - 32.0F) * 0.5F;
 
   draw_search_input(ctx,
-                    Rect{area.x + pad_x, ctrl_y, search_w, 32.0F},
+                    Rect{content_x, ctrl_y, search_w, 32.0F},
                     state.search_editor,
                     kMemSearchEditorId,
                     "Search memory notes...",
@@ -399,7 +402,7 @@ void render_memory_view(UiCtx& ctx,
 
   draw_segmented_control(
       ctx,
-      Rect{area.x + pad_x + search_w + 14.0F, ctrl_y + 1.0F, seg_w, 30.0F},
+      Rect{content_x + content_w - seg_w, ctrl_y + 1.0F, seg_w, 30.0F},
       kScopeFilters,
       std::clamp(state.scope_filter, 0, 2),
       [&state](int idx) { state.scope_filter = idx; },
@@ -415,10 +418,6 @@ void render_memory_view(UiCtx& ctx,
   }
 
   state.scroll.step(ctx.dt_sec);
-
-  const float outer_margin_x = std::clamp(area.w * 0.035F, 18.0F, 40.0F);
-  const float content_w = std::min(900.0F, std::max(260.0F, viewport.w - outer_margin_x * 2.0F - 10.0F));
-  const float content_x = viewport.x + (viewport.w - content_w) * 0.5F;
 
   ctx.push_clip(viewport);
 
@@ -551,7 +550,8 @@ void render_memory_view(UiCtx& ctx,
     cursor_y += empty_box.h + 20.0F;
   } else {
     // Single flat 1px hairline-bordered container with compact hairline-divided note rows.
-    const md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+    md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+    md_style.soft_break_as_newline = false;
     constexpr float kRowPadX = 18.0F;
     constexpr float kRowPadY = 14.0F;
     const float body_w = std::max(80.0F, content_w - kRowPadX * 2.0F);
@@ -1154,23 +1154,27 @@ void render_files_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Auto-select README.md or first readable file when nothing is selected yet.
+  // Auto-select root README.md first, then nested README.md, else first readable file.
   if (state.selected_path.empty() && !snap.workspace_files.empty()) {
+    std::string nested_readme;
     std::string fallback;
     for (const auto& entry : snap.workspace_files) {
       if (entry.is_dir) {
         continue;
       }
-      if (fallback.empty()) {
-        fallback = entry.rel_path;
-      }
-      if (to_lower_ascii(entry.name) == "readme.md") {
+      if (to_lower_ascii(entry.rel_path) == "readme.md") {
         state.selected_path = entry.rel_path;
         break;
       }
+      if (nested_readme.empty() && to_lower_ascii(entry.name) == "readme.md") {
+        nested_readme = entry.rel_path;
+      }
+      if (fallback.empty()) {
+        fallback = entry.rel_path;
+      }
     }
-    if (state.selected_path.empty() && !fallback.empty()) {
-      state.selected_path = std::move(fallback);
+    if (state.selected_path.empty()) {
+      state.selected_path = !nested_readme.empty() ? std::move(nested_readme) : std::move(fallback);
     }
   }
 
@@ -1473,7 +1477,8 @@ void render_files_view(UiCtx& ctx,
         const float md_w = std::min(840.0F, std::max(120.0F, pvp.w - md_pad * 2.0F - 12.0F));
         const float md_x = pvp.x + md_pad;
         const float md_y = pvp.y + 18.0F - state.preview_scroll.scroll_y;
-        const md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+        md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+        md_style.soft_break_as_newline = false;
         const float rendered_h = md::render_markdown(ctx, md_cache, state.cached_content, md_style, md_x, md_y, md_w);
         content_h = rendered_h + 44.0F;
       } else {

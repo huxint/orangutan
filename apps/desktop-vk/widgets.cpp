@@ -448,7 +448,11 @@ void draw_segmented_control(UiCtx& ctx,
   }
   const Theme& th = ctx.theme;
   const float track_r = std::min(rect.h * 0.5F, kRadiusPill);
-  ctx.dl.rect(rect, track_r, th.tab_track);
+  ctx.dl.rect(rect,
+              track_r,
+              th.tab_track,
+              th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
+              th.dark ? 1.0F : 0.0F);
 
   constexpr float kPad = 3.0F;
   const float inner_w = std::max(1.0F, rect.w - kPad * 2.0F);
@@ -482,8 +486,8 @@ void draw_segmented_control(UiCtx& ctx,
     const bool hovered = ctx.is_hovered(seg_rect);
 
     if (is_active) {
-      ctx.dl.shadow(seg_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.20F : 0.04F));
-      ctx.dl.rect(seg_rect, seg_r, th.surface, th.line_soft, 1.0F);
+      ctx.dl.shadow(seg_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.24F : 0.04F));
+      ctx.dl.rect(seg_rect, seg_r, th.dark ? th.raised : th.surface, th.dark ? th.line_strong : th.line_soft, 1.0F);
     } else if (hovered) {
       ctx.dl.rect(seg_rect, seg_r, th.hover.with_alpha(0.65F));
     }

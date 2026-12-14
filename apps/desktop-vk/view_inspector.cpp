@@ -195,6 +195,7 @@ struct BadgePalette {
 
 [[nodiscard]] md::MarkdownStyle compact_markdown_style(const Theme& th) noexcept {
   md::MarkdownStyle s = md::MarkdownStyle::for_agent(th);
+  s.soft_break_as_newline = false;
   s.base_font_size = 12.0F;
   s.code_font_size = 11.0F;
   s.paragraph_spacing = 5.0F;
@@ -254,7 +255,7 @@ void draw_tab_row(UiCtx& ctx,
     const bool hovered = ctx.is_hovered(seg);
 
     if (is_active) {
-      ctx.dl.rect(seg, seg_r, th.raised, th.line, 1.0F);
+      ctx.dl.rect(seg, seg_r, th.raised, th.dark ? th.line_strong : th.line, 1.0F);
     } else if (hovered) {
       ctx.dl.rect(seg, seg_r, th.hover.with_alpha(0.65F));
     }
@@ -295,7 +296,11 @@ float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewStat
   if (single_row_needed <= inner_w) {
     constexpr float kSingleH = 30.0F;
     const Rect track{area.x + kMarginX, y, strip_w, kSingleH};
-    ctx.dl.rect(track, 15.0F, th.tab_track);
+    ctx.dl.rect(track,
+                15.0F,
+                th.tab_track,
+                th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
+                th.dark ? 1.0F : 0.0F);
     draw_tab_row(ctx, track.inset(kPad, kPad), kInspectorTabs, state.active_tab, state, 11.0F);
     return kSingleH;
   }
@@ -304,7 +309,11 @@ float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewStat
   constexpr float kRowGap = 2.0F;
   constexpr float kTwoRowH = kPad * 2.0F + kRowH * 2.0F + kRowGap;
   const Rect track{area.x + kMarginX, y, strip_w, kTwoRowH};
-  ctx.dl.rect(track, 11.0F, th.tab_track);
+  ctx.dl.rect(track,
+              11.0F,
+              th.tab_track,
+              th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
+              th.dark ? 1.0F : 0.0F);
 
   const std::span<const TabSpec> all_tabs{kInspectorTabs};
   draw_tab_row(ctx,
@@ -1635,10 +1644,11 @@ void render_inspector_view(UiCtx& ctx,
   }();
 
   const float av_cy = area.y + 66.0F;
-  const bool is_dm = (active_conv != nullptr && active_conv->kind == ConversationKind::employee_dm &&
-                      active_conv->avatar_companion.has_value());
-  if (is_dm) {
+  const bool use_channel_icon =
+      (active_conv == nullptr || active_conv->kind == ConversationKind::channel || !active_conv->avatar_companion);
+  if (!use_channel_icon) {
     const CompanionId cid = *active_conv->avatar_companion;
+    const bool show_status = (active_conv->kind == ConversationKind::employee_dm);
     draw_avatar_companion(ctx,
                           area.center_x(),
                           av_cy,
@@ -1647,7 +1657,7 @@ void render_inspector_view(UiCtx& ctx,
                           snap.active_mood,
                           cbs.animate_companions,
                           0.0F,
-                          true,
+                          show_status,
                           status_for_companion(snap, cid));
   } else {
     draw_avatar_channel(ctx, area.center_x(), av_cy, 52.0F, false);

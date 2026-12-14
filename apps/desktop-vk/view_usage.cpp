@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -150,13 +151,13 @@ struct LegendEntry {
 };
 
 [[nodiscard]] std::vector<LegendEntry>
-build_legend_entries(FontAtlas& atlas, const Theme& th, const UsageRangeSeries& series) {
+build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsageSummary* const> agents) {
   std::vector<LegendEntry> items;
   items.reserve(kMaxLegendAgents + 2U);
 
-  const std::size_t shown = std::min(series.agents.size(), kMaxLegendAgents);
+  const std::size_t shown = std::min(agents.size(), kMaxLegendAgents);
   for (std::size_t i = 0U; i < shown; ++i) {
-    const auto& agent = series.agents[i];
+    const auto& agent = *agents[i];
     const float tw = atlas.measure_text(agent.agent_name, 11.5F, FontStyle::regular);
     items.push_back(LegendEntry{
         .label = agent.agent_name,
@@ -165,8 +166,8 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, const UsageRangeSeries& 
         .width = 8.0F + 6.0F + tw,
     });
   }
-  if (series.agents.size() > kMaxLegendAgents) {
-    std::string others = std::format("{} others", series.agents.size() - kMaxLegendAgents);
+  if (agents.size() > kMaxLegendAgents) {
+    std::string others = std::format("{} others", agents.size() - kMaxLegendAgents);
     const float tw = atlas.measure_text(others, 11.5F, FontStyle::regular);
     items.push_back(LegendEntry{
         .label = std::move(others),
@@ -516,16 +517,31 @@ void render_usage_view(UiCtx& ctx,
   const float content_w = std::min(kMaxContentWidth, std::max(260.0F, viewport.w - outer_margin_x * 2.0F - 10.0F));
   const float content_x = viewport.x + (viewport.w - content_w) * 0.5F;
 
+  // Sort agents for active metric (descending by cost in Cost mode, tokens in Tokens mode).
+  std::vector<const AgentUsageSummary*> sorted_agents;
+  sorted_agents.reserve(series.agents.size());
+  for (const auto& agent : series.agents) {
+    sorted_agents.push_back(&agent);
+  }
+  if (is_cost) {
+    std::ranges::sort(sorted_agents, [](const AgentUsageSummary* a, const AgentUsageSummary* b) {
+      if (a->total_cost_usd != b->total_cost_usd) {
+        return a->total_cost_usd > b->total_cost_usd;
+      }
+      return a->total_tokens > b->total_tokens;
+    });
+  }
+
   // Build global companion stacking order (largest aggregate agent at bottom of each bar).
   std::array<std::size_t, 6> stack_rank{0U, 1U, 2U, 3U, 4U, 5U};
-  for (std::size_t i = 0U; i < series.agents.size(); ++i) {
-    const auto idx = static_cast<std::size_t>(series.agents[i].companion_id);
+  for (std::size_t i = 0U; i < sorted_agents.size(); ++i) {
+    const auto idx = static_cast<std::size_t>(sorted_agents[i]->companion_id);
     if (idx < stack_rank.size()) {
       stack_rank[idx] = i;
     }
   }
 
-  const std::vector<LegendEntry> legend_items = build_legend_entries(ctx.atlas, th, series);
+  const std::vector<LegendEntry> legend_items = build_legend_entries(ctx.atlas, th, sorted_agents);
   const float inner_w = std::max(120.0F, content_w - kCardPadX * 2.0F);
   const float legend_h = measure_legend_height(legend_items, inner_w);
 
@@ -686,7 +702,7 @@ void render_usage_view(UiCtx& ctx,
     }
 
     // X-axis date ticks (collision-free spacing).
-    float last_tick_right = plot_rect.x - 100.0F;
+    float last_tick_right_x = plot_rect.x - 100.0F;
     const float tick_y = plot_rect.y + plot_rect.h + 5.0F;
     for (std::size_t i = 0U; i < bucket_count; ++i) {
       const auto& tick = series.buckets[i].date_tick;
@@ -697,11 +713,11 @@ void render_usage_view(UiCtx& ctx,
       const float center_x = plot_rect.x + (static_cast<float>(i) + 0.5F) * slot_w;
       const float tx =
           std::clamp(center_x - tw * 0.5F, plot_rect.x, std::max(plot_rect.x, plot_rect.x + plot_rect.w - tw));
-      if (tx < last_tick_right + 10.0F) {
+      if (tx < last_tick_right_x + 12.0F) {
         continue;
       }
       ctx.atlas.draw_text(ctx.dl, tx, tick_y, tick, 11.0F, th.muted, FontStyle::regular);
-      last_tick_right = tx + tw;
+      last_tick_right_x = tx + tw;
     }
   }
 
@@ -763,8 +779,8 @@ void render_usage_view(UiCtx& ctx,
     const float spark_x = cx + left_col_w + 12.0F;
     const float spark_w = std::max(40.0F, inner_w - left_col_w - right_col_w - 24.0F);
 
-    for (std::size_t r = 0U; r < series.agents.size(); ++r) {
-      const AgentUsageSummary& row = series.agents[r];
+    for (std::size_t r = 0U; r < sorted_agents.size(); ++r) {
+      const AgentUsageSummary& row = *sorted_agents[r];
       if (r > 0U) {
         ctx.dl.divider(cx, ay, inner_w, th.line_soft, 1.0F);
       }
@@ -787,10 +803,10 @@ void render_usage_view(UiCtx& ctx,
                                      std::max(24.0F, left_col_w - 32.0F),
                                      true);
 
-      // Middle: shared-scale vertical-bar sparkline
+      // Middle: shared-scale vertical-bar sparkline (optically lifted ~3px to align with row text & totals)
       const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
-      constexpr float kSparkH = 24.0F;
-      const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F;
+      constexpr float kSparkH = 22.0F;
+      const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
       ctx.dl.divider(spark_x, spark_bottom, spark_w, th.line_soft.with_alpha(0.75F), 1.0F);
 
       if (!spark.empty()) {

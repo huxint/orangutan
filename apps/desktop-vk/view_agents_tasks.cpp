@@ -849,14 +849,15 @@ void render_tasks_view(UiCtx& ctx,
     ctx.desired_cursor = CursorKind::ew_resize;
   }
 
-  const Rect left_vp{body_rect.x, body_rect.y, std::max(40.0F, left_w - 3.0F), body_rect.h};
+  const float flush_left_w = std::max(40.0F, splitter_x - body_rect.x);
+  const Rect left_vp{body_rect.x, body_rect.y, flush_left_w, body_rect.h};
   const Rect right_pane{splitter_x + 1.0F,
                         body_rect.y,
                         std::max(0.0F, body_rect.x + body_rect.w - (splitter_x + 1.0F)),
                         body_rect.h};
 
   // Subtle tonal split: whisper-cool sidebar tone on left list, crisp pure surface on right detail.
-  ctx.dl.rect(Rect{body_rect.x, body_rect.y, left_w, body_rect.h}, 0.0F, th.dark ? th.rail : th.bg);
+  ctx.dl.rect(left_vp, 0.0F, th.dark ? th.rail : th.bg);
   ctx.dl.rect(right_pane, 0.0F, th.surface);
 
   // -------------------------------------------------------------------------
@@ -866,7 +867,7 @@ void render_tasks_view(UiCtx& ctx,
   ctx.push_clip(left_vp);
 
   const float list_x = left_vp.x;
-  const float list_w = std::max(120.0F, left_vp.w - 8.0F);
+  const float list_w = std::max(120.0F, left_vp.w - 12.0F);
   float ly = left_vp.y - state.scroll.scroll_y;
   const float list_start_y = ly;
 
@@ -1291,7 +1292,8 @@ void render_tasks_view(UiCtx& ctx,
           sel.detail_markdown.empty()
               ? std::string_view{"*No extended Markdown notes recorded for this coding thread yet.*"}
               : std::string_view{sel.detail_markdown};
-      const md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+      md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+      md_style.soft_break_as_newline = false;
       const float rendered_h = md::render_markdown(ctx, md_cache, detail_md, md_style, md_x, my, md_w);
       my += rendered_h + 24.0F;
 
