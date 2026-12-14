@@ -23,7 +23,7 @@ review as an initial dependency. `make ci` checks manifest/document agreement.
 
 ## Opt-In Pure-Vulkan Native Desktop (`orangutan-desktop`)
 
-`apps/desktop-vk/` links directly to system desktop libraries (not pulled into default builds or `oran-*` libraries) and embeds compiled SPIR-V shaders with zero external image assets:
+`apps/desktop-vk/` links directly to system desktop libraries (not pulled into default builds or `oran-*` libraries), embeds compiled SPIR-V shaders and subsetted OFL-1.1 variable vector fonts (`Inter 4.1` upright/italic + `JetBrains Mono 2.304`, ~1.25 MB via C++26 `#embed` under `apps/desktop-vk/fonts/`), and uses zero external bitmap image assets:
 
 | System Library | Purpose | License |
 | --- | --- | --- |

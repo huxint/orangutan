@@ -20,6 +20,7 @@ target("orangutan-desktop")
     set_default(false)
     add_includedirs(path.join(root, "include"), path.join(root, "apps/personal"))
     add_sysincludedirs("/usr/include/freetype2", "/usr/include/libpng16")
+    add_cxxflags("--embed-dir=" .. path.join(root, "apps/desktop-vk/fonts"), { force = true })
     add_files(
         path.join(root, "apps/desktop-vk/*.cpp"),
         path.join(root, "apps/personal/local_provider.cpp"),

@@ -4,8 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
-#include <initializer_list>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +12,9 @@
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
+
+#include "embedded_fonts.hpp"
 
 namespace orangutan::vkui {
 namespace {
@@ -103,26 +105,44 @@ struct FontMatch {
   return result;
 }
 
-[[nodiscard]] FontMatch pick_font(std::initializer_list<const char*> direct_paths, const char* fc_pattern) {
-  for (const char* path : direct_paths) {
-    if (std::filesystem::exists(path)) {
-      return FontMatch{path, 0};
-    }
+void apply_var_axes(FT_Library ft, FT_Face face, float weight, float opsz) {
+  if (ft == nullptr || face == nullptr) {
+    return;
   }
-  return query_fontconfig(fc_pattern);
+  FT_MM_Var* mm = nullptr;
+  if (FT_Get_MM_Var(face, &mm) != 0 || mm == nullptr) {
+    return;
+  }
+  std::vector<FT_Fixed> coords(mm->num_axis);
+  for (FT_UInt i = 0U; i < mm->num_axis; ++i) {
+    const FT_Var_Axis& axis = mm->axis[i];
+    FT_Fixed val = axis.def;
+    if (axis.tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+      val = static_cast<FT_Fixed>(std::lround(weight * 65536.0F));
+    } else if (axis.tag == FT_MAKE_TAG('o', 'p', 's', 'z') && opsz > 0.0F) {
+      val = static_cast<FT_Fixed>(std::lround(opsz * 65536.0F));
+    }
+    coords[i] = std::clamp(val, axis.minimum, axis.maximum);
+  }
+  FT_Set_Var_Design_Coordinates(face, static_cast<FT_UInt>(coords.size()), coords.data());
+  FT_Done_MM_Var(ft, mm);
 }
 
-[[nodiscard]] FontMatch pick_cjk_font(const char* fc_pattern, std::initializer_list<const char*> fallback_paths) {
-  // Query Fontconfig first so TTC collections (e.g. NotoSansCJK-*.ttc) resolve exact SC subface index.
-  if (auto matched = query_fontconfig(fc_pattern); !matched.path.empty()) {
-    return matched;
+[[nodiscard]] constexpr float weight_for_style(FontStyle style) noexcept {
+  switch (style) {
+    case FontStyle::regular:
+    case FontStyle::italic:
+    case FontStyle::mono:
+      return 400.0F;
+    case FontStyle::medium:
+      return 500.0F;
+    case FontStyle::semibold:
+      return 600.0F;
+    case FontStyle::bold:
+    case FontStyle::bold_italic:
+      return 700.0F;
   }
-  for (const char* path : fallback_paths) {
-    if (std::filesystem::exists(path)) {
-      return FontMatch{path, 0};
-    }
-  }
-  return {};
+  return 400.0F;
 }
 
 }  // namespace
@@ -130,11 +150,13 @@ struct FontMatch {
 struct FontAtlas::Impl {
   FT_Library ft{nullptr};
 
-  // Primary faces per FontStyle
+  // Primary embedded faces per FontStyle (Inter text opsz=14, plus JetBrains Mono).
   std::array<FT_Face, 7> primary{};
-  // Matching CJK fallback faces per FontStyle (preserves weight & slant for CJK!)
+  // Lazy-created Inter display optical-size faces (opsz=32) used when px >= 20.
+  std::array<FT_Face, 6> primary_display{};
+  // Matching CJK fallback faces per FontStyle (system Noto Sans CJK SC via Fontconfig).
   std::array<FT_Face, 7> cjk_fallback{};
-  // Extra Unicode symbol fallback (arrows, checkmarks, technical symbols)
+  // Extra Unicode symbol fallback (arrows, checkmarks, technical symbols) via Fontconfig.
   FT_Face symbol_fallback{nullptr};
 
   // Deduped ownership list so shared faces are only released once.
@@ -157,6 +179,42 @@ struct FontAtlas::Impl {
     return face;
   }
 
+  FT_Face load_memory_face(std::span<const std::byte> data, float weight, float opsz) {
+    if (data.empty() || ft == nullptr) {
+      return nullptr;
+    }
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(ft,
+                           reinterpret_cast<const FT_Byte*>(data.data()),
+                           static_cast<FT_Long>(data.size()),
+                           0,
+                           &face) != 0 ||
+        face == nullptr) {
+      return nullptr;
+    }
+    apply_var_axes(ft, face, weight, opsz);
+    owned_faces.push_back(face);
+    return face;
+  }
+
+  FT_Face primary_for(FontStyle style, std::uint32_t px) {
+    const auto idx = static_cast<std::size_t>(style);
+    if (idx >= primary.size()) {
+      return nullptr;
+    }
+    if (px >= 20U && idx < primary_display.size()) {
+      if (primary_display[idx] == nullptr) {
+        const bool is_italic = (style == FontStyle::italic || style == FontStyle::bold_italic);
+        const auto data = is_italic ? embedded_fonts::inter_variable_italic() : embedded_fonts::inter_variable();
+        primary_display[idx] = load_memory_face(data, weight_for_style(style), 32.0F);
+      }
+      if (primary_display[idx] != nullptr) {
+        return primary_display[idx];
+      }
+    }
+    return primary[idx];
+  }
+
   void shutdown() {
     for (FT_Face f : owned_faces) {
       if (f != nullptr) {
@@ -165,6 +223,7 @@ struct FontAtlas::Impl {
     }
     owned_faces.clear();
     primary.fill(nullptr);
+    primary_display.fill(nullptr);
     cjk_fallback.fill(nullptr);
     symbol_fallback = nullptr;
     if (ft != nullptr) {
@@ -212,89 +271,29 @@ bool FontAtlas::init(float dpr, std::uint32_t max_texture_dim) {
     return false;
   }
 
-  // Discover crisp UI Sans faces across weights & italics (consistent Noto Sans / Inter / Open Sans family).
-  FT_Face sans_reg = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-          "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
-          "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-      },
-      "Noto Sans:weight=regular"));
-  if (sans_reg == nullptr) {
-    sans_reg = impl_->load_face(query_fontconfig("sans-serif:weight=regular"));
+  // Load embedded Inter 4.1 variable faces (text opsz=14) and JetBrains Mono 2.304 variable face.
+  const auto inter_up = embedded_fonts::inter_variable();
+  const auto inter_it = embedded_fonts::inter_variable_italic();
+  const auto jbm = embedded_fonts::jetbrains_mono_variable();
+
+  FT_Face sans_reg = impl_->load_memory_face(inter_up, 400.0F, 14.0F);
+  FT_Face sans_med = impl_->load_memory_face(inter_up, 500.0F, 14.0F);
+  FT_Face sans_semi = impl_->load_memory_face(inter_up, 600.0F, 14.0F);
+  FT_Face sans_bold = impl_->load_memory_face(inter_up, 700.0F, 14.0F);
+  FT_Face sans_italic = impl_->load_memory_face(inter_it, 400.0F, 14.0F);
+  FT_Face sans_bold_italic = impl_->load_memory_face(inter_it, 700.0F, 14.0F);
+  FT_Face mono = impl_->load_memory_face(jbm, 400.0F, 0.0F);
+
+  // Weight-matched system CJK fallback faces via Fontconfig (TTC subface index resolved automatically).
+  FT_Face cjk_reg = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=regular"));
+  FT_Face cjk_med = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=medium"));
+  FT_Face cjk_bold = impl_->load_face(query_fontconfig("Noto Sans CJK SC:weight=bold"));
+
+  // System Unicode symbol fallback for symbols outside the embedded Latin/symbol subset.
+  impl_->symbol_fallback = impl_->load_face(query_fontconfig("Noto Sans Symbols 2:weight=regular"));
+  if (impl_->symbol_fallback == nullptr) {
+    impl_->symbol_fallback = impl_->load_face(query_fontconfig("Noto Sans Symbols:weight=regular"));
   }
-
-  FT_Face sans_med = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-Medium.ttf",
-          "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
-      },
-      "Noto Sans:weight=medium"));
-  FT_Face sans_semi = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
-          "/usr/share/fonts/noto/NotoSans-Medium.ttf",
-          "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
-      },
-      "Noto Sans:weight=semibold"));
-  FT_Face sans_bold = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-          "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
-      },
-      "Noto Sans:weight=bold"));
-  FT_Face sans_italic = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-Italic.ttf",
-          "/usr/share/fonts/TTF/OpenSans-Italic.ttf",
-          "/usr/share/fonts/Adwaita/AdwaitaSans-Italic.ttf",
-      },
-      "Noto Sans:weight=regular:slant=italic"));
-  FT_Face sans_bold_italic = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
-          "/usr/share/fonts/TTF/OpenSans-BoldItalic.ttf",
-      },
-      "Noto Sans:weight=bold:slant=italic"));
-
-  FT_Face mono = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
-          "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
-          "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
-          "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
-      },
-      "monospace:weight=regular"));
-
-  // Weight-matched CJK fallback faces for crisp Chinese / Japanese / Korean in every style.
-  FT_Face cjk_reg =
-      impl_->load_face(pick_cjk_font("Noto Sans CJK SC:weight=regular",
-                                     {
-                                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-                                         "/usr/share/fonts/harmonyos-sans/HarmonyOS_Sans_SC.ttf",
-                                         "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Regular.otf",
-                                     }));
-  FT_Face cjk_med =
-      impl_->load_face(pick_cjk_font("Noto Sans CJK SC:weight=medium",
-                                     {
-                                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Medium.ttc",
-                                         "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Medium.otf",
-                                     }));
-  FT_Face cjk_bold =
-      impl_->load_face(pick_cjk_font("Noto Sans CJK SC:weight=bold",
-                                     {
-                                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-                                         "/usr/share/fonts/adobe-source-han-sans/SourceHanSansCN-Bold.otf",
-                                     }));
-
-  // Optional Unicode symbol fallback for UI glyphs like arrows, checkmarks, box-drawing.
-  impl_->symbol_fallback = impl_->load_face(pick_font(
-      {
-          "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
-          "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf",
-          "/usr/share/fonts/TTF/DejaVuSans.ttf",
-      },
-      "Noto Sans Symbols:weight=regular"));
 
   if (sans_reg == nullptr) {
     sans_reg = cjk_reg;
@@ -369,8 +368,7 @@ FontMetrics FontAtlas::metrics(float size_pt, FontStyle style) {
   m.x_height = size_pt * 0.53F;
   m.line_height = size_pt * 1.48F;
 
-  const auto idx = static_cast<std::size_t>(style);
-  FT_Face face = (impl_ && idx < impl_->primary.size()) ? impl_->primary[idx] : nullptr;
+  FT_Face face = impl_ ? impl_->primary_for(style, px) : nullptr;
   if (face != nullptr) {
     FT_Set_Pixel_Sizes(face, 0U, px);
     const float asc = static_cast<float>(face->size->metrics.ascender) / 64.0F / dpr_;
@@ -415,7 +413,7 @@ const GlyphEntry* FontAtlas::get_glyph(FontStyle style, std::uint32_t px_size, c
   }
 
   const auto idx = static_cast<std::size_t>(style);
-  FT_Face primary = (impl_ && idx < impl_->primary.size()) ? impl_->primary[idx] : nullptr;
+  FT_Face primary = impl_ ? impl_->primary_for(style, px_size) : nullptr;
   FT_Face cjk = (impl_ && idx < impl_->cjk_fallback.size()) ? impl_->cjk_fallback[idx] : nullptr;
 
   FT_Face chosen = primary;

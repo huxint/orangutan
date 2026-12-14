@@ -17,7 +17,8 @@ Orangutan ships a single, zero-browser **pure C++26 + Vulkan 1.0** native deskto
 | --- | --- |
 | `shaders/ui.vert`, `shaders/ui.frag`, `shaders_spv.hpp` | Single-pass instanced 2D analytical UI + icon SDF + diagonal hatch + FreeType2 R8 glyph shader embedded as SPIR-V. |
 | `vk_abi.hpp`, `vk_renderer.hpp/.cpp` | Pure Vulkan 1.0 + `VK_KHR_swapchain` renderer with dynamic `libvulkan` loading, 2 frames in flight, optional `VK_LAYER_KHRONOS_validation`, and 2-pass headless offscreen PNG capture (`--screenshot`). |
-| `font_atlas.hpp/.cpp` | FreeType2 + Fontconfig dynamic R8 glyph atlas with Regular/Medium/Semibold/Bold/Italic/Mono weights, CJK fallback, UTF-8 wrapping, and caret hit-testing. |
+| `embedded_fonts.hpp/.cpp`, `fonts/` | C++26 `#embed`-bundled subsetted variable fonts (`Inter 4.1` upright/italic + `JetBrains Mono 2.304`, OFL-1.1). Regenerated with `pyftsubset --unicodes="U+0020-024F,U+0370-04FF,U+1E00-1EFF,U+2000-27BF" --layout-features="tnum,kern,case,ccmp,locl,mark,mkmk,cv11,zero,ss01,calt,liga" --name-IDs='*'`. |
+| `font_atlas.hpp/.cpp` | FreeType2 + Fontconfig dynamic R8 glyph atlas over embedded Inter/JetBrains Mono variable faces (optical-size opsz=14/32 + weight axes) with system CJK/symbol fallback, UTF-8 wrapping, and caret hit-testing. |
 | `theme.hpp`, `motion.hpp`, `primitives.hpp/.cpp` | Flat minimalist light/dark theme tokens, `Spring1D`/`MotionStore`/`lerp_theme` physics engine, 2D analytical SDF `DrawList`, single-pass SDF vector icon dispatch, and animated 2D vector mascot renderer. |
 | `text_editor.hpp/.cpp`, `widgets.hpp/.cpp` | Pure UTF-8 multi-line `TextEditor`, clip-intersected Z-ordered `UiCtx`, spring-animated segmented controls/toggles/scrollbars/buttons, search inputs, tooltips, and toast overlays. |
 | `markdown_ast.hpp/.cpp`, `markdown_render.hpp/.cpp` | GFM Markdown parser, multi-language syntax tokenizer, and cached Vulkan Markdown renderer. |
