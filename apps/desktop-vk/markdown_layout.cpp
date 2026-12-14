@@ -130,6 +130,9 @@ void hash_block(HashPair& h, const BlockNode& block) noexcept {
           for (const auto& child : node.blocks) {
             hash_block(h, child);
           }
+        } else if constexpr (std::is_same_v<T, MathBlock>) {
+          h.mix_bytes(node.tex);
+          h.mix_u64(node.closed ? 1U : 0U);
         }
       },
       block.value);
@@ -145,6 +148,7 @@ void hash_block(HashPair& h, const BlockNode& block) noexcept {
     case InlineKind::bold_italic:
       return FontStyle::bold_italic;
     case InlineKind::inline_code:
+    case InlineKind::math_inline:
       return FontStyle::mono;
     case InlineKind::link:
     case InlineKind::footnote_ref:
@@ -1575,6 +1579,29 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           merge_child_block(out, body, pw, 0.0F);
           out.width = pw + body.width;
           out.height = std::max(lh, body.height);
+          return out;
+        } else if constexpr (std::is_same_v<T, MathBlock>) {
+          // Placeholder layout until M5 wires the native TeX box-model engine.
+          LaidBlock out{};
+          const float pt = style.code_font_size;
+          const FontMetrics fm = measurer.metrics(pt, FontStyle::mono);
+          const float lh = std::max(fm.line_height, pt * 1.48F);
+          const float w = measurer.advance(node.tex, pt, FontStyle::mono);
+          out.plain = node.tex;
+          out.runs.push_back(LaidRun{
+              .box = Rect{12.0F, 8.0F, w, lh},
+              .baseline = 8.0F + fm.baseline_offset_for_center(lh),
+              .pt = pt,
+              .font = FontStyle::mono,
+              .role = RunRole::text,
+              .color = style.text,
+              .text = node.tex,
+              .plain_begin = 0U,
+              .plain_end = static_cast<std::uint32_t>(node.tex.size()),
+              .selectable = true,
+          });
+          out.width = std::min(eff_w, w + 24.0F);
+          out.height = lh + 16.0F;
           return out;
         }
       },

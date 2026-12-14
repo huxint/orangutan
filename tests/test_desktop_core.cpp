@@ -1703,6 +1703,103 @@ TEST_CASE("Markdown AST parses setext headings, GFM alerts, footnotes, and strea
   }
 }
 
+TEST_CASE("Markdown AST extracts inline and display math safely while protecting currency and streaming",
+          "[unit][desktop-core][markdown][math]") {
+  SECTION("Pandoc single-dollar rules protect currency and escaped dollars while allowing real inline math") {
+    const auto currency = md::parse_inlines("Price is $5 and $10, or $5.00 to $10.00.");
+    REQUIRE(std::ranges::none_of(currency, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
+    REQUIRE(md::plain_text(currency) == "Price is $5 and $10, or $5.00 to $10.00.");
+
+    const auto escaped = md::parse_inlines("Literal \\$x\\$ not math.");
+    REQUIRE(std::ranges::none_of(escaped, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
+    REQUIRE(md::plain_text(escaped) == "Literal $x$ not math.");
+
+    // Currency followed by valid inline math on the same line must still parse the math and ignore underscores inside.
+    const auto mixed = md::parse_inlines("Budget $50, solve $x_1 + x_2 = 1$ and \\(\\alpha + \\beta\\).");
+    std::vector<std::string> math_spans;
+    for (const auto& s : mixed) {
+      if (s.kind == md::InlineKind::math_inline) {
+        math_spans.push_back(s.text);
+      }
+      REQUIRE(s.kind != md::InlineKind::italic);
+    }
+    REQUIRE(math_spans == std::vector<std::string>{"x_1 + x_2 = 1", "\\alpha + \\beta"});
+  }
+
+  SECTION("Inline math protects asterisks inside emphasis and pipes inside GFM tables") {
+    const auto emph = md::parse_inlines("**Compute $a * b$ now**");
+    REQUIRE(std::ranges::any_of(emph, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::math_inline && s.text == "a * b";
+    }));
+    REQUIRE(std::ranges::any_of(emph, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::bold && s.text.contains("Compute");
+    }));
+
+    const md::Document tdoc = md::parse("| Metric | Formula |\n| --- | --- |\n| L2 | $\\|x\\|_2$ |\n");
+    REQUIRE(tdoc.blocks.size() == 1U);
+    const auto* tbl = tdoc.blocks[0].as<md::Table>();
+    REQUIRE(tbl != nullptr);
+    REQUIRE(tbl->rows.size() == 1U);
+    REQUIRE(tbl->rows[0].size() == 2U);
+    REQUIRE(std::ranges::any_of(tbl->rows[0][1], [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::math_inline && s.text == "\\|x\\|_2";
+    }));
+  }
+
+  SECTION("Display math supports $$, \\[...\\], and fenced math blocks while distinguishing inline $$") {
+    const md::Document doc = md::parse(
+        "$$E = mc^2$$\n\n"
+        "$$\n"
+        "a^2 + b^2 = c^2\n"
+        "$$\n\n"
+        "\\[\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}\\]\n\n"
+        "```math\n"
+        "\\det(A - \\lambda I) = 0\n"
+        "```\n\n"
+        "$$x+1$$ stays inline when followed by prose.\n");
+    REQUIRE(doc.blocks.size() == 5U);
+    for (std::size_t i = 0; i < 4U; ++i) {
+      const auto* mb = doc.blocks[i].as<md::MathBlock>();
+      REQUIRE(mb != nullptr);
+      REQUIRE(mb->closed);
+    }
+    REQUIRE(doc.blocks[0].as<md::MathBlock>()->tex == "E = mc^2");
+    REQUIRE(doc.blocks[1].as<md::MathBlock>()->tex == "a^2 + b^2 = c^2");
+    REQUIRE(doc.blocks[2].as<md::MathBlock>()->tex == "\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}");
+    REQUIRE(doc.blocks[3].as<md::MathBlock>()->tex == "\\det(A - \\lambda I) = 0");
+
+    const auto* p = doc.blocks[4].as<md::Paragraph>();
+    REQUIRE(p != nullptr);
+    REQUIRE(p->spans.size() >= 2U);
+    REQUIRE(p->spans[0].kind == md::InlineKind::math_inline);
+    REQUIRE(p->spans[0].text == "x+1");
+  }
+
+  SECTION("Streaming keeps unclosed inline $ literal and emits unclosed MathBlock for $$ and \\[") {
+    const md::Document inline_open = md::parse("Partial $x + \\frac{1", {.streaming = true});
+    REQUIRE(inline_open.blocks.size() == 1U);
+    const auto* p = inline_open.blocks[0].as<md::Paragraph>();
+    REQUIRE(p != nullptr);
+    REQUIRE(std::ranges::none_of(p->spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::math_inline;
+    }));
+    REQUIRE(md::plain_text(p->spans) == "Partial $x + \\frac{1");
+
+    const md::Document block_open = md::parse("Intro\n$$\n\\sum_{i=1}^n", {.streaming = true});
+    REQUIRE(block_open.blocks.size() == 2U);
+    const auto* mb = block_open.blocks[1].as<md::MathBlock>();
+    REQUIRE(mb != nullptr);
+    REQUIRE_FALSE(mb->closed);
+    REQUIRE(mb->tex == "\\sum_{i=1}^n");
+
+    const md::Document bracket_open = md::parse("\\[\n\\int_0^1 f(x)\\,dx", {.streaming = true});
+    REQUIRE(bracket_open.blocks.size() == 1U);
+    const auto* mb2 = bracket_open.blocks[0].as<md::MathBlock>();
+    REQUIRE(mb2 != nullptr);
+    REQUIRE_FALSE(mb2->closed);
+  }
+}
+
 TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary across rich documents",
           "[unit][desktop-core][markdown][streaming]") {
   const std::string corpus =
@@ -1725,6 +1822,17 @@ TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary ac
       "Subheading\n"
       "---\n\n"
       "Final paragraph with [link](https://oran.dev) and ~~strike~~.\n\n"
+      "Inline math $x_1 + x_2 = \\alpha$ and \\(\\beta^2\\), plus $5 and $10 currency.\n\n"
+      "$$E = mc^2$$\n\n"
+      "$$\n"
+      "\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n"
+      "$$\n\n"
+      "\\[\n"
+      "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n"
+      "\\]\n\n"
+      "```math\n"
+      "A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n"
+      "```\n\n"
       "[^1]: Benchmarked on 1440x900 release build.\n";
 
   // Collect every valid UTF-8 codepoint boundary in `corpus`.

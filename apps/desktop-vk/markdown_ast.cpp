@@ -1560,6 +1560,71 @@ find_matching_backticks(std::string_view text, std::size_t from, std::size_t run
   return std::string_view::npos;
 }
 
+/// Find closing single `$` following Pandoc/GitHub inline math rules (protects currency like "$5 and $10").
+[[nodiscard]] std::size_t find_closing_inline_dollar(std::string_view text, std::size_t open_pos) noexcept {
+  if (open_pos + 2 >= text.size() || text[open_pos] != '$' || text[open_pos + 1] == '$') {
+    return std::string_view::npos;
+  }
+  const char after_open = text[open_pos + 1];
+  if (after_open == ' ' || after_open == '\t' || after_open == '\n' || after_open == '\r') {
+    return std::string_view::npos;
+  }
+  std::size_t j = open_pos + 1;
+  while (j < text.size()) {
+    if (text[j] == '\\' && j + 1 < text.size()) {
+      j += 2;
+      continue;
+    }
+    if (text[j] == '$') {
+      // Unescaped `$` inside inline math is invalid: either this closes the span or the opener is literal currency.
+      if (j + 1 < text.size() && text[j + 1] == '$') {
+        return std::string_view::npos;
+      }
+      const char before_close = text[j - 1];
+      const bool prev_ws = (before_close == ' ' || before_close == '\t' || before_close == '\n' || before_close == '\r');
+      const bool next_digit = (j + 1 < text.size() && is_ascii_digit(text[j + 1]));
+      if (j > open_pos + 1 && !prev_ws && !next_digit) {
+        return j;
+      }
+      return std::string_view::npos;
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
+/// Find closing unescaped `$$` starting from `from`.
+[[nodiscard]] std::size_t find_closing_double_dollar(std::string_view text, std::size_t from) noexcept {
+  std::size_t j = from;
+  while (j + 1 < text.size()) {
+    if (text[j] == '\\' && j + 1 < text.size()) {
+      j += 2;
+      continue;
+    }
+    if (text[j] == '$' && text[j + 1] == '$') {
+      return j;
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
+/// Find closing unescaped `\)` starting from `from` (respecting `\\` pairs).
+[[nodiscard]] std::size_t find_closing_paren_math(std::string_view text, std::size_t from) noexcept {
+  std::size_t j = from;
+  while (j + 1 < text.size()) {
+    if (text[j] == '\\') {
+      if (text[j + 1] == ')') {
+        return j;
+      }
+      j += 2;
+      continue;
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
 [[nodiscard]] bool is_intraword_underscore(std::string_view text, std::size_t pos, std::size_t len) noexcept {
   const bool left_word = pos > 0 && is_ascii_alnum(text[pos - 1]);
   const bool right_word = (pos + len) < text.size() && is_ascii_alnum(text[pos + len]);
@@ -1586,6 +1651,21 @@ find_matching_backticks(std::string_view text, std::size_t from, std::size_t run
       }
       i += ticks;
       continue;
+    }
+    if (text[i] == '$') {
+      if (i + 1 < text.size() && text[i + 1] == '$') {
+        const std::size_t close = find_closing_double_dollar(text, i + 2);
+        if (close != std::string_view::npos) {
+          i = close + 2;
+          continue;
+        }
+      } else {
+        const std::size_t close = find_closing_inline_dollar(text, i);
+        if (close != std::string_view::npos) {
+          i = close + 1;
+          continue;
+        }
+      }
     }
     if (text[i] == marker) {
       std::size_t run = 0;
@@ -1645,6 +1725,9 @@ void parse_inlines_impl(std::string_view text,
   bool no_close_under1 = false;
   bool no_close_tilde2 = false;
   bool no_close_bracket = false;
+  bool no_close_dollar1 = false;
+  bool no_close_dollar2 = false;
+  bool no_close_paren_math = false;
 
   std::size_t i = 0;
   while (i < text.size()) {
@@ -1672,18 +1755,71 @@ void parse_inlines_impl(std::string_view text,
       continue;
     }
 
-    // Backslash escape or hard line break ("\\\n").
+    // Backslash escape, LaTeX inline math `\(...\)`, or hard line break ("\\\n").
     if (ch == '\\' && i + 1 < text.size()) {
       if (text[i + 1] == '\n') {
         append_span(out, InlineKind::hard_break, "");
         i += 2;
         continue;
       }
+      if (text[i + 1] == '(' && !no_close_paren_math) {
+        const std::size_t close = find_closing_paren_math(text, i + 2);
+        if (close != std::string_view::npos) {
+          const std::string_view inner = trim_spaces(text.substr(i + 2, close - (i + 2)));
+          if (!inner.empty()) {
+            append_span(out, InlineKind::math_inline, inner);
+          }
+          i = close + 2;
+          continue;
+        }
+        no_close_paren_math = true;
+      }
       if (is_escapable_punct(text[i + 1])) {
         append_span(out, active_style, text.substr(i + 1, 1));
         i += 2;
         continue;
       }
+    }
+
+    // Inline math: `$...$` (Pandoc rules) or mid-paragraph `$$...$$`. Unclosed `$` stays literal while streaming.
+    if (ch == '$') {
+      if (i + 1 < text.size() && text[i + 1] == '$') {
+        std::size_t run = 0;
+        while (i + run < text.size() && text[i + run] == '$') {
+          ++run;
+        }
+        if (run == 2 && !no_close_dollar2) {
+          const std::size_t close = find_closing_double_dollar(text, i + 2);
+          if (close != std::string_view::npos) {
+            const std::string_view inner = trim_spaces(text.substr(i + 2, close - (i + 2)));
+            if (!inner.empty()) {
+              append_span(out, InlineKind::math_inline, inner);
+              i = close + 2;
+              continue;
+            }
+          } else {
+            no_close_dollar2 = true;
+          }
+        }
+        append_span(out, active_style, text.substr(i, run));
+        i += run;
+        continue;
+      }
+      if (!no_close_dollar1) {
+        const std::size_t close = find_closing_inline_dollar(text, i);
+        if (close != std::string_view::npos) {
+          append_span(out, InlineKind::math_inline, text.substr(i + 1, close - (i + 1)));
+          i = close + 1;
+          continue;
+        }
+        // Only disable future `$` rescans if no further `$` exists at all; currency like "$5 and $10, $x$" still matches `$x$`.
+        if (text.find('$', i + 1) == std::string_view::npos) {
+          no_close_dollar1 = true;
+        }
+      }
+      append_span(out, active_style, text.substr(i, 1));
+      ++i;
+      continue;
     }
 
     // Inline code span (`...` or ``...``).
@@ -2025,7 +2161,7 @@ void parse_inlines_impl(std::string_view text,
     while (i < text.size()) {
       const char next = text[i];
       if (next == '\n' || next == '\\' || next == '`' || next == '<' || next == '[' || next == '~' || next == '*' ||
-          next == '_' || next == 'h') {
+          next == '_' || next == 'h' || next == '$') {
         break;
       }
       ++i;
@@ -2276,6 +2412,14 @@ struct ListMarker {
       current.append(s.substr(i, ticks));
       i += ticks;
       continue;
+    }
+    if (s[i] == '$') {
+      const std::size_t close = find_closing_inline_dollar(s, i);
+      if (close != std::string_view::npos) {
+        current.append(s.substr(i, close + 1 - i));
+        i = close + 1;
+        continue;
+      }
     }
     if (s[i] == '|') {
       cells.emplace_back(trim_spaces(current));
@@ -2609,11 +2753,81 @@ struct FootnoteDefMatch {
   });
 }
 
+struct MathBlockOpen {
+  bool is_bracket{false};       ///< true for `\[...\]`, false for `$$...$$`.
+  bool single_line{false};      ///< true if closed cleanly on the same line.
+  std::string_view first_body;  ///< Interior TeX on the opening line (already trimmed for single-line).
+};
+
+/// Find unescaped closing `\]` on a line (respecting `\\` pairs).
+[[nodiscard]] std::size_t find_closing_bracket_math(std::string_view text, std::size_t from) noexcept {
+  std::size_t j = from;
+  while (j + 1 < text.size()) {
+    if (text[j] == '\\') {
+      if (text[j + 1] == ']') {
+        return j;
+      }
+      j += 2;
+      continue;
+    }
+    ++j;
+  }
+  return std::string_view::npos;
+}
+
+[[nodiscard]] std::optional<MathBlockOpen> match_math_block_open(std::string_view line) noexcept {
+  const std::size_t indent = count_leading_spaces(line);
+  if (indent > 3) {
+    return std::nullopt;
+  }
+  const std::string_view trimmed = strip_indent(line, indent);
+  if (trimmed.starts_with("$$") && (trimmed.size() == 2 || trimmed[2] != '$')) {
+    const std::string_view after = trimmed.substr(2);
+    const std::size_t close = find_closing_double_dollar(after, 0);
+    if (close != std::string_view::npos) {
+      // Single-line display math only if nothing non-blank follows the closing `$$`.
+      if (!is_blank_line(after.substr(close + 2))) {
+        return std::nullopt;
+      }
+      return MathBlockOpen{
+          .is_bracket = false,
+          .single_line = true,
+          .first_body = trim_spaces(after.substr(0, close)),
+      };
+    }
+    return MathBlockOpen{
+        .is_bracket = false,
+        .single_line = false,
+        .first_body = trim_spaces(after),
+    };
+  }
+  if (trimmed.starts_with("\\[")) {
+    const std::string_view after = trimmed.substr(2);
+    const std::size_t close = find_closing_bracket_math(after, 0);
+    if (close != std::string_view::npos) {
+      if (!is_blank_line(after.substr(close + 2))) {
+        return std::nullopt;
+      }
+      return MathBlockOpen{
+          .is_bracket = true,
+          .single_line = true,
+          .first_body = trim_spaces(after.substr(0, close)),
+      };
+    }
+    return MathBlockOpen{
+        .is_bracket = true,
+        .single_line = false,
+        .first_body = trim_spaces(after),
+    };
+  }
+  return std::nullopt;
+}
+
 [[nodiscard]] bool starts_non_paragraph_block(const std::vector<std::string_view>& lines, std::size_t idx) {
   const std::string_view line = lines[idx];
   if (is_blank_line(line) || is_thematic_break(line) || is_html_hr_line(line) || is_pure_html_wrapper_line(line) ||
-      match_atx_heading(line).has_value() || match_fence_open(line).has_value() || is_blockquote_line(line) ||
-      match_footnote_def(line).has_value()) {
+      match_atx_heading(line).has_value() || match_fence_open(line).has_value() ||
+      match_math_block_open(line).has_value() || is_blockquote_line(line) || match_footnote_def(line).has_value()) {
     return true;
   }
   if (std::size_t probe = idx; try_skip_html_banner_block(lines, probe)) {
@@ -2668,7 +2882,8 @@ parse_list_item(const std::vector<std::string_view>& item_lines, int depth, bool
   while (child_start < item_lines.size()) {
     const std::string_view ln = item_lines[child_start];
     if (is_blank_line(ln) || is_thematic_break(ln) || match_atx_heading(ln).has_value() ||
-        match_fence_open(ln).has_value() || is_blockquote_line(ln) || match_list_marker(ln).has_value()) {
+        match_fence_open(ln).has_value() || match_math_block_open(ln).has_value() || is_blockquote_line(ln) ||
+        match_list_marker(ln).has_value()) {
       break;
     }
     if (child_start + 1 < item_lines.size() && ln.contains('|')) {
@@ -2732,7 +2947,7 @@ parse_blocks(const std::vector<std::string_view>& lines,
       continue;
     }
 
-    // Fenced code block (``` or ~~~).
+    // Fenced code block (``` or ~~~); ```math emits a display MathBlock.
     if (const auto fence = match_fence_open(lines[i]); fence.has_value()) {
       ++i;
       std::string code;
@@ -2751,14 +2966,56 @@ parse_blocks(const std::vector<std::string_view>& lines,
         first_line = false;
         ++i;
       }
-      CodeBlock cb{
-          .language = fence->language,
-          .code = std::move(code),
-          .lines = {},
-          .closed = closed,
-      };
-      cb.lines = tokenize_code(cb.code, cb.language);
-      emit_block(std::move(cb), block_start, i);
+      if (to_lower_ascii(fence->language) == "math") {
+        emit_block(MathBlock{.tex = std::string(trim_spaces(code)), .closed = closed}, block_start, i);
+      } else {
+        CodeBlock cb{
+            .language = fence->language,
+            .code = std::move(code),
+            .lines = {},
+            .closed = closed,
+        };
+        cb.lines = tokenize_code(cb.code, cb.language);
+        emit_block(std::move(cb), block_start, i);
+      }
+      continue;
+    }
+
+    // Display math block: `$$ ... $$` or `\[ ... \]`.
+    if (const auto mopen = match_math_block_open(lines[i]); mopen.has_value()) {
+      ++i;
+      if (mopen->single_line) {
+        emit_block(MathBlock{.tex = std::string(mopen->first_body), .closed = true}, block_start, i);
+        continue;
+      }
+      std::string tex;
+      if (!mopen->first_body.empty()) {
+        tex.append(mopen->first_body);
+      }
+      bool closed = false;
+      while (i < lines.size()) {
+        const std::string_view cur = lines[i];
+        const std::size_t close_pos =
+            mopen->is_bracket ? find_closing_bracket_math(cur, 0) : find_closing_double_dollar(cur, 0);
+        if (close_pos != std::string_view::npos) {
+          const std::string_view prefix = trim_spaces(cur.substr(0, close_pos));
+          if (!prefix.empty()) {
+            if (!tex.empty()) {
+              tex.push_back('\n');
+            }
+            tex.append(prefix);
+          }
+          closed = true;
+          ++i;
+          break;
+        }
+        if (!tex.empty()) {
+          tex.push_back('\n');
+        }
+        tex.append(cur);
+        ++i;
+      }
+      emit_block(MathBlock{.tex = std::move(tex), .closed = closed}, block_start, i);
       continue;
     }
 
@@ -2855,8 +3112,9 @@ parse_blocks(const std::vector<std::string_view>& lines,
           i += 2;
           std::vector<std::vector<std::string>> raw_rows;
           while (i < lines.size() && !is_blank_line(lines[i]) && lines[i].contains('|') &&
-                 !match_fence_open(lines[i]).has_value() && !match_atx_heading(lines[i]).has_value() &&
-                 !is_blockquote_line(lines[i]) && !is_thematic_break(lines[i])) {
+                 !match_fence_open(lines[i]).has_value() && !match_math_block_open(lines[i]).has_value() &&
+                 !match_atx_heading(lines[i]).has_value() && !is_blockquote_line(lines[i]) &&
+                 !is_thematic_break(lines[i])) {
             raw_rows.push_back(split_table_cells(lines[i]));
             ++i;
           }
@@ -2968,7 +3226,8 @@ parse_blocks(const std::vector<std::string_view>& lines,
             }
             // Lazy continuation line (non-block line directly after text without blank line).
             if (match_atx_heading(lines[i]).has_value() || match_fence_open(lines[i]).has_value() ||
-                is_blockquote_line(lines[i]) || match_footnote_def(lines[i]).has_value()) {
+                match_math_block_open(lines[i]).has_value() || is_blockquote_line(lines[i]) ||
+                match_footnote_def(lines[i]).has_value()) {
               break;
             }
             if (item_lines.empty() || is_blank_line(item_lines.back())) {
@@ -3080,6 +3339,8 @@ void append_blocks_plain_text(std::span<const BlockNode> blocks, std::string& ou
             out.append(node.label);
             out.append("]: ");
             append_blocks_plain_text(node.blocks, out);
+          } else if constexpr (std::is_same_v<T, MathBlock>) {
+            out.append(node.tex);
           }
         },
         blocks[idx].value);

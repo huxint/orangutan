@@ -57,6 +57,7 @@ enum class InlineKind : std::uint8_t {
   soft_break,
   hard_break,
   footnote_ref,
+  math_inline,
 };
 
 struct InlineSpan {
@@ -143,7 +144,14 @@ struct FootnoteDef {
   bool operator==(const FootnoteDef&) const = default;
 };
 
-using BlockVariant = std::variant<Heading, Paragraph, CodeBlock, Blockquote, List, Table, ThematicBreak, FootnoteDef>;
+struct MathBlock {
+  std::string tex;
+  bool closed{true};
+  bool operator==(const MathBlock&) const = default;
+};
+
+using BlockVariant =
+    std::variant<Heading, Paragraph, CodeBlock, Blockquote, List, Table, ThematicBreak, FootnoteDef, MathBlock>;
 
 /// Value-typed Markdown block AST node supporting std::visit and typed accessors.
 struct BlockNode {
