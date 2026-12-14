@@ -491,13 +491,20 @@ void trim_trailing_space(FlowLine& line, FontAtlas& atlas) {
           if (run.kind == InlineKind::inline_code) {
             const float pill_top = baseline_y - code_m.ascent - 1.5F;
             const float pill_h = std::min(line.line_height - 1.0F, code_m.ascent + code_m.descent + 3.0F);
-            ctx->dl.rect(Rect{rx, pill_top, run.width, pill_h}, 4.5F, md_style.inline_code_bg);
+            const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.18F} : md_style.inline_code_bg;
+            const Color chip_fg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.96F} : md_style.inline_code_fg;
+            const Color chip_border = md_style.on_accent ? Color{0.0F, 0.0F, 0.0F, 0.0F} : md_style.inline_code_border;
+            ctx->dl.rect(Rect{rx, pill_top, run.width, pill_h},
+                         4.5F,
+                         chip_bg,
+                         chip_border,
+                         chip_border.a > 0.001F ? 1.0F : 0.0F);
             atlas.draw_text_baseline(ctx->dl,
                                      rx + kCodePillPadX,
                                      baseline_y,
                                      run.text,
                                      run.font_size,
-                                     md_style.inline_code_fg,
+                                     chip_fg,
                                      FontStyle::mono);
           } else if (run.kind == InlineKind::link) {
             const Rect hit_r{rx, cur_y, run.width, line.line_height};
@@ -1225,11 +1232,13 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .list_indent = 20.0F,
       .max_width = 680.0F,
       .soft_break_as_newline = true,
+      .on_accent = false,
       .text = theme.text,
       .muted = theme.muted,
       .link = theme.link,
       .inline_code_bg = theme.dark ? hex(0xFFFFFF, 0.10F) : hex(0x161922, 0.065F),
       .inline_code_fg = theme.dark ? hex(0xE2E8F8) : hex(0x434EC4),
+      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
       .code_bg = theme.code_bg,
       .code_header = theme.code_header,
       .code_border = theme.code_border,
@@ -1254,11 +1263,13 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .list_indent = 18.0F,
       .max_width = 520.0F,
       .soft_break_as_newline = true,
+      .on_accent = true,
       .text = theme.bubble_user_text,
       .muted = hex(0xFFFFFF, 0.78F),
       .link = hex(0xFFFFFF, 0.96F),
-      .inline_code_bg = hex(0xFFFFFF, 0.18F),
-      .inline_code_fg = hex(0xFFFFFF),
+      .inline_code_bg = Color{1.0F, 1.0F, 1.0F, 0.18F},
+      .inline_code_fg = Color{1.0F, 1.0F, 1.0F, 0.96F},
+      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
       .code_bg = hex(0x141828, 0.36F),
       .code_header = hex(0x141828, 0.48F),
       .code_border = hex(0xFFFFFF, 0.22F),

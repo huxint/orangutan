@@ -52,12 +52,14 @@ struct MarkdownStyle {
   float list_indent{20.0F};
   float max_width{680.0F};
   bool soft_break_as_newline{false};
+  bool on_accent{false};
 
   Color text{};
   Color muted{};
   Color link{};
   Color inline_code_bg{};
   Color inline_code_fg{};
+  Color inline_code_border{};
   Color code_bg{};
   Color code_header{};
   Color code_border{};

@@ -43,33 +43,33 @@ struct LaunchOptions {
 };
 
 void print_help() {
-  std::println(
-      "Orangutan Native Desktop (Pure C++26 + Vulkan)\n"
-      "\n"
-      "Usage:\n"
-      "  orangutan-desktop [options]\n"
-      "\n"
-      "Options:\n"
-      "  --workspace <dir>       Workspace root directory (default: current directory)\n"
-      "  --state-dir <dir>       Private SQLite state directory (alias: --state)\n"
-      "  --config <file>         Provider config JSON (omit for zero-credential local demo)\n"
-      "  --demo                  Force zero-credential local demo provider\n"
-      "  --light                 Start in light theme (default)\n"
-      "  --dark                  Start in dark theme\n"
-      "  --theme light|dark      Initial theme\n"
-      "  --view <name>           Initial view: "
-      "chat|agents|usage|tasks|memory|routines|files|settings\n"
-      "  --inspector-tab <tab>   Initial right inspector tab: coding|handbook|computer|members|files|routines\n"
-      "  --no-inspector          Start with the right inspector collapsed\n"
-      "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
-      "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
-      "  --width <px>            Window/offscreen width (default: 1440)\n"
-      "  --height <px>           Window/offscreen height (default: 900)\n"
-      "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
-      "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
-      "  --showcase              Populate realistic multi-agent workspace showcase state\n"
-      "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
-      "  --help, -h              Show this help");
+  std::println("Orangutan Native Desktop (Pure C++26 + Vulkan)\n"
+               "\n"
+               "Usage:\n"
+               "  orangutan-desktop [options]\n"
+               "\n"
+               "Options:\n"
+               "  --workspace <dir>       Workspace root directory (default: current directory)\n"
+               "  --state-dir <dir>       Private SQLite state directory (alias: --state)\n"
+               "  --config <file>         Provider config JSON (omit for zero-credential local demo)\n"
+               "  --demo                  Force zero-credential local demo provider\n"
+               "  --light                 Start in light theme (default)\n"
+               "  --dark                  Start in dark theme\n"
+               "  --theme light|dark      Initial theme\n"
+               "  --view <name>           Initial view: "
+               "chat|tasks|routines|agents|usage|files|memory|settings\n"
+               "  --inspector-tab <tab>   Initial right inspector tab: threads|context|team (or legacy "
+               "coding|handbook|computer|members|files|routines)\n"
+               "  --no-inspector          Start with the right inspector collapsed\n"
+               "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
+               "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
+               "  --width <px>            Window/offscreen width (default: 1440)\n"
+               "  --height <px>           Window/offscreen height (default: 900)\n"
+               "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
+               "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
+               "  --showcase              Populate realistic multi-agent workspace showcase state\n"
+               "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
+               "  --help, -h              Show this help");
 }
 
 template <typename T>
@@ -94,7 +94,7 @@ template <typename T>
   if (v == "usage") {
     return NavView::usage;
   }
-  if (v == "tasks") {
+  if (v == "tasks" || v == "threads") {
     return NavView::tasks;
   }
   if (v == "memory" || v == "handbook") {
@@ -103,7 +103,7 @@ template <typename T>
   if (v == "routines" || v == "reminders") {
     return NavView::routines;
   }
-  if (v == "files") {
+  if (v == "files" || v == "workspace") {
     return NavView::files;
   }
   if (v == "settings") {
@@ -113,16 +113,16 @@ template <typename T>
 }
 
 [[nodiscard]] std::optional<InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
-  if (v == "coding") {
+  if (v == "coding" || v == "threads") {
     return InspectorTab::coding;
   }
-  if (v == "handbook") {
+  if (v == "handbook" || v == "context") {
     return InspectorTab::handbook;
   }
   if (v == "computer") {
     return InspectorTab::computer;
   }
-  if (v == "members") {
+  if (v == "members" || v == "team") {
     return InspectorTab::members;
   }
   if (v == "files") {
@@ -341,6 +341,9 @@ template <typename T>
   } else if (kev.key >= SDLK_0 && kev.key <= SDLK_9) {
     out.code = KeyCode::character;
     out.ch = static_cast<char>('0' + (kev.key - SDLK_0));
+  } else if (kev.key == SDLK_COMMA) {
+    out.code = KeyCode::character;
+    out.ch = ',';
   }
   return out;
 }
