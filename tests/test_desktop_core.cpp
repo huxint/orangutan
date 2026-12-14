@@ -23,6 +23,7 @@
 #include "math_ast.hpp"
 #include "math_layout.hpp"
 #include "mermaid_ast.hpp"
+#include "mermaid_layout.hpp"
 #include "motion.hpp"
 #include "settings_registry.hpp"
 #include "text_editor.hpp"
@@ -2750,5 +2751,152 @@ TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagr
     REQUIRE_FALSE(parse_mermaid("erDiagram\n  USER ||--o{ ORDER : places").valid());
     REQUIRE_FALSE(parse_mermaid("pie\n  \"A\" : 40\n  \"B\" : 60").valid());
     REQUIRE_FALSE(parse_mermaid("flowchart TD\n  %% no nodes").valid());
+  }
+}
+
+TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed subgraphs, and clean sequence diagrams",
+          "[unit][desktop-core][mermaid][layout]") {
+  using namespace orangutan::vkui;
+  using namespace orangutan::vkui::mermaid;
+
+  FixedAdvanceMeasurer measurer;
+  const DiagramPalette pal = DiagramPalette::for_theme(false, false, hex(0x5A67D8), hex(0xF7F8FC));
+
+  auto check_scene_well_formed = [](const DiagramScene& scene) {
+    REQUIRE(scene.width > 40.0F);
+    REQUIRE(scene.height > 40.0F);
+    REQUIRE(std::isfinite(scene.width));
+    REQUIRE(std::isfinite(scene.height));
+    REQUIRE_FALSE(scene.primitives.empty());
+    for (const auto& p : scene.primitives) {
+      REQUIRE(std::isfinite(p.rect.x));
+      REQUIRE(std::isfinite(p.rect.y));
+      REQUIRE(p.rect.w > 0.0F);
+      REQUIRE(p.rect.h > 0.0F);
+      REQUIRE(p.rect.x >= -1.0F);
+      REQUIRE(p.rect.y >= -1.0F);
+      REQUIRE(p.rect.x + p.rect.w <= scene.width + 1.5F);
+      REQUIRE(p.rect.y + p.rect.h <= scene.height + 1.5F);
+    }
+    // Every pair of laid-out node boxes must be strictly disjoint!
+    for (std::size_t i = 0U; i < scene.node_boxes.size(); ++i) {
+      for (std::size_t j = i + 1U; j < scene.node_boxes.size(); ++j) {
+        REQUIRE_FALSE(scene.node_boxes[i].rect.intersects(scene.node_boxes[j].rect));
+      }
+    }
+  };
+
+  auto find_box = [](const DiagramScene& scene, std::string_view id) -> Rect {
+    for (const auto& nb : scene.node_boxes) {
+      if (nb.id == id) {
+        return nb.rect;
+      }
+    }
+    FAIL("Node box not found: " << id);
+    return Rect{};
+  };
+
+  SECTION("Flowchart TD & LR respect flow direction, cycles, self-loops, diamond sizing, and subgraph enclosure") {
+    const MermaidDiagram td_diag = parse_mermaid(
+        "flowchart TD\n"
+        "  subgraph pipeline[\"Execution Pipeline\"]\n"
+        "    A([Prompt]) --> B{Need Tool?}\n"
+        "    B -->|Yes| C[Run Shell]\n"
+        "    B -->|No| D([Reply])\n"
+        "    C --> C\n"
+        "    C -. retry .-> B\n"
+        "  end\n"
+        "  A --> D\n");
+    const DiagramScene td = layout_mermaid(td_diag, pal, measurer);
+    check_scene_well_formed(td);
+    REQUIRE(td.node_boxes.size() == 4U);
+    REQUIRE(td.container_boxes.size() == 1U);
+
+    const Rect rA = find_box(td, "A");
+    const Rect rB = find_box(td, "B");
+    const Rect rC = find_box(td, "C");
+    const Rect rD = find_box(td, "D");
+    REQUIRE(rA.center_y() < rB.center_y());
+    REQUIRE(rB.center_y() < rC.center_y());
+    REQUIRE(rB.center_y() < rD.center_y());
+
+    // Subgraph container strictly encloses all member nodes!
+    const Rect sg = td.container_boxes[0].rect;
+    for (const auto& nb : td.node_boxes) {
+      REQUIRE(nb.rect.x >= sg.x);
+      REQUIRE(nb.rect.y >= sg.y);
+      REQUIRE(nb.rect.x + nb.rect.w <= sg.x + sg.w);
+      REQUIRE(nb.rect.y + nb.rect.h <= sg.y + sg.h);
+    }
+
+    // LR direction flows strictly left-to-right.
+    const MermaidDiagram lr_diag = parse_mermaid("flowchart LR\n  Start([In]) --> Mid[Process] --> End[(DB)]\n");
+    const DiagramScene lr = layout_mermaid(lr_diag, pal, measurer);
+    check_scene_well_formed(lr);
+    REQUIRE(find_box(lr, "Start").center_x() < find_box(lr, "Mid").center_x());
+    REQUIRE(find_box(lr, "Mid").center_x() < find_box(lr, "End").center_x());
+
+    // RL mirrors horizontally.
+    const MermaidDiagram rl_diag = parse_mermaid("flowchart RL\n  Start([In]) --> End([Out])\n");
+    const DiagramScene rl = layout_mermaid(rl_diag, pal, measurer);
+    check_scene_well_formed(rl);
+    REQUIRE(find_box(rl, "Start").center_x() > find_box(rl, "End").center_x());
+  }
+
+  SECTION("State diagram lays out composite state enclosure and start/end pseudostates cleanly") {
+    const MermaidDiagram st_diag = parse_mermaid(
+        "stateDiagram-v2\n"
+        "  [*] --> Idle\n"
+        "  state \"Active Run\" as Active {\n"
+        "    [*] --> Streaming\n"
+        "    Streaming --> Waiting : tool\n"
+        "    Waiting --> Streaming : result\n"
+        "  }\n"
+        "  Idle --> Active : submit\n"
+        "  Idle : Waiting for prompt\n"
+        "  Active --> [*]\n"
+        "  note right of Idle : Event-driven FIFO\n");
+    const DiagramScene st = layout_mermaid(st_diag, pal, measurer);
+    check_scene_well_formed(st);
+    REQUIRE(st.container_boxes.size() == 1U);
+    REQUIRE(st.container_boxes[0].id == "Active");
+    const Rect active_box = st.container_boxes[0].rect;
+    const Rect r_stream = find_box(st, "Streaming");
+    const Rect r_wait = find_box(st, "Waiting");
+    REQUIRE(r_stream.x >= active_box.x);
+    REQUIRE(r_wait.x + r_wait.w <= active_box.x + active_box.w);
+    REQUIRE(find_box(st, "Idle").center_y() < r_stream.center_y());
+  }
+
+  SECTION("Sequence diagram orders participants left-to-right and encloses fragments around messages") {
+    const MermaidDiagram seq_diag = parse_mermaid(
+        "sequenceDiagram\n"
+        "  autonumber\n"
+        "  actor U as User\n"
+        "  participant A as Oran\n"
+        "  participant T as Tool\n"
+        "  U->>+A: Ask question\n"
+        "  alt Allowed\n"
+        "    A->>T: ShellExec\n"
+        "    Note right of T: Bounded\n"
+        "    T-->>A: Output\n"
+        "  else Denied\n"
+        "    A->>A: Fallback\n"
+        "  end\n"
+        "  A-->>-U: Final answer\n");
+    const DiagramScene seq = layout_mermaid(seq_diag, pal, measurer);
+    check_scene_well_formed(seq);
+    REQUIRE(seq.node_boxes.size() == 3U);
+    REQUIRE(find_box(seq, "U").center_x() < find_box(seq, "A").center_x());
+    REQUIRE(find_box(seq, "A").center_x() < find_box(seq, "T").center_x());
+    REQUIRE(seq.container_boxes.size() == 1U);
+    REQUIRE(seq.container_boxes[0].rect.h > 60.0F);
+    // Dashed lifelines + activation bars + triangles emitted cleanly.
+    REQUIRE(std::ranges::any_of(seq.primitives, [](const DiagramPrimitive& p) {
+      return p.kind == DiagramPrimitive::Kind::dashed_line;
+    }));
+    REQUIRE(std::ranges::any_of(seq.primitives, [](const DiagramPrimitive& p) {
+      return p.kind == DiagramPrimitive::Kind::triangle;
+    }));
   }
 }
