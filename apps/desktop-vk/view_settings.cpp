@@ -177,23 +177,32 @@ void draw_theme_mode_tile(UiCtx& ctx,
                           std::function<void()> on_click) {
   const Theme& th = ctx.theme;
   const bool hovered = ctx.is_hovered(tile);
+  const std::uint64_t tile_id = widget_id("settings.theme_tile", static_cast<std::uint64_t>(mode));
+  const float hov_t = ctx.smooth(widget_id("hov", tile_id), hovered ? 1.0F : 0.0F, 20.0F);
+  const float sel_t = ctx.smooth(widget_id("sel", tile_id), selected ? 1.0F : 0.0F, 22.0F);
 
-  if (selected) {
-    ctx.dl.rect(tile.expanded(2.0F, 2.0F), 11.0F, th.accent.with_alpha(th.dark ? 0.24F : 0.14F));
+  constexpr float kOuterR = 10.0F;
+  constexpr float kInset = 5.0F;
+  constexpr float kInnerR = concentric_radius(kOuterR, kInset);
+
+  if (sel_t > 0.01F) {
+    ctx.dl.rect(tile.expanded(2.0F, 2.0F), kOuterR + 2.0F, th.accent.with_alpha((th.dark ? 0.24F : 0.14F) * sel_t));
   }
-  const Color tile_bg = selected ? th.surface : (hovered ? th.hover.with_alpha(0.65F) : th.surface);
-  const Color tile_border = selected ? th.accent : (hovered ? th.line_strong : th.line);
-  ctx.dl.rect(tile, 9.0F, tile_bg, tile_border, selected ? 1.8F : 1.0F);
+  const Color tile_bg = lerp_color(lerp_color(th.surface, th.hover, hov_t * 0.55F), th.surface, sel_t);
+  const Color tile_border = lerp_color(lerp_color(th.line, th.line_strong, hov_t), th.accent, sel_t);
+  ctx.dl.rect(tile, kOuterR, tile_bg, tile_border, 1.0F + 0.75F * sel_t);
 
-  const Rect win{tile.x + 6.0F, tile.y + 6.0F, tile.w - 12.0F, tile.h - 32.0F};
+  const Rect win{tile.x + kInset, tile.y + kInset, tile.w - kInset * 2.0F, tile.h - 30.0F};
   const Theme lt = light_theme();
   const Theme dt = dark_theme();
 
   auto draw_mini_desktop = [&ctx, &win](const Theme& pt) {
-    ctx.dl.rect(win, 5.0F, pt.bg);
+    const float r = kInnerR;
+    ctx.dl.rect(win, r, pt.bg);
     const float rail_w = 11.0F;
     const float sb_w = 30.0F;
-    ctx.dl.rect(Rect{win.x, win.y, rail_w, win.h}, 0.0F, pt.rail);
+    // Match outer rounded corners on the left rail so zero square corners bleed past the inner radius.
+    ctx.dl.rect_radii(Rect{win.x, win.y, rail_w, win.h}, r, 0.0F, 0.0F, r, pt.rail);
     ctx.dl.vdivider(win.x + rail_w, win.y, win.h, pt.line, 1.0F);
     ctx.dl.rect(Rect{win.x + 3.0F, win.y + 4.5F, 5.0F, 5.0F}, 1.5F, pt.accent);
     ctx.dl.rect(Rect{win.x + 3.5F, win.y + 13.0F, 4.0F, 2.8F}, 1.0F, pt.accent.with_alpha(0.75F));
@@ -209,35 +218,33 @@ void draw_theme_mode_tile(UiCtx& ctx,
 
     const float cx = sb_x + sb_w + 1.0F;
     const float cw = std::max(8.0F, win.x + win.w - cx);
-    ctx.dl.divider(cx, win.y + 9.0F, cw, pt.line_soft, 1.0F);
+    ctx.dl.divider(cx, win.y + 9.0F, cw - 1.0F, pt.line_soft, 1.0F);
     ctx.dl.rect(Rect{cx + 5.0F, win.y + 13.0F, std::min(38.0F, cw - 14.0F), 8.0F}, 3.5F, pt.bubble_agent);
     const float uw = std::min(30.0F, cw - 14.0F);
     ctx.dl.rect(Rect{cx + cw - uw - 5.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user);
-    ctx.dl.rect(Rect{cx + 5.0F, win.y + win.h - 9.0F, std::max(8.0F, cw - 10.0F), 5.5F}, 2.5F, pt.panel, pt.line, 1.0F);
+    ctx.dl.rect(Rect{cx + 5.0F, win.y + win.h - 9.5F, std::max(8.0F, cw - 10.0F), 5.5F}, 2.5F, pt.panel, pt.line, 1.0F);
   };
 
   if (mode == ThemeMode::system) {
     const float mid_x = win.x + std::round(win.w * 0.5F);
-    ctx.push_clip(Rect{win.x + 1.0F, win.y + 1.0F, std::max(0.0F, mid_x - win.x - 1.0F), std::max(0.0F, win.h - 2.0F)});
+    ctx.push_clip(Rect{win.x, win.y, std::max(0.0F, mid_x - win.x), win.h});
     draw_mini_desktop(lt);
     ctx.pop_clip();
-    ctx.push_clip(Rect{mid_x, win.y + 1.0F, std::max(0.0F, win.x + win.w - mid_x - 1.0F), std::max(0.0F, win.h - 2.0F)});
+    ctx.push_clip(Rect{mid_x, win.y, std::max(0.0F, win.x + win.w - mid_x), win.h});
     draw_mini_desktop(dt);
     ctx.pop_clip();
     ctx.dl.vdivider(mid_x, win.y + 1.0F, win.h - 2.0F, th.line_strong, 1.0F);
-    ctx.dl.rect(win, 5.0F, Color{0.0F, 0.0F, 0.0F, 0.0F}, th.line, 1.0F);
+    ctx.dl.rect(win, kInnerR, Color{0.0F, 0.0F, 0.0F, 0.0F}, th.line, 1.0F);
   } else {
     const Theme& pt = (mode == ThemeMode::dark) ? dt : lt;
-    ctx.dl.rect(win, 5.0F, pt.bg, pt.line, 1.0F);
-    ctx.push_clip(win.inset(1.0F, 1.0F));
     draw_mini_desktop(pt);
-    ctx.pop_clip();
+    ctx.dl.rect(win, kInnerR, Color{0.0F, 0.0F, 0.0F, 0.0F}, pt.line, 1.0F);
   }
 
   const Rect foot{tile.x + 8.0F, win.y + win.h + 2.0F, tile.w - 16.0F, tile.y + tile.h - (win.y + win.h + 2.0F)};
   const IconKind ik =
       (mode == ThemeMode::dark) ? IconKind::moon : ((mode == ThemeMode::light) ? IconKind::sun : IconKind::sliders);
-  ctx.dl.icon(ik, foot.x + 6.0F, foot.center_y(), 11.5F, selected ? th.accent : th.muted);
+  ctx.dl.icon(ik, foot.x + 6.0F, foot.center_y(), 11.5F, lerp_color(th.muted, th.accent, sel_t));
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  foot.x + 16.0F,
                                  foot.y,
@@ -253,7 +260,7 @@ void draw_theme_mode_tile(UiCtx& ctx,
     ctx.dl.circle(check_cx, check_cy, 6.0F, th.accent);
     ctx.dl.icon(IconKind::check, check_cx, check_cy, 8.0F, th.on_accent);
   } else {
-    ctx.dl.circle(check_cx, check_cy, 5.5F, th.bg, hovered ? th.line_strong : th.line, 1.2F);
+    ctx.dl.circle(check_cx, check_cy, 5.5F, th.bg, lerp_color(th.line, th.line_strong, hov_t), 1.2F);
   }
 
   ctx.add_hit(tile, std::move(on_click), CursorKind::pointer);
@@ -268,14 +275,12 @@ void render_search_results(UiCtx& ctx,
   const Theme& th = ctx.theme;
   const auto matches = search_settings(query);
   if (matches.empty()) {
-    ctx.atlas.draw_text(ctx.dl,
-                        x,
-                        y + 12.0F,
-                        std::format("No settings matching \"{}\"", query),
-                        type::ui,
-                        th.muted,
-                        FontStyle::regular);
-    y += 48.0F;
+    draw_empty_state(ctx,
+                     Rect{x, y + 16.0F, w, 140.0F},
+                     IconKind::search,
+                     std::format("No settings matching \"{}\"", query),
+                     "Try searching for theme, zoom, model, memory, or shortcuts");
+    y += 164.0F;
     return;
   }
 
@@ -285,13 +290,14 @@ void render_search_results(UiCtx& ctx,
     const SettingsPageSpec& pspec = settings_page_spec(spec.page);
     const Rect row{x - 8.0F, y, w + 16.0F, kRowH};
     const bool hov = ctx.is_hovered(row);
-    if (hov) {
-      ctx.dl.rect(row, 8.0F, th.hover.with_alpha(0.7F));
+    const float hov_t = ctx.smooth(widget_id("settings.search.row", idx), hov ? 1.0F : 0.0F, 22.0F);
+    if (hov_t > 0.005F) {
+      ctx.dl.rect(row, 8.0F, th.hover.with_alpha(0.75F * hov_t));
     }
 
     const Rect icon_box{x, y + (kRowH - 28.0F) * 0.5F, 28.0F, 28.0F};
     ctx.dl.rect(icon_box, 7.0F, th.panel, th.line_soft, 1.0F);
-    ctx.dl.icon(pspec.icon, icon_box.center_x(), icon_box.center_y(), 13.5F, hov ? th.accent : th.subtext);
+    ctx.dl.icon(pspec.icon, icon_box.center_x(), icon_box.center_y(), 13.5F, lerp_color(th.subtext, th.accent, hov_t));
 
     const float badge_w = ctx.atlas.measure_text(pspec.title, type::meta, FontStyle::medium) + 14.0F;
     draw_badge(ctx,
@@ -1587,8 +1593,7 @@ void render_settings_sheet(UiCtx& ctx,
   ctx.dl.set_opacity(prev_op * open_t);
 
   constexpr float kRadius = 14.0F;
-  ctx.dl.shadow(sheet, kRadius, 28.0F, 10.0F, th.shadow_strong.with_alpha(th.dark ? 0.52F : 0.18F));
-  ctx.dl.rect(sheet, kRadius, th.bg, th.line_strong, 1.0F);
+  draw_elevated_surface(ctx, sheet, kRadius, ElevationTier::modal, th.bg, th.line_strong);
 
   if (is_open) {
     ctx.add_hit(sheet, {}, CursorKind::arrow);
@@ -1619,11 +1624,43 @@ void render_settings_sheet(UiCtx& ctx,
   const std::string query = trim_copy(state.search_editor.text());
   const bool searching = !query.empty();
 
-  // 3-group × 9-page sidebar navigation
-  float ny = search_rect.y + search_rect.h + 14.0F;
+  // 3-group × 9-page sidebar navigation with spring-gliding active pill
   constexpr float kNavRowH = 30.0F;
+  constexpr float kNavInset = 8.0F;
+  constexpr float kNavR = concentric_radius(kRadius, kNavInset);
+  const float nav_origin_y = search_rect.y + search_rect.h + 14.0F;
+
+  // Precompute local row Y offsets so the active selection pill springs cleanly between pages.
+  std::array<float, kSettingsPages.size()> row_local_ys{};
+  float active_local_y = 0.0F;
+  float ny_calc = 0.0F;
+  std::optional<SettingsGroup> calc_group;
+  for (std::size_t i = 0U; i < kSettingsPages.size(); ++i) {
+    const SettingsPageSpec& pspec = kSettingsPages[i];
+    if (!calc_group.has_value() || *calc_group != pspec.group) {
+      if (calc_group.has_value()) {
+        ny_calc += 10.0F;
+      }
+      calc_group = pspec.group;
+      ny_calc += 20.0F;
+    }
+    row_local_ys[i] = ny_calc;
+    if (state.active_page == pspec.page) {
+      active_local_y = ny_calc;
+    }
+    ny_calc += kNavRowH + 2.0F;
+  }
+
+  if (!searching) {
+    const float spring_local_y = ctx.spring(widget_id("settings.nav.sel_y"), active_local_y, kSpringSnappy);
+    const Rect pill{sidebar.x + kNavInset, nav_origin_y + spring_local_y, sidebar.w - kNavInset * 2.0F, kNavRowH};
+    ctx.dl.rect(pill, kNavR, th.selected, th.accent_line.with_alpha(th.dark ? 0.55F : 0.45F), 1.0F);
+  }
+
+  float ny = nav_origin_y;
   std::optional<SettingsGroup> last_group;
-  for (const SettingsPageSpec& pspec : kSettingsPages) {
+  for (std::size_t i = 0U; i < kSettingsPages.size(); ++i) {
+    const SettingsPageSpec& pspec = kSettingsPages[i];
     if (!last_group.has_value() || *last_group != pspec.group) {
       if (last_group.has_value()) {
         ny += 10.0F;
@@ -1633,20 +1670,18 @@ void render_settings_sheet(UiCtx& ctx,
       ny += 20.0F;
     }
 
-    const Rect row{sidebar.x + 10.0F, ny, sidebar.w - 20.0F, kNavRowH};
+    const Rect row{sidebar.x + kNavInset, nav_origin_y + row_local_ys[i], sidebar.w - kNavInset * 2.0F, kNavRowH};
     const bool active = !searching && (state.active_page == pspec.page);
     const bool hov = is_open && ctx.is_hovered(row);
     const float hov_t = ctx.smooth(widget_id("settings.nav.hov", static_cast<std::uint64_t>(pspec.page)),
                                    (!active && hov) ? 1.0F : 0.0F,
-                                   20.0F);
-    if (active) {
-      ctx.dl.rect(row, 7.0F, th.selected);
-    } else if (hov_t > 0.005F) {
-      ctx.dl.rect(row, 7.0F, th.sidebar_hover.with_alpha(hov_t));
+                                   22.0F);
+    if (!active && hov_t > 0.005F) {
+      ctx.dl.rect(row, kNavR, th.sidebar_hover.with_alpha(hov_t));
     }
 
-    const Color icon_col = active ? th.accent : (hov ? th.text : th.muted);
-    const Color text_col = active ? th.selected_text : (hov ? th.text : th.subtext);
+    const Color icon_col = active ? th.accent : lerp_color(th.muted, th.text, hov_t);
+    const Color text_col = active ? th.selected_text : lerp_color(th.subtext, th.text, hov_t);
     ctx.dl.icon(pspec.icon, row.x + 14.0F, row.center_y(), 13.5F, icon_col);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    row.x + 30.0F,

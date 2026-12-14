@@ -301,6 +301,208 @@ void UiCtx::open_url(std::string_view url) {
 }
 
 // ---------------------------------------------------------------------------
+// Shared Elevated Surfaces & Draggable Vertical Splitters
+// ---------------------------------------------------------------------------
+
+void draw_elevated_surface(UiCtx& ctx,
+                           Rect rect,
+                           float radius,
+                           ElevationTier tier,
+                           std::optional<Color> fill_override,
+                           std::optional<Color> border_override) {
+  if (rect.w <= 0.0F || rect.h <= 0.0F) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  Color default_fill = th.surface;
+  Color default_border = th.line;
+  float hl_scale = 0.0F;
+
+  switch (tier) {
+    case ElevationTier::card:
+      default_fill = th.surface;
+      default_border = th.line;
+      hl_scale = th.dark ? 0.55F : 0.0F;
+      ctx.dl.shadow(rect, radius, 6.0F, 1.5F, th.shadow.with_alpha(th.dark ? 0.22F : 0.045F));
+      break;
+
+    case ElevationTier::popover:
+      default_fill = th.raised;
+      default_border = th.line_strong;
+      hl_scale = th.dark ? 1.0F : 0.45F;
+      ctx.dl.shadow(rect, radius, 18.0F, 6.0F, th.shadow_strong.with_alpha(th.dark ? 0.46F : 0.12F));
+      ctx.dl.shadow(rect, radius, 4.0F, 1.5F, th.shadow.with_alpha(th.dark ? 0.34F : 0.065F));
+      break;
+
+    case ElevationTier::modal:
+      default_fill = th.bg;
+      default_border = th.line_strong;
+      hl_scale = th.dark ? 1.0F : 0.55F;
+      ctx.dl.shadow(rect, radius, 30.0F, 12.0F, th.shadow_strong.with_alpha(th.dark ? 0.56F : 0.16F));
+      ctx.dl.shadow(rect, radius, 6.0F, 2.0F, th.shadow.with_alpha(th.dark ? 0.38F : 0.08F));
+      break;
+
+    case ElevationTier::toast:
+      default_fill = th.raised;
+      default_border = th.accent_line;
+      hl_scale = th.dark ? 0.85F : 0.40F;
+      ctx.dl.shadow(rect, radius, 14.0F, 4.0F, th.shadow_strong.with_alpha(th.dark ? 0.38F : 0.10F));
+      ctx.dl.shadow(rect, radius, 3.5F, 1.0F, th.shadow.with_alpha(th.dark ? 0.28F : 0.055F));
+      break;
+  }
+
+  const Color fill = fill_override.value_or(default_fill);
+  const Color border = border_override.value_or(default_border);
+  ctx.dl.rect(rect, radius, fill, border, 1.0F);
+
+  if (hl_scale > 0.01F && rect.w > radius * 2.0F + 6.0F && rect.h > 4.0F) {
+    const float inset = std::min(radius, rect.w * 0.35F);
+    const Color hl = th.top_highlight.with_alpha(th.top_highlight.a * hl_scale);
+    ctx.dl.divider(std::round(rect.x + inset), std::round(rect.y + 1.0F), std::max(0.0F, rect.w - inset * 2.0F), hl, 1.0F);
+  }
+}
+
+VerticalSplitterResult begin_vertical_splitter(UiCtx& ctx,
+                                               const VerticalSplitterSpec& spec,
+                                               float& stored_size,
+                                               bool interactive) {
+  VerticalSplitterResult res{};
+  const float min_s = std::max(0.0F, spec.min_size);
+  const float max_s = std::max(min_s, spec.max_size);
+  const float def_s = std::clamp(spec.default_size, min_s, max_s);
+  stored_size = std::clamp(stored_size, min_s, max_s);
+
+  const std::uint64_t width_spring_id = widget_id("splitter.width", spec.id);
+  float anim_size = std::clamp(ctx.spring(width_spring_id, stored_size, kSpringCrisp, true), min_s, max_s);
+
+  auto compute_div_x = [&spec](float sz) noexcept -> float {
+    return spec.anchor_right ? std::round(spec.bounds.x + spec.bounds.w - sz) : std::round(spec.bounds.x + sz);
+  };
+
+  float div_x = compute_div_x(anim_size);
+  const Rect gutter{div_x - 4.5F, spec.bounds.y, 9.0F, spec.bounds.h};
+  bool dragging = interactive && (ctx.active_drag_id == spec.id);
+  const bool hovered = interactive && spec.bounds.h > 0.0F && ctx.is_hovered(gutter);
+
+  if (interactive) {
+    if (ctx.double_clicked && hovered) {
+      if (std::abs(stored_size - def_s) > 0.5F) {
+        stored_size = def_s;
+        res.changed = true;
+      }
+      ctx.active_drag_id = 0ULL;
+      dragging = false;
+      res.reset_triggered = true;
+      ctx.request_frame(FrameDemand::active);
+    } else if (dragging) {
+      if (ctx.mouse_down) {
+        const float raw =
+            spec.anchor_right ? ((spec.bounds.x + spec.bounds.w) - ctx.mouse_x) : (ctx.mouse_x - spec.bounds.x);
+        const float next_s = std::clamp(raw, min_s, max_s);
+        if (std::abs(next_s - stored_size) > 0.01F) {
+          stored_size = next_s;
+          res.changed = true;
+        }
+        if (ctx.motion != nullptr) {
+          ctx.motion->snap_spring(width_spring_id, stored_size);
+        }
+        anim_size = stored_size;
+        div_x = compute_div_x(anim_size);
+        ctx.desired_cursor = CursorKind::ew_resize;
+        ctx.request_frame(FrameDemand::active);
+      } else {
+        ctx.active_drag_id = 0ULL;
+        dragging = false;
+        res.drag_ended = true;
+      }
+    } else if (ctx.mouse_pressed && hovered && ctx.active_drag_id == 0ULL) {
+      ctx.active_drag_id = spec.id;
+      dragging = true;
+      ctx.desired_cursor = CursorKind::ew_resize;
+      ctx.request_frame(FrameDemand::active);
+    }
+  } else if (ctx.active_drag_id == spec.id) {
+    ctx.active_drag_id = 0ULL;
+    dragging = false;
+  }
+
+  res.divider_x = div_x;
+  res.size = anim_size;
+  res.hovered = hovered;
+  res.dragging = dragging;
+  return res;
+}
+
+void draw_vertical_splitter(UiCtx& ctx,
+                            const VerticalSplitterSpec& spec,
+                            const VerticalSplitterResult& res,
+                            bool interactive) {
+  if (spec.bounds.h <= 1.0F) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const float x = std::round(res.divider_x);
+  const float y = spec.bounds.y;
+  const float h = spec.bounds.h;
+
+  // Hover-intent dwell (~65ms) keeps casual pointer travel calm while drag engages instantaneously.
+  const float hover_dwell =
+      ctx.dwell(widget_id("splitter.dwell", spec.id), interactive && res.hovered && !res.dragging, 0.08F);
+  const bool intent_hovered = interactive && res.hovered && hover_dwell >= 0.065F;
+  const bool engaged = res.dragging || intent_hovered;
+
+  const std::uint64_t act_id = widget_id("splitter.act", spec.id);
+  const std::uint64_t drg_id = widget_id("splitter.drg", spec.id);
+  const std::uint64_t grip_y_id = widget_id("splitter.grip_y", spec.id);
+
+  const float prev_act = (ctx.motion != nullptr) ? ctx.motion->peek_smooth(act_id).value_or(0.0F) : 0.0F;
+  const float act_t = ctx.smooth(act_id, engaged ? 1.0F : 0.0F, engaged ? 22.0F : 16.0F);
+  const float drg_t = ctx.smooth(drg_id, res.dragging ? 1.0F : 0.0F, 24.0F);
+
+  // Soft 3px symmetric accent halo centered on [x, x+1] when engaged.
+  if (act_t > 0.01F) {
+    const float halo_a = act_t * (th.dark ? (0.14F + 0.14F * drg_t) : (0.10F + 0.12F * drg_t));
+    ctx.dl.rect(Rect{x - 1.0F, y, 3.0F, h}, 0.0F, th.accent.with_alpha(halo_a));
+  }
+
+  // Always-crisp pixel-aligned 1px architectural hairline.
+  const Color seam_col = lerp_color(th.line, th.accent, act_t * (0.58F + 0.42F * drg_t));
+  ctx.dl.vdivider(x, y, h, seam_col, 1.0F);
+
+  // Minimal rounded grip capsule centered on the seam, softly tracking cursor Y inside the pane.
+  const float pad_y = std::min(36.0F, h * 0.25F);
+  const bool pointer_in_y = (ctx.mouse_y >= y && ctx.mouse_y <= y + h);
+  const float target_cy = pointer_in_y ? std::clamp(ctx.mouse_y, y + pad_y, y + h - pad_y) : (y + h * 0.5F);
+  if (engaged && prev_act < 0.04F && ctx.motion != nullptr) {
+    ctx.motion->snap_spring(grip_y_id, target_cy);
+  }
+  const float grip_cy = ctx.spring(grip_y_id, target_cy, kSpringCrisp, true);
+
+  if (act_t > 0.02F && h >= 48.0F) {
+    const float grip_w = 3.0F + 2.0F * drg_t;  // 3px hovered -> 5px dragged (symmetric around x+0.5)
+    const float grip_h = (26.0F + 14.0F * drg_t) * (0.72F + 0.28F * act_t);
+    const float grip_x = (x + 0.5F) - grip_w * 0.5F;
+    const float grip_y = grip_cy - grip_h * 0.5F;
+    const Rect pill{grip_x, grip_y, grip_w, grip_h};
+    const Color pill_col = lerp_color(th.accent, th.accent_hover, drg_t).with_alpha(act_t * (0.86F + 0.14F * drg_t));
+    ctx.dl.rect(pill, grip_w * 0.5F, pill_col);
+
+    if (drg_t > 0.05F) {
+      const float core_h = std::max(8.0F, grip_h - 14.0F);
+      ctx.dl.rect(Rect{x, grip_cy - core_h * 0.5F, 1.0F, core_h}, 0.5F, th.on_accent.with_alpha(0.42F * drg_t));
+    }
+  }
+
+  if (interactive) {
+    const Rect gutter{x - 4.0F, y, 9.0F, h};
+    if (res.hovered && !res.dragging) {
+      ctx.set_tooltip(Rect{x - 4.0F, target_cy - 14.0F, 9.0F, 28.0F}, "Drag to resize · Double-click to reset");
+    }
+    ctx.add_hit(gutter, {}, CursorKind::ew_resize);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
 
@@ -496,7 +698,8 @@ void draw_icon_button(UiCtx& ctx,
                       bool active,
                       float icon_size,
                       float radius,
-                      std::uint64_t id) {
+                      std::uint64_t id,
+                      IconButtonVariant variant) {
   if (rect.w <= 0.0F || rect.h <= 0.0F) {
     return;
   }
@@ -512,19 +715,25 @@ void draw_icon_button(UiCtx& ctx,
       base_id = hash_mix(base_id, widget_id(tooltip));
     }
   }
-  const float hover_t = ctx.smooth(hash_mix(base_id, 1ULL), hovered ? 1.0F : 0.0F, 18.0F);
+  const float hover_t = ctx.smooth(hash_mix(base_id, 1ULL), hovered ? 1.0F : 0.0F, 20.0F);
   const float press_t = ctx.smooth(hash_mix(base_id, 2ULL), pressed ? 1.0F : 0.0F, 28.0F);
-  const float active_t = ctx.smooth(hash_mix(base_id, 3ULL), active ? 1.0F : 0.0F, 18.0F);
+  const float active_t = ctx.smooth(hash_mix(base_id, 3ULL), active ? 1.0F : 0.0F, 20.0F);
 
   const float inset_px = 0.5F * press_t;
   const Rect draw_rect = inset_px > 0.01F ? rect.inset(inset_px, inset_px) : rect;
-  const float r = std::min(radius, std::min(draw_rect.w, draw_rect.h) * 0.5F);
+  const float r = (variant == IconButtonVariant::pill)
+                      ? (std::min(draw_rect.w, draw_rect.h) * 0.5F)
+                      : std::min(radius, std::min(draw_rect.w, draw_rect.h) * 0.5F);
 
-  const Color inactive_bg = lerp_color(lerp_color(th.hover.with_alpha(0.0F), th.hover, hover_t), th.panel, press_t);
-  const Color active_bg = lerp_color(th.accent_soft, lerp_color(th.accent_soft, th.accent, 0.12F), press_t);
+  const Color rest_bg = (variant == IconButtonVariant::subtle) ? th.panel : th.hover.with_alpha(0.0F);
+  const Color press_bg = th.dark ? th.hover : th.line_soft;
+  const Color inactive_bg = lerp_color(lerp_color(rest_bg, th.hover, hover_t), press_bg, press_t);
+  const Color active_bg = lerp_color(th.accent_soft, lerp_color(th.accent_soft, th.accent, 0.14F), press_t);
   const Color bg = lerp_color(inactive_bg, active_bg, active_t);
-  const Color border = th.accent_line.with_alpha(0.65F * active_t);
-  const float border_w = active_t > 0.01F ? 1.0F : 0.0F;
+  const Color rest_border =
+      (variant == IconButtonVariant::subtle) ? lerp_color(th.line_soft, th.line, hover_t) : Color{0.0F, 0.0F, 0.0F, 0.0F};
+  const Color border = lerp_color(rest_border, th.accent_line.with_alpha(0.75F), active_t);
+  const float border_w = border.a > 0.01F ? 1.0F : 0.0F;
 
   if (bg.a > 0.005F || border_w > 0.0F) {
     ctx.dl.rect(draw_rect, r, bg, border, border_w);
@@ -532,7 +741,7 @@ void draw_icon_button(UiCtx& ctx,
 
   const Color idle_fg = lerp_color(th.subtext, th.text, std::max(hover_t, press_t));
   const Color fg = lerp_color(idle_fg, th.accent, active_t);
-  const float drawn_icon_size = icon_size * (1.0F - 0.04F * press_t);
+  const float drawn_icon_size = icon_size * (1.0F - 0.055F * press_t);
   ctx.dl.icon(icon, draw_rect.center_x(), draw_rect.center_y(), drawn_icon_size, fg);
 
   if (hovered && !tooltip.empty()) {
@@ -563,7 +772,7 @@ void draw_segmented_control(UiCtx& ctx,
   const float inner_x = rect.x + kPad;
   const float inner_w = std::max(1.0F, rect.w - kPad * 2.0F);
   const float inner_h = std::max(1.0F, rect.h - kPad * 2.0F);
-  const float seg_r = std::min(inner_h * 0.5F, std::max(2.0F, track_r - 2.0F));
+  const float seg_r = std::min(inner_h * 0.5F, concentric_radius(track_r, kPad));
   const std::uint64_t base_id = (id != 0ULL) ? id : segmented_control_id(labels);
 
   // Proportional sizing weighted by natural label width so mixed-length tabs (e.g. Handbook vs Files) breathe evenly.
@@ -621,8 +830,16 @@ void draw_segmented_control(UiCtx& ctx,
     const float pill_x = std::clamp(inner_x + spring_norm_x * inner_w, min_pill_x, max_pill_x);
     const Rect pill_rect{pill_x, rect.y + kPad, pill_w, inner_h};
 
-    ctx.dl.shadow(pill_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.24F : 0.04F));
+    ctx.dl.shadow(pill_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.28F : 0.055F));
     ctx.dl.rect(pill_rect, seg_r, th.dark ? th.raised : th.surface, th.dark ? th.line_strong : th.line_soft, 1.0F);
+    if (th.dark && pill_rect.w > seg_r * 2.0F + 4.0F) {
+      const float hl_in = std::min(seg_r, pill_rect.w * 0.35F);
+      ctx.dl.divider(std::round(pill_rect.x + hl_in),
+                     std::round(pill_rect.y + 1.0F),
+                     std::max(0.0F, pill_rect.w - hl_in * 2.0F),
+                     th.top_highlight.with_alpha(th.top_highlight.a * 0.75F),
+                     1.0F);
+    }
   }
 
   // Pass 3: Crisp text labels and hit targets rendered above the sliding pill.
@@ -989,7 +1206,8 @@ void draw_avatar_companion(UiCtx& ctx,
                            bool animate,
                            float bounce,
                            bool show_status_dot,
-                           AgentOnlineStatus status) {
+                           AgentOnlineStatus status,
+                           std::optional<Color> status_cutout) {
   if (size <= 0.0F) {
     return;
   }
@@ -1003,16 +1221,102 @@ void draw_avatar_companion(UiCtx& ctx,
   ctx.dl.companion(id, cx, cy, radius, mood, ctx.time_sec, animate, bounce, hover_t);
 
   if (show_status_dot) {
-    const float dot_r = std::clamp(size * 0.14F, 3.5F, 5.5F);
-    const float dx = cx + radius * 0.70F;
-    const float dy = cy + radius * 0.70F;
-    Color dot_col = status_color(ctx.theme, status);
+    const float dot_r = std::clamp(size * 0.135F, 3.4F, 5.2F);
+    const float dx = cx + radius * 0.72F;
+    const float dy = cy + radius * 0.72F;
+    const Color cutout = status_cutout.value_or(ctx.theme.surface);
+    const Color dot_col = status_color(ctx.theme, status);
     if (animate && status == AgentOnlineStatus::working) {
       const float pulse = 0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(id) * kPi * 0.35F);
-      ctx.dl.circle(dx, dy, dot_r + 1.5F + pulse * 1.5F, dot_col.with_alpha(0.24F * (1.0F - pulse * 0.45F)));
+      ctx.dl.circle(dx, dy, dot_r + 1.5F + pulse * 1.5F, dot_col.with_alpha(0.26F * (1.0F - pulse * 0.45F)));
     }
-    ctx.dl.circle(dx, dy, dot_r + 1.6F, ctx.theme.surface);
-    ctx.dl.circle(dx, dy, dot_r, dot_col);
+    ctx.dl.circle(dx, dy, dot_r + 1.55F, cutout);
+    if (status == AgentOnlineStatus::waiting) {
+      // Hollow ring for waiting state so status is distinguishable by shape as well as color.
+      ctx.dl.circle(dx, dy, dot_r, cutout, dot_col, std::max(1.5F, dot_r * 0.44F));
+    } else {
+      ctx.dl.circle(dx, dy, dot_r, dot_col);
+    }
+  }
+}
+
+float measure_kbd_chip(UiCtx& ctx, std::string_view label) {
+  if (label.empty()) {
+    return 0.0F;
+  }
+  const float tw = ctx.atlas.measure_text(label, type::meta, FontStyle::mono);
+  return std::max(22.0F, std::ceil(tw + 11.0F));
+}
+
+float draw_kbd_chip(UiCtx& ctx, float right_x, float center_y, std::string_view label) {
+  if (label.empty()) {
+    return 0.0F;
+  }
+  const Theme& th = ctx.theme;
+  constexpr float kH = 19.0F;
+  const float tw = ctx.atlas.measure_text(label, type::meta, FontStyle::mono);
+  const float w = std::max(22.0F, std::ceil(tw + 11.0F));
+  const Rect cap{std::round(right_x - w), std::round(center_y - kH * 0.5F), w, kH};
+  const Color bg = th.dark ? th.panel : th.bg;
+  const Color border = th.dark ? th.line_strong : th.line;
+  ctx.dl.rect(cap, 5.0F, bg, border, 1.0F);
+  ctx.dl.divider(cap.x + 3.0F, cap.y + cap.h - 2.0F, std::max(0.0F, cap.w - 6.0F), border.with_alpha(0.55F), 1.0F);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 cap.x + (cap.w - tw) * 0.5F,
+                                 cap.y - 0.5F,
+                                 cap.h,
+                                 label,
+                                 type::meta,
+                                 th.muted,
+                                 FontStyle::mono);
+  return w;
+}
+
+void draw_empty_state(UiCtx& ctx,
+                      Rect rect,
+                      IconKind icon,
+                      std::string_view title,
+                      std::string_view subtitle) {
+  if (rect.w < 64.0F || rect.h < 48.0F) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const bool compact = rect.h < 120.0F || rect.w < 220.0F;
+  const float badge_sz = compact ? 30.0F : 38.0F;
+  const bool has_sub = !subtitle.empty() && rect.h >= 88.0F;
+  const float block_h = badge_sz + 10.0F + 20.0F + (has_sub ? 20.0F : 0.0F);
+  const float top_y = std::round(rect.y + std::max(10.0F, (rect.h - block_h) * 0.45F));
+  const float cx = std::round(rect.center_x());
+
+  const Rect badge{cx - badge_sz * 0.5F, top_y, badge_sz, badge_sz};
+  ctx.dl.rect(badge, badge_sz * 0.30F, th.panel, th.line_soft, 1.0F);
+  ctx.dl.icon(icon, badge.center_x(), badge.center_y(), compact ? 14.0F : 17.0F, th.muted);
+
+  const float max_w = std::max(40.0F, rect.w - 32.0F);
+  const float tw = std::min(max_w, ctx.atlas.measure_text(title, type::ui, FontStyle::medium));
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 cx - tw * 0.5F,
+                                 top_y + badge_sz + 10.0F,
+                                 20.0F,
+                                 title,
+                                 type::ui,
+                                 th.subtext,
+                                 FontStyle::medium,
+                                 max_w,
+                                 true);
+
+  if (has_sub) {
+    const float sw = std::min(max_w, ctx.atlas.measure_text(subtitle, type::label, FontStyle::regular));
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   cx - sw * 0.5F,
+                                   top_y + badge_sz + 30.0F,
+                                   18.0F,
+                                   subtitle,
+                                   type::label,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   max_w,
+                                   true);
   }
 }
 
@@ -1034,7 +1338,19 @@ void draw_card(UiCtx& ctx, Rect rect, float radius, bool elevated) {
     return;
   }
   const Theme& th = ctx.theme;
-  ctx.dl.rect(rect, radius, elevated ? th.raised : th.surface, th.line, 1.0F);
+  if (elevated) {
+    draw_elevated_surface(ctx, rect, radius, ElevationTier::card, th.raised, th.line);
+  } else {
+    ctx.dl.rect(rect, radius, th.surface, th.line, 1.0F);
+    if (th.dark && rect.w > radius * 2.0F + 8.0F) {
+      const float inset = std::min(radius, rect.w * 0.35F);
+      ctx.dl.divider(std::round(rect.x + inset),
+                     std::round(rect.y + 1.0F),
+                     std::max(0.0F, rect.w - inset * 2.0F),
+                     th.top_highlight.with_alpha(th.top_highlight.a * 0.55F),
+                     1.0F);
+    }
+  }
 }
 
 void draw_section_header(UiCtx& ctx,
@@ -1294,20 +1610,28 @@ void draw_select_popover(UiCtx& ctx,
 
   constexpr float kRowH = 30.0F;
   constexpr float kPad = 5.0F;
+  constexpr float kMenuRadius = 11.0F;
   const float menu_w = std::max(anchor.w, 196.0F);
   const float menu_h = std::min(260.0F, kPad * 2.0F + static_cast<float>(options.size()) * kRowH);
-  float menu_x = std::clamp(anchor.x, 8.0F, std::max(8.0F, ctx.logical_w - menu_w - 8.0F));
+  const float menu_x = std::round(std::clamp(anchor.x, 8.0F, std::max(8.0F, ctx.logical_w - menu_w - 8.0F)));
+  bool opens_above = false;
   float menu_y = anchor.y + anchor.h + 4.0F;
   if (menu_y + menu_h > ctx.logical_h - 10.0F && anchor.y - menu_h - 4.0F >= 10.0F) {
     menu_y = anchor.y - menu_h - 4.0F;
+    opens_above = true;
   }
-  const Rect menu{menu_x, menu_y, menu_w, menu_h};
+  const float open_t = std::clamp(ctx.spring(widget_id("selpop.open", pop_id), 1.0F, kSpringCrisp, false), 0.0F, 1.0F);
+  const float glide_y = (opens_above ? 1.0F : -1.0F) * (1.0F - open_t) * 5.0F;
+  const Rect menu{menu_x, std::round(menu_y + glide_y), menu_w, menu_h};
 
-  ctx.dl.shadow(menu, 10.0F, 16.0F, 5.0F, th.shadow_strong.with_alpha(th.dark ? 0.45F : 0.14F));
-  ctx.dl.rect(menu, 10.0F, th.raised, th.line_strong, 1.0F);
+  const float prev_op = ctx.dl.opacity();
+  ctx.dl.set_opacity(prev_op * open_t);
+
+  draw_elevated_surface(ctx, menu, kMenuRadius, ElevationTier::popover);
   ctx.add_hit(menu, {}, CursorKind::arrow);
 
   ctx.push_clip(menu.inset(1.0F, 1.0F));
+  const float row_r = concentric_radius(kMenuRadius, kPad);
   float ry = menu.y + kPad;
   for (std::size_t i = 0U; i < options.size(); ++i) {
     const std::string& opt = options[i];
@@ -1316,9 +1640,9 @@ void draw_select_popover(UiCtx& ctx,
     const bool hov = ctx.is_hovered(row);
     const float hov_t = ctx.smooth(widget_id("selpop.row", hash_mix(pop_id, i)), hov ? 1.0F : 0.0F, 22.0F);
     if (is_sel) {
-      ctx.dl.rect(row, 6.0F, th.accent_soft);
+      ctx.dl.rect(row, row_r, th.accent_soft);
     } else if (hov_t > 0.01F) {
-      ctx.dl.rect(row, 6.0F, th.hover.with_alpha(hov_t));
+      ctx.dl.rect(row, row_r, th.hover.with_alpha(hov_t));
     }
 
     ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1348,6 +1672,7 @@ void draw_select_popover(UiCtx& ctx,
     ry += kRowH;
   }
   ctx.pop_clip();
+  ctx.dl.set_opacity(prev_op);
 }
 
 void draw_tooltip_overlay(UiCtx& ctx) {
@@ -1355,8 +1680,16 @@ void draw_tooltip_overlay(UiCtx& ctx) {
   constexpr std::uint64_t kTooltipAlphaId = widget_id("overlay.tooltip.alpha");
   constexpr std::uint64_t kTooltipXId = widget_id("overlay.tooltip.x");
   constexpr std::uint64_t kTooltipYId = widget_id("overlay.tooltip.y");
+  constexpr std::uint64_t kTooltipDwellId = widget_id("overlay.tooltip.dwell");
+  constexpr std::uint64_t kTooltipWarmId = widget_id("overlay.tooltip.warm");
 
-  if (!ctx.pending_tooltip.has_value() || ctx.pending_tooltip->text.empty()) {
+  const bool has_tip = ctx.pending_tooltip.has_value() && !ctx.pending_tooltip->text.empty();
+  const float dwell_sec = ctx.dwell(kTooltipDwellId, has_tip, 0.34F);
+  const float prev_warm = (ctx.motion != nullptr) ? ctx.motion->peek_smooth(kTooltipWarmId).value_or(0.0F) : 1.0F;
+  const bool ready = has_tip && (dwell_sec >= 0.30F || prev_warm > 0.18F);
+  static_cast<void>(ctx.smooth(kTooltipWarmId, ready ? 1.0F : 0.0F, ready ? 30.0F : 4.8F, true));
+
+  if (!ready) {
     if (ctx.motion != nullptr) {
       if (ctx.motion->contains_spring(kTooltipRiseId)) {
         static_cast<void>(ctx.motion->spring(kTooltipRiseId, 0.0F, kSpringGentle, true));
@@ -1407,14 +1740,13 @@ void draw_tooltip_overlay(UiCtx& ctx) {
   const float prev_opacity = ctx.dl.opacity();
   ctx.dl.set_opacity(prev_opacity * alpha);
 
-  const Rect box{draw_x, draw_y, w, kHeight};
+  const Rect box{std::round(draw_x), std::round(draw_y), w, kHeight};
   const Theme& th = ctx.theme;
-  const Color bg = th.dark ? th.raised : hex(0x161922, 0.94F);
-  const Color border = th.dark ? th.line_strong : hex(0xFFFFFF, 0.10F);
+  const Color bg = th.dark ? th.raised : hex(0x141822, 0.95F);
+  const Color border = th.dark ? th.line_strong : hex(0xFFFFFF, 0.12F);
   const Color fg = th.dark ? th.text : hex(0xFFFFFF);
 
-  ctx.dl.shadow(box, 7.0F, 8.0F, 2.0F, th.shadow.with_alpha(th.dark ? 0.28F : 0.05F));
-  ctx.dl.rect(box, 7.0F, bg, border, 1.0F);
+  draw_elevated_surface(ctx, box, 7.0F, ElevationTier::popover, bg, border);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  box.x + kPadX,
                                  box.y,
@@ -1471,11 +1803,10 @@ void draw_toast_overlay(UiCtx& ctx) {
   const float tw = ctx.atlas.measure_text(ctx.toast_text, kFontSize, FontStyle::medium);
   const float max_w = std::max(120.0F, ctx.logical_w - 48.0F);
   const float w = std::min(std::ceil(tw + kPadLeft + kPadRight), max_w);
-  const Rect box{(ctx.logical_w - w) * 0.5F, toast_y, w, kHeight};
+  const Rect box{std::round((ctx.logical_w - w) * 0.5F), std::round(toast_y), w, kHeight};
 
   const Theme& th = ctx.theme;
-  ctx.dl.shadow(box, 18.0F, 8.0F, 2.0F, th.shadow.with_alpha(th.dark ? 0.30F : 0.05F));
-  ctx.dl.rect(box, 18.0F, th.raised, th.accent_line, 1.0F);
+  draw_elevated_surface(ctx, box, 18.0F, ElevationTier::toast);
   ctx.dl.circle(box.x + 15.0F, box.center_y(), 3.5F, th.accent);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  box.x + kPadLeft,

@@ -17,7 +17,6 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kUnifiedBarHeight = 48.0F;
 constexpr float kAgentsMinLeftWidth = 200.0F;
 constexpr float kAgentsMaxLeftWidth = 340.0F;
 constexpr float kAgentsDetailMaxWidth = 700.0F;
@@ -204,29 +203,6 @@ struct StatusVisual {
   return static_cast<float>(rows) * chip_h + static_cast<float>(rows - 1) * gap_y;
 }
 
-void draw_cutout_status_dot(UiCtx& ctx,
-                            float avatar_cx,
-                            float avatar_cy,
-                            float avatar_size,
-                            AgentOnlineStatus status,
-                            Color cutout_bg,
-                            CompanionId id,
-                            bool animate) {
-  const float radius = avatar_size * 0.5F;
-  const float dot_r = std::clamp(avatar_size * 0.125F, 3.5F, 5.2F);
-  const float dx = avatar_cx + radius * 0.70F;
-  const float dy = avatar_cy + radius * 0.70F;
-  const Color dot_col = agent_status_visual(ctx.theme, status).fg;
-
-  if (animate && status == AgentOnlineStatus::working) {
-    constexpr float kPi = 3.14159265F;
-    const float pulse = 0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(id) * kPi * 0.35F);
-    ctx.dl.circle(dx, dy, dot_r + 1.8F + pulse * 1.4F, dot_col.with_alpha(0.24F * (1.0F - pulse * 0.45F)));
-  }
-  ctx.dl.circle(dx, dy, dot_r + 1.8F, cutout_bg);
-  ctx.dl.circle(dx, dy, dot_r, dot_col);
-}
-
 struct ThreadStatusMeta {
   std::string_view label;
   IconKind icon;
@@ -306,8 +282,8 @@ void render_agents_view(UiCtx& ctx,
   ctx.dl.rect(area, 0.0F, th.bg);
 
   // Unified 48px Top Bar
-  const Rect header_rect{area.x, area.y, area.w, kUnifiedBarHeight};
-  ctx.dl.rect(header_rect, 0.0F, th.surface);
+  const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
+  ctx.dl.rect(header_rect, 0.0F, th.bg);
 
   const float title_x = header_rect.x + 20.0F;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -334,7 +310,7 @@ void render_agents_view(UiCtx& ctx,
 
   ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
 
-  const Rect body_rect{area.x, area.y + kUnifiedBarHeight, area.w, std::max(0.0F, area.h - kUnifiedBarHeight)};
+  const Rect body_rect{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
   if (body_rect.h <= 16.0F) {
     return;
   }
@@ -372,31 +348,19 @@ void render_agents_view(UiCtx& ctx,
     }
   }
 
-  // Draggable vertical splitter (200..340px, default 248px)
+  // Unified draggable vertical splitter (200..340px, default 248px)
   const float min_left = std::min(kAgentsMinLeftWidth, body_rect.w * 0.42F);
   const float max_left = std::clamp(body_rect.w - 340.0F, min_left, kAgentsMaxLeftWidth);
-  float left_w = std::clamp(state.left_width, min_left, max_left);
-  float splitter_x = std::round(body_rect.x + left_w);
-  Rect gutter{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
-
-  bool splitter_dragging = (ctx.active_drag_id == kAgentsSplitterId);
-  const bool splitter_hovered = ctx.is_hovered(gutter);
-  if (splitter_dragging) {
-    if (ctx.mouse_down) {
-      left_w = std::clamp(ctx.mouse_x - body_rect.x, min_left, max_left);
-      state.left_width = left_w;
-      splitter_x = std::round(body_rect.x + left_w);
-      gutter = Rect{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
-      ctx.desired_cursor = CursorKind::ew_resize;
-    } else {
-      ctx.active_drag_id = 0ULL;
-      splitter_dragging = false;
-    }
-  } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
-    ctx.active_drag_id = kAgentsSplitterId;
-    splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::ew_resize;
-  }
+  const VerticalSplitterSpec split_spec{
+      .id = kAgentsSplitterId,
+      .bounds = body_rect,
+      .default_size = kSidebarWidth,
+      .min_size = min_left,
+      .max_size = max_left,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, state.left_width, true);
+  const float splitter_x = split_res.divider_x;
 
   const Rect left_pane{body_rect.x, body_rect.y, std::max(40.0F, splitter_x - body_rect.x), body_rect.h};
   const Rect right_pane{splitter_x + 1.0F,
@@ -408,7 +372,7 @@ void render_agents_view(UiCtx& ctx,
   ctx.dl.rect(left_pane, 0.0F, left_bg);
   ctx.dl.rect(right_pane, 0.0F, th.bg);
 
-  // Left Roster Pane: clean flat hairline rows, zero telemetry clutter
+  // Left Roster Pane: clean flat hairline rows with spring-gliding active selection indicator
   state.list_scroll.step(ctx.dt_sec);
   ctx.push_clip(left_pane);
 
@@ -416,17 +380,26 @@ void render_agents_view(UiCtx& ctx,
   const float list_start_y = ly;
 
   if (snap.agents.empty()) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                 left_pane.x + 16.0F,
-                                 ly + 20.0F,
-                                 std::max(40.0F, left_pane.w - 32.0F),
-                                 "No agents",
-                                 type::ui,
-                                 th.muted);
-    ly += 48.0F;
+    draw_empty_state(ctx, left_pane, IconKind::users, "No agents");
+    ly += 120.0F;
   } else {
     constexpr float kRowH = 58.0F;
     const Color hover_bg = lerp_color(left_bg, th.hover, 0.72F);
+
+    int sel_idx = 0;
+    for (std::size_t i = 0U; i < snap.agents.size(); ++i) {
+      if (selected != nullptr && snap.agents[i].id == selected->id) {
+        sel_idx = static_cast<int>(i);
+        break;
+      }
+    }
+    const float target_sel_y = static_cast<float>(sel_idx) * kRowH;
+    const float anim_sel_y = ctx.spring(widget_id("agents.roster.sel_y"), target_sel_y, kSpringSnappy);
+    if (selected != nullptr) {
+      const Rect sel_row{left_pane.x, list_start_y + anim_sel_y, left_pane.w, kRowH};
+      ctx.dl.rect(sel_row, 0.0F, th.selected);
+      ctx.dl.rect_radii(Rect{sel_row.x, sel_row.y + 10.0F, 3.0F, sel_row.h - 20.0F}, 0.0F, 2.0F, 2.0F, 0.0F, th.accent);
+    }
 
     for (std::size_t i = 0U; i < snap.agents.size(); ++i) {
       const AgentMemberState& agent = snap.agents[i];
@@ -435,14 +408,10 @@ void render_agents_view(UiCtx& ctx,
       const bool is_selected = (selected != nullptr && agent.id == selected->id);
       const bool hovered = ctx.is_hovered(row);
       const std::uint64_t row_id = widget_id("agents.roster.row", static_cast<std::uint64_t>(agent.id));
-      const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
+      const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 20.0F);
 
-      Color row_bg = left_bg;
-      if (is_selected) {
-        row_bg = th.selected;
-        ctx.dl.rect(row, 0.0F, row_bg);
-        ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
-      } else if (hov_t > 0.005F) {
+      Color row_bg = is_selected ? th.selected : left_bg;
+      if (!is_selected && hov_t > 0.005F) {
         row_bg = lerp_color(left_bg, hover_bg, hov_t);
         ctx.dl.rect(row, 0.0F, row_bg);
       }
@@ -458,8 +427,9 @@ void render_agents_view(UiCtx& ctx,
                             mood_for_agent(agent),
                             true,
                             state.pet_bounces[slot],
-                            false);
-      draw_cutout_status_dot(ctx, av_cx, av_cy, 32.0F, agent.status, row_bg, agent.id, true);
+                            true,
+                            agent.status,
+                            row_bg);
 
       const float tx = row.x + 56.0F;
       const float right_edge = row.x + row.w - 14.0F;
@@ -508,7 +478,8 @@ void render_agents_view(UiCtx& ctx,
                                      avail_w,
                                      true);
 
-      if (i + 1U < snap.agents.size()) {
+      if (i + 1U < snap.agents.size() && !is_selected &&
+          !(selected != nullptr && snap.agents[i + 1U].id == selected->id)) {
         ctx.dl.divider(row.x + 14.0F, row.y + row.h - 1.0F, std::max(0.0F, row.w - 28.0F), th.line_soft, 1.0F);
       }
 
@@ -555,22 +526,24 @@ void render_agents_view(UiCtx& ctx,
       const StatusVisual sv = agent_status_visual(th, sel.status);
       const std::string display_name = sel.name.empty() ? std::string{prof.name} : sel.name;
 
-      // 1. Clean Identity Header (48px mascot + name + optional Lead pill + 1 subtitle line + Message)
-      constexpr float kHeroAvatarSize = 48.0F;
-      const float av_cx = ix + kHeroAvatarSize * 0.5F;
-      const float av_cy = iy + kHeroAvatarSize * 0.5F;
-      const Rect avatar_hit{ix - 2.0F, iy - 2.0F, kHeroAvatarSize + 4.0F, kHeroAvatarSize + 4.0F};
+      // 1. Companion Portrait Stage (68px tinted pedestal + 56px interactive mascot + identity + Message)
+      constexpr float kStageSize = 68.0F;
+      constexpr float kHeroAvatarSize = 54.0F;
+      const float av_cx = ix + kStageSize * 0.5F;
+      const float av_cy = iy + kStageSize * 0.5F;
+      const Rect avatar_hit{ix, iy, kStageSize, kStageSize};
       const bool av_hovered = ctx.is_hovered(avatar_hit);
       const float av_hov =
-          ctx.smooth(widget_id("agents.hero.av", static_cast<std::uint64_t>(sel.id)), av_hovered ? 1.0F : 0.0F, 18.0F);
-      if (av_hov > 0.005F) {
-        ctx.dl.circle(av_cx,
-                      av_cy,
-                      kHeroAvatarSize * 0.56F,
-                      prof.accent.with_alpha((th.dark ? 0.16F : 0.10F) * av_hov));
-      }
+          ctx.smooth(widget_id("agents.hero.av", static_cast<std::uint64_t>(sel.id)), av_hovered ? 1.0F : 0.0F, 20.0F);
+      const float stage_alpha = (th.dark ? 0.12F : 0.09F) + (th.dark ? 0.10F : 0.07F) * av_hov;
+      const Color stage_bg = prof.accent.with_alpha(stage_alpha);
+      const Color stage_composited = lerp_color(th.bg, prof.accent, stage_alpha);
+      const Color stage_border = lerp_color(prof.accent.with_alpha(th.dark ? 0.26F : 0.20F),
+                                            prof.accent.with_alpha(th.dark ? 0.52F : 0.42F),
+                                            av_hov);
+      ctx.dl.rect(avatar_hit, 18.0F, stage_bg, stage_border, 1.0F);
       if (av_hovered) {
-        ctx.set_tooltip(avatar_hit, std::format("Say hi to {}", display_name));
+        ctx.set_tooltip(avatar_hit, std::format("Say hi to {} ({})", display_name, prof.nickname));
       }
       draw_avatar_companion(ctx,
                             av_cx,
@@ -580,8 +553,9 @@ void render_agents_view(UiCtx& ctx,
                             mood_for_agent(sel),
                             true,
                             state.pet_bounces[slot],
-                            false);
-      draw_cutout_status_dot(ctx, av_cx, av_cy, kHeroAvatarSize, sel.status, th.bg, sel.id, true);
+                            true,
+                            sel.status,
+                            stage_composited);
       ctx.add_hit(
           avatar_hit,
           [&state, slot, name = display_name, greet = std::string{prof.greeting}, toast_fn = ctx.on_show_toast]() {
@@ -596,8 +570,8 @@ void render_agents_view(UiCtx& ctx,
       constexpr float kMsgBtnW = 96.0F;
       constexpr float kLeadBtnW = 72.0F;
       const float actions_w = is_lead ? kMsgBtnW : (kMsgBtnW + 8.0F + kLeadBtnW);
-      const bool inline_actions = content_w >= 400.0F;
-      const float act_y = iy + (kHeroAvatarSize - kActBtnH) * 0.5F;
+      const bool inline_actions = content_w >= 420.0F;
+      const float act_y = iy + (kStageSize - kActBtnH) * 0.5F;
 
       if (inline_actions) {
         const float msg_x = ix + content_w - kMsgBtnW;
@@ -626,9 +600,9 @@ void render_agents_view(UiCtx& ctx,
         }
       }
 
-      const float mx = ix + kHeroAvatarSize + 16.0F;
+      const float mx = ix + kStageSize + 16.0F;
       const float mw =
-          std::max(60.0F, content_w - (kHeroAvatarSize + 16.0F) - (inline_actions ? (actions_w + 16.0F) : 0.0F));
+          std::max(60.0F, content_w - (kStageSize + 16.0F) - (inline_actions ? (actions_w + 16.0F) : 0.0F));
 
       const float lead_reserve = is_lead ? 48.0F : 0.0F;
       const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -647,10 +621,12 @@ void render_agents_view(UiCtx& ctx,
 
       const std::string_view role = sel.role_title.empty() ? prof.role_title : std::string_view{sel.role_title};
       const std::string subtitle = std::format("{} · {}", role, sv.label);
-      ctx.atlas
-          .draw_text_centered_y(ctx.dl, mx, iy + 27.0F, 18.0F, subtitle, type::label, th.muted, FontStyle::regular, mw, true);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, mx, iy + 27.0F, 18.0F, subtitle, type::label, th.subtext, FontStyle::medium, mw, true);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, mx, iy + 47.0F, 18.0F, prof.task_focus, type::meta, th.muted, FontStyle::regular, mw, true);
 
-      iy += kHeroAvatarSize;
+      iy += kStageSize;
 
       if (!inline_actions) {
         iy += 12.0F;
@@ -920,14 +896,7 @@ void render_agents_view(UiCtx& ctx,
     draw_scrollbar(ctx, right_pane, state.scroll, kAgentsScrollId);
   }
 
-  // Crisp vertical splitter & 6px ew_resize gutter
-  const bool splitter_active = splitter_hovered || splitter_dragging;
-  if (splitter_active) {
-    ctx.dl.rect(Rect{splitter_x - 1.0F, body_rect.y, 2.0F, body_rect.h}, 1.0F, th.accent);
-  } else {
-    ctx.dl.vdivider(splitter_x, body_rect.y, body_rect.h, th.line, 1.0F);
-  }
-  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -980,33 +949,24 @@ void render_tasks_view(UiCtx& ctx,
     }
   }
 
-  // Draggable vertical splitter (ratio 0.26..0.58, default 0.38)
+  // Unified draggable vertical splitter (ratio 0.26..0.58, default 0.38)
   const float min_left = std::min(std::max(240.0F, body_rect.w * kTasksMinSplitRatio), body_rect.w * 0.45F);
   const float max_left = std::max(min_left, std::min(body_rect.w * kTasksMaxSplitRatio, body_rect.w - 320.0F));
   const float clamped_ratio = std::clamp(state.split_ratio, kTasksMinSplitRatio, kTasksMaxSplitRatio);
-  float left_w = std::clamp(body_rect.w * clamped_ratio, min_left, max_left);
-  float splitter_x = std::round(body_rect.x + left_w);
-  Rect gutter{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
-
-  bool splitter_dragging = (ctx.active_drag_id == kTasksSplitterId);
-  const bool splitter_hovered = ctx.is_hovered(gutter);
-  if (splitter_dragging) {
-    if (ctx.mouse_down) {
-      left_w = std::clamp(ctx.mouse_x - body_rect.x, min_left, max_left);
-      state.split_ratio =
-          body_rect.w > 1.0F ? std::clamp(left_w / body_rect.w, kTasksMinSplitRatio, kTasksMaxSplitRatio) : 0.38F;
-      splitter_x = std::round(body_rect.x + left_w);
-      gutter = Rect{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
-      ctx.desired_cursor = CursorKind::ew_resize;
-    } else {
-      ctx.active_drag_id = 0ULL;
-      splitter_dragging = false;
-    }
-  } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
-    ctx.active_drag_id = kTasksSplitterId;
-    splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::ew_resize;
+  float stored_left_w = std::clamp(body_rect.w * clamped_ratio, min_left, max_left);
+  const VerticalSplitterSpec split_spec{
+      .id = kTasksSplitterId,
+      .bounds = body_rect,
+      .default_size = std::clamp(body_rect.w * 0.38F, min_left, max_left),
+      .min_size = min_left,
+      .max_size = max_left,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, stored_left_w, true);
+  if (split_res.changed && body_rect.w > 1.0F) {
+    state.split_ratio = std::clamp(stored_left_w / body_rect.w, kTasksMinSplitRatio, kTasksMaxSplitRatio);
   }
+  const float splitter_x = split_res.divider_x;
 
   const float flush_left_w = std::max(40.0F, splitter_x - body_rect.x);
   const Rect left_pane{body_rect.x, body_rect.y, flush_left_w, body_rect.h};
@@ -1219,9 +1179,9 @@ void render_tasks_view(UiCtx& ctx,
         if (single_line_appr) {
           ctx.dl.circle(ax + 4.0F, appr_row.center_y(), 3.2F, th.amber);
           const float btn_y = appr_row.center_y() - kBtnH * 0.5F;
-          const float deny_x = right_edge - deny_w;
-          const float approve_x = deny_x - 6.0F - approve_w;
-          const float text_max_w = std::max(40.0F, approve_x - (ax + 16.0F) - 10.0F);
+          const float approve_x = right_edge - approve_w;
+          const float deny_x = approve_x - 6.0F - deny_w;
+          const float text_max_w = std::max(40.0F, deny_x - (ax + 16.0F) - 10.0F);
 
           ctx.atlas.draw_text_centered_y(ctx.dl,
                                          ax + 16.0F,
@@ -1234,16 +1194,6 @@ void render_tasks_view(UiCtx& ctx,
                                          text_max_w,
                                          true);
           draw_button(ctx,
-                      Rect{approve_x, btn_y, approve_w, kBtnH},
-                      "Approve",
-                      ButtonVariant::primary,
-                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                        bridge.resolve_approval(id, true);
-                        if (toast_fn) {
-                          toast_fn("Approved");
-                        }
-                      });
-          draw_button(ctx,
                       Rect{deny_x, btn_y, deny_w, kBtnH},
                       "Deny",
                       ButtonVariant::ghost,
@@ -1251,6 +1201,16 @@ void render_tasks_view(UiCtx& ctx,
                         bridge.resolve_approval(id, false);
                         if (toast_fn) {
                           toast_fn("Denied");
+                        }
+                      });
+          draw_button(ctx,
+                      Rect{approve_x, btn_y, approve_w, kBtnH},
+                      "Approve",
+                      ButtonVariant::primary,
+                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                        bridge.resolve_approval(id, true);
+                        if (toast_fn) {
+                          toast_fn("Approved");
                         }
                       });
         } else {
@@ -1266,19 +1226,9 @@ void render_tasks_view(UiCtx& ctx,
                                          std::max(40.0F, right_edge - (ax + 16.0F)),
                                          true);
           const float btn_y = appr_row.y + 32.0F;
-          const float deny_x = right_edge - deny_w;
-          const float approve_x = deny_x - 6.0F - approve_w;
-          if (approve_x >= ax + 16.0F) {
-            draw_button(ctx,
-                        Rect{approve_x, btn_y, approve_w, kBtnH},
-                        "Approve",
-                        ButtonVariant::primary,
-                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                          bridge.resolve_approval(id, true);
-                          if (toast_fn) {
-                            toast_fn("Approved");
-                          }
-                        });
+          const float approve_x = right_edge - approve_w;
+          const float deny_x = approve_x - 6.0F - deny_w;
+          if (deny_x >= ax + 16.0F) {
             draw_button(ctx,
                         Rect{deny_x, btn_y, deny_w, kBtnH},
                         "Deny",
@@ -1289,10 +1239,8 @@ void render_tasks_view(UiCtx& ctx,
                             toast_fn("Denied");
                           }
                         });
-          } else {
-            const float half_w = std::max(54.0F, (right_edge - ax - 6.0F) * 0.5F);
             draw_button(ctx,
-                        Rect{ax, btn_y, half_w, kBtnH},
+                        Rect{approve_x, btn_y, approve_w, kBtnH},
                         "Approve",
                         ButtonVariant::primary,
                         [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
@@ -1301,14 +1249,26 @@ void render_tasks_view(UiCtx& ctx,
                             toast_fn("Approved");
                           }
                         });
+          } else {
+            const float half_w = std::max(54.0F, (right_edge - ax - 6.0F) * 0.5F);
             draw_button(ctx,
-                        Rect{ax + half_w + 6.0F, btn_y, half_w, kBtnH},
+                        Rect{ax, btn_y, half_w, kBtnH},
                         "Deny",
                         ButtonVariant::ghost,
                         [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
                           bridge.resolve_approval(id, false);
                           if (toast_fn) {
                             toast_fn("Denied");
+                          }
+                        });
+            draw_button(ctx,
+                        Rect{ax + half_w + 6.0F, btn_y, half_w, kBtnH},
+                        "Approve",
+                        ButtonVariant::primary,
+                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
+                          bridge.resolve_approval(id, true);
+                          if (toast_fn) {
+                            toast_fn("Approved");
                           }
                         });
           }
@@ -1662,14 +1622,7 @@ void render_tasks_view(UiCtx& ctx,
     }
   }
 
-  // Crisp vertical splitter & 6px ew_resize gutter
-  const bool splitter_active = splitter_hovered || splitter_dragging;
-  if (splitter_active) {
-    ctx.dl.rect(Rect{splitter_x - 1.0F, body_rect.y, 2.0F, body_rect.h}, 1.0F, th.accent);
-  } else {
-    ctx.dl.vdivider(splitter_x, body_rect.y, body_rect.h, th.line, 1.0F);
-  }
-  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
 }
 
 }  // namespace orangutan::vkui

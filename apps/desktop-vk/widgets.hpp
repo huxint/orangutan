@@ -34,6 +34,42 @@ enum class ButtonVariant : std::uint8_t {
   subtle,
 };
 
+/// Visual variants for reusable icon-only buttons.
+enum class IconButtonVariant : std::uint8_t {
+  ghost = 0,
+  subtle,
+  pill,
+};
+
+/// Optical surface elevation levels for layered shadow + dark-mode top highlight rendering.
+enum class ElevationTier : std::uint8_t {
+  card = 0,
+  popover,
+  modal,
+  toast,
+};
+
+/// Configuration for a unified draggable vertical pane splitter.
+struct VerticalSplitterSpec {
+  std::uint64_t id{0ULL};
+  Rect bounds{};
+  float default_size{248.0F};
+  float min_size{180.0F};
+  float max_size{420.0F};
+  bool anchor_right{false};
+};
+
+/// Per-frame geometry and interaction results for a draggable vertical pane splitter.
+struct VerticalSplitterResult {
+  float divider_x{0.0F};
+  float size{0.0F};
+  bool hovered{false};
+  bool dragging{false};
+  bool changed{false};
+  bool drag_ended{false};
+  bool reset_triggered{false};
+};
+
 /// Compute a stable non-zero 64-bit FNV-1a widget identifier from a string key.
 [[nodiscard]] constexpr std::uint64_t widget_id(std::string_view key) noexcept {
   std::uint64_t hash = 14695981039346656037ULL;
@@ -252,7 +288,35 @@ struct UiCtx {
   smooth(std::uint64_t id, float target, float speed = 16.0F, bool snap_if_new = true) const noexcept {
     return motion != nullptr ? motion->smooth(id, target, speed, snap_if_new) : target;
   }
+
+  /// Accumulate continuous active dwell time for hover-intent gating, returning max_sec when unbound.
+  [[nodiscard]] float dwell(std::uint64_t id, bool active, float max_sec = 0.5F) const noexcept {
+    if (motion == nullptr) {
+      return active ? max_sec : 0.0F;
+    }
+    return motion->dwell(id, active, max_sec);
+  }
 };
+
+/// Render a layered-shadow elevated surface with crisp hairline border and subtle dark-mode top inner highlight.
+void draw_elevated_surface(UiCtx& ctx,
+                           Rect rect,
+                           float radius,
+                           ElevationTier tier,
+                           std::optional<Color> fill_override = std::nullopt,
+                           std::optional<Color> border_override = std::nullopt);
+
+/// Update a draggable vertical pane splitter (9px hit gutter, 1:1 drag, double-click spring reset to default).
+[[nodiscard]] VerticalSplitterResult begin_vertical_splitter(UiCtx& ctx,
+                                                             const VerticalSplitterSpec& spec,
+                                                             float& stored_size,
+                                                             bool interactive = true);
+
+/// Paint a pixel-aligned hairline splitter with hover-intent accent rail and cursor-tracking minimal grip capsule.
+void draw_vertical_splitter(UiCtx& ctx,
+                            const VerticalSplitterSpec& spec,
+                            const VerticalSplitterResult& res,
+                            bool interactive = true);
 
 /// Draw a sleek auto-thinning draggable vertical scrollbar along the right edge of viewport.
 void draw_scrollbar(UiCtx& ctx, Rect viewport, ScrollState& state, std::uint64_t id);
@@ -267,7 +331,7 @@ void draw_button(UiCtx& ctx,
                  bool enabled = true,
                  std::uint64_t id = 0ULL);
 
-/// Draw a crisp square/rounded icon-only button with optional hover tooltip and active pill state.
+/// Draw a crisp square/rounded icon-only button with optional hover tooltip, tactile press feedback, and variant style.
 void draw_icon_button(UiCtx& ctx,
                       Rect rect,
                       IconKind icon,
@@ -276,7 +340,8 @@ void draw_icon_button(UiCtx& ctx,
                       bool active = false,
                       float icon_size = 16.0F,
                       float radius = 8.0F,
-                      std::uint64_t id = 0ULL);
+                      std::uint64_t id = 0ULL,
+                      IconButtonVariant variant = IconButtonVariant::ghost);
 
 /// Draw a pill-track segmented control with proportionally balanced segment widths.
 void draw_segmented_control(UiCtx& ctx,
@@ -328,7 +393,7 @@ void draw_text_box(UiCtx& ctx,
                    float font_size = type::body,
                    bool borderless = false);
 
-/// Draw an expressive 2D vector companion mascot with optional bottom-right online status indicator.
+/// Draw an expressive 2D vector companion mascot with optional bottom-right cutout status indicator.
 void draw_avatar_companion(UiCtx& ctx,
                            float cx,
                            float cy,
@@ -338,7 +403,21 @@ void draw_avatar_companion(UiCtx& ctx,
                            bool animate,
                            float bounce = 0.0F,
                            bool show_status_dot = false,
-                           AgentOnlineStatus status = AgentOnlineStatus::online);
+                           AgentOnlineStatus status = AgentOnlineStatus::online,
+                           std::optional<Color> status_cutout = std::nullopt);
+
+/// Measure logical width of a compact inline keyboard shortcut keycap chip.
+[[nodiscard]] float measure_kbd_chip(UiCtx& ctx, std::string_view label);
+
+/// Draw a compact right-aligned inline keycap chip centered vertically at center_y; returns width.
+float draw_kbd_chip(UiCtx& ctx, float right_x, float center_y, std::string_view label);
+
+/// Draw a calm, centered empty state with soft tinted icon badge, title, and optional quiet subtitle.
+void draw_empty_state(UiCtx& ctx,
+                      Rect rect,
+                      IconKind icon,
+                      std::string_view title,
+                      std::string_view subtitle = {});
 
 /// Draw a crisp circular `#` channel avatar badge.
 void draw_avatar_channel(UiCtx& ctx, float cx, float cy, float size, bool highlighted = false);

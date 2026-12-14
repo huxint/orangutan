@@ -358,31 +358,19 @@ void render_memory_view(UiCtx& ctx,
     state.selected_note_id.clear();
   }
 
-  // Draggable vertical splitter (220..420px left pane, default 280px)
+  // Unified draggable vertical splitter (220..420px left pane, default 280px)
   const float min_left = std::min(220.0F, area.w * 0.36F);
   const float max_left = std::max(min_left, std::min(420.0F, area.w - 300.0F));
-  float cur_left_w = std::clamp(state.left_width, min_left, max_left);
-  float splitter_x = std::round(area.x + cur_left_w);
-  Rect gutter{splitter_x - 3.0F, area.y, 6.0F, area.h};
-
-  bool splitter_dragging = (ctx.active_drag_id == kMemSplitterId);
-  bool splitter_hovered = ctx.is_hovered(gutter);
-  if (splitter_dragging) {
-    if (ctx.mouse_down) {
-      cur_left_w = std::clamp(ctx.mouse_x - area.x, min_left, max_left);
-      state.left_width = cur_left_w;
-      splitter_x = std::round(area.x + cur_left_w);
-      gutter = Rect{splitter_x - 3.0F, area.y, 6.0F, area.h};
-      ctx.desired_cursor = CursorKind::ew_resize;
-    } else {
-      ctx.active_drag_id = 0ULL;
-      splitter_dragging = false;
-    }
-  } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
-    ctx.active_drag_id = kMemSplitterId;
-    splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::ew_resize;
-  }
+  const VerticalSplitterSpec split_spec{
+      .id = kMemSplitterId,
+      .bounds = area,
+      .default_size = 280.0F,
+      .min_size = min_left,
+      .max_size = max_left,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, state.left_width, true);
+  const float splitter_x = split_res.divider_x;
 
   const Rect left_pane{area.x, area.y, std::max(40.0F, splitter_x - area.x), area.h};
   const Rect right_pane{splitter_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), area.h};
@@ -734,12 +722,7 @@ void render_memory_view(UiCtx& ctx,
     }
   }
 
-  if (splitter_hovered || splitter_dragging) {
-    ctx.dl.rect(Rect{splitter_x - 1.0F, area.y, 2.0F, area.h}, 1.0F, th.accent);
-  } else {
-    ctx.dl.vdivider(splitter_x, area.y, area.h, th.line, 1.0F);
-  }
-  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -774,10 +757,24 @@ void render_routines_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Crisp full-height 56% Triggers | 44% Reminders split separated by a 1px vertical hairline.
-  const float left_w = std::round(area.w * 0.56F);
-  const float divider_x = area.x + left_w;
-  const Rect left_pane{area.x, area.y, std::max(0.0F, left_w), area.h};
+  // Unified draggable Triggers | Reminders split (default 56/44, double-click to reset).
+  const float min_left = std::min(std::max(280.0F, area.w * 0.34F), area.w * 0.48F);
+  const float max_left = std::max(min_left, std::min(area.w * 0.72F, area.w - 260.0F));
+  float stored_left_w = std::clamp(area.w * std::clamp(state.split_ratio, 0.34F, 0.72F), min_left, max_left);
+  const VerticalSplitterSpec split_spec{
+      .id = widget_id("view.routines.splitter"),
+      .bounds = area,
+      .default_size = std::clamp(area.w * 0.56F, min_left, max_left),
+      .min_size = min_left,
+      .max_size = max_left,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, stored_left_w, true);
+  if (split_res.changed && area.w > 1.0F) {
+    state.split_ratio = std::clamp(stored_left_w / area.w, 0.34F, 0.72F);
+  }
+  const float divider_x = split_res.divider_x;
+  const Rect left_pane{area.x, area.y, std::max(0.0F, divider_x - area.x), area.h};
   const Rect right_pane{divider_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (divider_x + 1.0F)), area.h};
 
   // -------------------------------------------------------------------------
@@ -960,13 +957,11 @@ void render_routines_view(UiCtx& ctx,
   ctx.register_scroll_region(trig_vp, &state.scroll);
   draw_scrollbar(ctx, trig_vp, state.scroll, kRoutinesScrollId);
 
-  // Full-height 1px vertical hairline separating Triggers and Reminders
-  ctx.dl.vdivider(divider_x, area.y, area.h, th.line, 1.0F);
-
   // -------------------------------------------------------------------------
-  // Right Pane (44%): Reminders
+  // Right Pane: Reminders
   // -------------------------------------------------------------------------
   if (right_pane.w <= 40.0F) {
+    draw_vertical_splitter(ctx, split_spec, split_res, true);
     return;
   }
 
@@ -1128,6 +1123,7 @@ void render_routines_view(UiCtx& ctx,
   state.reminders_scroll.set_bounds(ry - right_start_y, rem_vp.h);
   ctx.register_scroll_region(rem_vp, &state.reminders_scroll);
   draw_scrollbar(ctx, rem_vp, state.reminders_scroll, kRemindersScrollId);
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1192,31 +1188,19 @@ void render_files_view(UiCtx& ctx,
     state.preview_scroll.scroll_to(0.0F, true);
   }
 
-  // Draggable vertical splitter (190..420px left tree, default 264px)
+  // Unified draggable vertical splitter (190..420px left tree, default 264px)
   const float min_tree = std::min(190.0F, area.w * 0.35F);
   const float max_tree = std::max(min_tree, std::min(420.0F, area.w - 260.0F));
-  float cur_tree_w = std::clamp(state.tree_width, min_tree, max_tree);
-  float splitter_x = std::round(area.x + cur_tree_w);
-  Rect gutter{splitter_x - 3.0F, area.y, 6.0F, area.h};
-
-  bool splitter_dragging = (ctx.active_drag_id == kFilesSplitterId);
-  bool splitter_hovered = ctx.is_hovered(gutter);
-  if (splitter_dragging) {
-    if (ctx.mouse_down) {
-      cur_tree_w = std::clamp(ctx.mouse_x - area.x, min_tree, max_tree);
-      state.tree_width = cur_tree_w;
-      splitter_x = std::round(area.x + cur_tree_w);
-      gutter = Rect{splitter_x - 3.0F, area.y, 6.0F, area.h};
-      ctx.desired_cursor = CursorKind::ew_resize;
-    } else {
-      ctx.active_drag_id = 0ULL;
-      splitter_dragging = false;
-    }
-  } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
-    ctx.active_drag_id = kFilesSplitterId;
-    splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::ew_resize;
-  }
+  const VerticalSplitterSpec split_spec{
+      .id = kFilesSplitterId,
+      .bounds = area,
+      .default_size = 264.0F,
+      .min_size = min_tree,
+      .max_size = max_tree,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, state.tree_width, true);
+  const float splitter_x = split_res.divider_x;
 
   const Rect tree_pane{area.x, area.y, std::max(40.0F, splitter_x - area.x), area.h};
   const Rect preview_pane{splitter_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), area.h};
@@ -1501,12 +1485,7 @@ void render_files_view(UiCtx& ctx,
     }
   }
 
-  if (splitter_hovered || splitter_dragging) {
-    ctx.dl.rect(Rect{splitter_x - 1.0F, area.y, 2.0F, area.h}, 1.0F, th.accent);
-  } else {
-    ctx.dl.vdivider(splitter_x, area.y, area.h, th.line, 1.0F);
-  }
-  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
 }
 
 }  // namespace orangutan::vkui

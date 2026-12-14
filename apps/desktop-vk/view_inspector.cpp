@@ -16,7 +16,6 @@ namespace orangutan::vkui {
 namespace {
 
 constexpr std::uint64_t kInspectorScrollId = widget_id("inspector.scroll");
-constexpr float kInspectorHeaderHeight = 48.0F;
 constexpr float kTabStripHeight = 30.0F;
 constexpr std::size_t kMaxRecentTools = 4U;
 constexpr std::size_t kMaxContextFiles = 24U;
@@ -202,62 +201,6 @@ void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
   trigger_toast(toast_cb, std::move(msg));
 }
 
-[[nodiscard]] Color status_dot_color(const Theme& th, AgentOnlineStatus status) noexcept {
-  switch (status) {
-    case AgentOnlineStatus::online:
-      return th.green;
-    case AgentOnlineStatus::working:
-      return th.accent;
-    case AgentOnlineStatus::waiting:
-      return th.amber;
-    case AgentOnlineStatus::idle:
-      return th.muted;
-  }
-  return th.muted;
-}
-
-void draw_avatar_status_dot(UiCtx& ctx,
-                            float cx,
-                            float cy,
-                            float avatar_size,
-                            CompanionId id,
-                            AgentOnlineStatus status,
-                            Color cutout_bg,
-                            bool animate) {
-  const float radius = avatar_size * 0.5F;
-  const float dot_r = std::clamp(avatar_size * 0.135F, 3.4F, 4.6F);
-  const float dx = cx + radius * 0.72F;
-  const float dy = cy + radius * 0.72F;
-  const Color dot_col = status_dot_color(ctx.theme, status);
-  if (animate && status == AgentOnlineStatus::working) {
-    const float pulse = 0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(id) * 1.1F);
-    ctx.dl.circle(dx, dy, dot_r + 1.5F + pulse * 1.4F, dot_col.with_alpha(0.24F * (1.0F - pulse * 0.45F)));
-  }
-  ctx.dl.circle(dx, dy, dot_r + 1.5F, cutout_bg);
-  ctx.dl.circle(dx, dy, dot_r, dot_col);
-}
-
-void draw_subtle_icon_button(UiCtx& ctx,
-                             Rect rect,
-                             IconKind icon,
-                             std::function<void()> on_click,
-                             std::string_view tooltip,
-                             float icon_size = 13.5F) {
-  const Theme& th = ctx.theme;
-  const bool hovered = ctx.is_hovered(rect);
-  const bool pressed = hovered && ctx.mouse_down;
-  if (pressed) {
-    ctx.dl.rect(rect, 7.0F, th.dark ? th.hover : th.line_soft);
-  } else if (hovered) {
-    ctx.dl.rect(rect, 7.0F, th.hover);
-  }
-  ctx.dl.icon(icon, rect.center_x(), rect.center_y(), icon_size, hovered ? th.text : th.subtext);
-  if (hovered && !tooltip.empty()) {
-    ctx.set_tooltip(rect, std::string{tooltip});
-  }
-  ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
-}
-
 void draw_section_label(UiCtx& ctx, float x, float y, float w, std::string_view title, std::size_t count) {
   const Theme& th = ctx.theme;
   ctx.atlas.draw_text_centered_y(ctx.dl, x, y, 22.0F, title, type::label, th.muted, FontStyle::semibold);
@@ -266,50 +209,25 @@ void draw_section_label(UiCtx& ctx, float x, float y, float w, std::string_view 
   ctx.atlas.draw_text_centered_y(ctx.dl, x + w - cw, y, 22.0F, cnt, type::meta, th.muted, FontStyle::regular);
 }
 
-/// Draw the spacious 3-tab segmented control (Threads | Context | Team) inset 12px.
+/// Draw the spring-gliding 3-tab segmented control (Threads | Context | Team) inset 12px.
 float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewState& state) {
-  const Theme& th = ctx.theme;
   constexpr float kInsetX = 12.0F;
-  constexpr float kPad = 2.0F;
+  constexpr std::array<std::string_view, 3> kLabels{"Threads", "Context", "Team"};
   const Rect track{area.x + kInsetX, y, std::max(120.0F, area.w - kInsetX * 2.0F), kTabStripHeight};
-
-  ctx.dl.rect(track, 8.0F, th.tab_track, th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F}, th.dark ? 1.0F : 0.0F);
-
-  const Rect inner = track.inset(kPad, kPad);
-  const int active_idx = inspector_tab_index(state.active_tab);
-  const float seg_w = inner.w / static_cast<float>(kInspectorTabs.size());
-
-  for (std::size_t i = 0; i < kInspectorTabs.size(); ++i) {
-    const float sx = inner.x + static_cast<float>(i) * seg_w;
-    const float sw = (i + 1U == kInspectorTabs.size()) ? std::max(1.0F, inner.x + inner.w - sx) : seg_w;
-    const Rect seg{sx, inner.y, sw, inner.h};
-    const bool is_active = (static_cast<int>(i) == active_idx);
-    const bool hovered = ctx.is_hovered(seg);
-
-    if (is_active) {
-      ctx.dl.rect(seg, 6.0F, th.dark ? th.raised : th.surface, th.dark ? th.line_strong : th.line, 1.0F);
-    } else if (hovered) {
-      ctx.dl.rect(seg, 6.0F, th.hover.with_alpha(0.65F));
-    }
-
-    const FontStyle style = is_active ? FontStyle::semibold : FontStyle::medium;
-    const Color fg = is_active ? th.text : (hovered ? th.text : th.subtext);
-    const float label_w = ctx.atlas.measure_text(kInspectorTabs[i].label, type::label, style);
-    const float avail_w = std::max(0.0F, seg.w - 8.0F);
-    const float tx = seg.x + std::max(4.0F, (seg.w - std::min(label_w, avail_w)) * 0.5F);
-    ctx.atlas.draw_text_centered_y(ctx.dl, tx, seg.y, seg.h, kInspectorTabs[i].label, type::label, fg, style, avail_w, true);
-
-    ctx.add_hit(
-        seg,
-        [&state, next_tab = kInspectorTabs[i].canonical_tab]() {
-          if (inspector_tab_index(state.active_tab) != inspector_tab_index(next_tab)) {
-            state.active_tab = next_tab;
-            state.scroll.scroll_to(0.0F, true);
-          }
-        },
-        CursorKind::pointer);
-  }
-
+  draw_segmented_control(
+      ctx,
+      track,
+      kLabels,
+      inspector_tab_index(state.active_tab),
+      [&state](int idx) {
+        const InspectorTab next_tab = kInspectorTabs[static_cast<std::size_t>(std::clamp(idx, 0, 2))].canonical_tab;
+        if (inspector_tab_index(state.active_tab) != inspector_tab_index(next_tab)) {
+          state.active_tab = next_tab;
+          state.scroll.scroll_to(0.0F, true);
+        }
+      },
+      type::label,
+      widget_id("inspector.tabs"));
   return kTabStripHeight;
 }
 
@@ -875,7 +793,7 @@ void draw_context_tab(UiCtx& ctx,
           },
           CursorKind::pointer);
 
-      draw_subtle_icon_button(
+      draw_icon_button(
           ctx,
           copy_r,
           IconKind::copy,
@@ -883,7 +801,9 @@ void draw_context_tab(UiCtx& ctx,
             trigger_copy(copy_cb, toast_cb, payload, "Copied note");
           },
           "Copy note",
-          11.5F);
+          false,
+          11.5F,
+          6.0F);
 
       cy += kNoteRowH;
     }
@@ -896,7 +816,7 @@ void draw_context_tab(UiCtx& ctx,
 
   // Section 2: Files (clean 30px rows, click opens in Files view)
   ctx.atlas.draw_text_centered_y(ctx.dl, x + 4.0F, cy, 24.0F, "Files", type::label, th.muted, FontStyle::semibold);
-  draw_subtle_icon_button(
+  draw_icon_button(
       ctx,
       Rect{x + content_w - 24.0F, cy, 24.0F, 24.0F},
       IconKind::refresh,
@@ -905,7 +825,10 @@ void draw_context_tab(UiCtx& ctx,
         trigger_toast(toast_cb, "Files refreshed");
       },
       "Refresh files",
-      12.5F);
+      false,
+      12.5F,
+      6.0F,
+      widget_id("inspector.files.refresh"));
   cy += 28.0F;
 
   if (layout.files.empty()) {
@@ -1011,19 +934,19 @@ void draw_team_row(UiCtx& ctx,
   if (show_divider) {
     ctx.dl.divider(row.x + 4.0F, row.y, row.w - 8.0F, th.line_soft, 1.0F);
   }
-  if (hovered) {
-    ctx.dl.rect(Rect{row.x, row.y + 1.0F, row.w, row.h - 2.0F}, 6.0F, th.hover);
+  const float hov_t = ctx.smooth(widget_id("insp.team.hov", static_cast<std::uint64_t>(a.id)), hovered ? 1.0F : 0.0F, 20.0F);
+  const Color cutout_bg = lerp_color(th.inspector, th.hover, hov_t);
+  if (hov_t > 0.005F) {
+    ctx.dl.rect(Rect{row.x, row.y + 1.0F, row.w, row.h - 2.0F}, 7.0F, th.hover.with_alpha(hov_t));
   }
 
   const CompanionMood mood =
       (a.status == AgentOnlineStatus::working)
           ? CompanionMood::working
           : (a.status == AgentOnlineStatus::waiting ? CompanionMood::guarding : CompanionMood::idle);
-  const Color cutout_bg = hovered ? th.hover : th.inspector;
   const float av_cx = row.x + 19.0F;
   const float av_cy = row.center_y();
-  draw_avatar_companion(ctx, av_cx, av_cy, 26.0F, a.id, mood, cbs.animate_companions, 0.0F, false);
-  draw_avatar_status_dot(ctx, av_cx, av_cy, 26.0F, a.id, a.status, cutout_bg, cbs.animate_companions);
+  draw_avatar_companion(ctx, av_cx, av_cy, 26.0F, a.id, mood, cbs.animate_companions, 0.0F, true, a.status, cutout_bg);
 
   // Register row DM hit first so nested hover actions (Set lead) take click priority.
   ctx.add_hit(
@@ -1160,12 +1083,11 @@ void render_inspector_view(UiCtx& ctx,
 
   const Theme& th = ctx.theme;
   ctx.dl.rect(area, 0.0F, th.inspector);
-  ctx.dl.vdivider(area.x, area.y, area.h, th.line, 1.0F);
 
   // -------------------------------------------------------------------------
   // 1. Docked 48px Flat Top Header (aligned pixel-for-pixel with Chat header)
   // -------------------------------------------------------------------------
-  const Rect header{area.x + 1.0F, area.y, std::max(0.0F, area.w - 1.0F), kInspectorHeaderHeight};
+  const Rect header{area.x + 1.0F, area.y, std::max(0.0F, area.w - 1.0F), kHeaderBarHeight};
   ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line, 1.0F);
 
   constexpr float kCloseSize = 28.0F;
@@ -1185,7 +1107,7 @@ void render_inspector_view(UiCtx& ctx,
                                  std::max(40.0F, close_btn.x - (header.x + 14.0F) - 8.0F),
                                  true);
 
-  draw_subtle_icon_button(
+  draw_icon_button(
       ctx,
       close_btn,
       IconKind::close,
@@ -1195,12 +1117,15 @@ void render_inspector_view(UiCtx& ctx,
         }
       },
       "Close inspector",
-      13.5F);
+      false,
+      14.0F,
+      8.0F,
+      widget_id("inspector.hdr.close"));
 
   // -------------------------------------------------------------------------
   // 2. Spacious 3-Tab Segmented Control (Threads | Context | Team)
   // -------------------------------------------------------------------------
-  const float tabs_y = area.y + kInspectorHeaderHeight + 10.0F;
+  const float tabs_y = area.y + kHeaderBarHeight + 10.0F;
   const float tabs_h = draw_inspector_tab_strip(ctx, area, tabs_y, state);
   const float div_y = tabs_y + tabs_h + 10.0F;
   ctx.dl.divider(area.x + 1.0F, div_y, std::max(0.0F, area.w - 1.0F), th.line_soft, 1.0F);

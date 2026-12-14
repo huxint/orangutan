@@ -127,8 +127,9 @@ vec4 blendOver(vec4 dst, vec4 src) {
 
 // ============================================================================
 // Animated 2D Analytical-SDF Vector Mascots (kind == 7)
-// Clean flat-color geometric silhouettes with blinking eyes, gaze tracking,
-// subtle breathing/bounce/tilt animations — crisp from 18px to 128px!
+// Studio-crafted geometric silhouettes with directional warmth, optical-LOD
+// rim sheen & expressions, blinking eyes, cursor gaze tracking, and subtle
+// organic idle/mood micro-motion — crisp from 18px badges to 128px portraits.
 // ============================================================================
 
 vec4 shadeMascot2D() {
@@ -149,21 +150,25 @@ vec4 shadeMascot2D() {
 
   float minDim = max(min(vSize.x, vSize.y), 12.0);
   float px = 2.0 / minDim;
-  float aa = px * 0.65;
+  float aa = px * 0.62;
+
+  // Optical sizing LODs: iconic simplicity at 18-28px, delicate craft details at 36-72px+
+  float detailVis = smoothstep(24.0, 42.0, minDim);
+  float heroVis   = smoothstep(38.0, 56.0, minDim);
 
   // Normalized coordinates [-1, 1] with +Y upward
   vec2 p = (vLocalUv * 2.0 - 1.0) * vec2(1.0, -1.0);
 
   vec4 outCol = vec4(0.0);
 
-  // Subtle floor shadow only on larger hero/card mascots (>= 48px), flat at small icon sizes
-  float shadowVis = smoothstep(42.0, 68.0, minDim);
+  // Soft grounding shadow on larger hero portraits (>= 44px)
+  float shadowVis = smoothstep(42.0, 64.0, minDim);
   if (shadowVis > 0.001) {
     float sScale = 1.0 - clamp(hopY * 1.4, 0.0, 0.35);
-    float dSh = sdEllipse2(p - vec2(0.0, -0.80), vec2(0.48 * sScale, 0.085 * sScale));
-    float shCov = 1.0 - smoothstep(-0.08, 0.14, dSh);
-    float shAlpha = shCov * shadowVis * mix(0.10, 0.30, isDark) * (1.0 - clamp(hopY * 2.0, 0.0, 0.5));
-    outCol = vec4(vec3(0.07, 0.09, 0.15), shAlpha);
+    float dSh = sdEllipse2(p - vec2(0.0, -0.78), vec2(0.46 * sScale, 0.075 * sScale));
+    float shCov = 1.0 - smoothstep(-0.08, 0.16, dSh);
+    float shAlpha = shCov * shadowVis * mix(0.11, 0.34, isDark) * (1.0 - clamp(hopY * 2.0, 0.0, 0.5));
+    outCol = vec4(vec3(0.05, 0.07, 0.13), shAlpha);
   }
 
   // Apply hop + breathing squash-and-stretch + playful 2D tilt
@@ -178,112 +183,196 @@ vec4 shadeMascot2D() {
 
   float dBody = 10.0;
   vec3 bodyCol = vec3(0.94, 0.43, 0.22);
+  vec3 hiCol = vec3(0.99, 0.60, 0.36);
+  vec3 loCol = vec3(0.80, 0.31, 0.14);
   vec3 eyeCol = vec3(0.10, 0.11, 0.15);
-  vec2 eyeBase = vec2(0.20, -0.05);
-  vec2 eyeRad = vec2(0.072, 0.102);
+  vec2 eyeBase = vec2(0.20, -0.06);
+  vec2 eyeRad = vec2(0.070, 0.102);
 
-  // Optional secondary accent feature (sprout leaf, inner ears, moss highlight)
+  // Primary silhouette accent (sprout, inner ear, dewdrop, gloss crescent, crest)
   float dAccent = 10.0;
   vec3 accentCol = vec3(0.25, 0.72, 0.45);
-  bool accentOnTop = true;
+  float accentAlpha = 1.0;
+  bool accentMaskBody = false;
+
+  // Secondary micro-accent (leaf tip sheen, sparkle dot, soft belly/cheek glow)
+  float dAccent2 = 10.0;
+  vec3 accent2Col = vec3(1.0);
+  float accent2Alpha = 0.0;
 
   if (id == 0) {
-    // 0: ORAN — Warm tangerine round buddy with cute side ears + swaying twin green sprout
-    bodyCol = vec3(0.937, 0.431, 0.220);  // #EF6E38
-    eyeCol  = vec3(0.105, 0.114, 0.155);
-    eyeBase = vec2(0.205, -0.07);
-    eyeRad  = vec2(0.072, 0.104);
-
-    float head = length(q - vec2(0.0, -0.10)) - 0.56;
-    float ears = length(vec2(abs(q.x) - 0.51, q.y - 0.03)) - 0.155;
-    dBody = smin2(head, ears, 0.05);
-
-    // Swaying emerald twin sprout perched on crown
-    vec2 sp = q - vec2(0.0, 0.44);
-    sp = rot2(sin(time * 2.7 + 0.4) * 0.09 + tilt * 0.35) * sp;
-    float stem = sdSegment(sp, vec2(0.0, -0.04), vec2(0.0, 0.18)) - 0.042;
-    vec2 l1 = rot2(-0.56) * (sp - vec2(-0.145, 0.225));
-    vec2 l2 = rot2(0.50) * (sp - vec2(0.145, 0.240));
-    float leaf1 = sdEllipse2(l1, vec2(0.165, 0.078));
-    float leaf2 = sdEllipse2(l2, vec2(0.155, 0.074));
-    dAccent = smin2(stem, min(leaf1, leaf2), 0.03);
-    accentCol = vec3(0.255, 0.718, 0.455);  // #41B774
-    accentOnTop = true;
-  } else if (id == 1) {
-    // 1: SCOUT — Golden-amber cat/fox silhouette with perky pointed ears (Cumora Worktree Dev vibe)
-    bodyCol = vec3(0.929, 0.698, 0.169);  // #EDB22B
-    eyeCol  = vec3(0.110, 0.118, 0.155);
-    eyeBase = vec2(0.205, -0.08);
+    // 0: ORAN — Plump tangerine buddy with rounded ears & swaying twin emerald sprout
+    bodyCol = vec3(0.941, 0.439, 0.224);  // #F07039
+    hiCol   = vec3(0.992, 0.608, 0.376);  // warm sunlit apricot
+    loCol   = vec3(0.804, 0.306, 0.141);  // rich tangerine-terracotta
+    eyeCol  = vec3(0.110, 0.118, 0.165);
+    eyeBase = vec2(0.205, -0.075);
     eyeRad  = vec2(0.070, 0.102);
 
-    float head = sdEllipse2(q - vec2(0.0, -0.11), vec2(0.59, 0.54));
-    vec2 eq = vec2(abs(q.x), q.y);
-    float ear = sdTriangle(eq, vec2(0.17, 0.26), vec2(0.55, 0.08), vec2(0.50, 0.66)) - 0.055;
-    dBody = smin2(head, ear, 0.065);
+    float head = sdEllipse2(q - vec2(0.0, -0.11), vec2(0.575, 0.535));
+    float ears = length(vec2(abs(q.x) - 0.515, q.y - 0.015)) - 0.158;
+    dBody = smin2(head, ears, 0.065);
 
-    // Soft golden inner-ear glint
-    dAccent = sdTriangle(eq, vec2(0.28, 0.28), vec2(0.46, 0.20), vec2(0.45, 0.51)) - 0.02;
-    accentCol = vec3(0.985, 0.875, 0.560);
-    accentOnTop = true;
-  } else if (id == 2) {
-    // 2: MOSS — Fresh mint-emerald scalloped cloud puff (Cumora Data Collector vibe)
-    bodyCol = vec3(0.298, 0.714, 0.518);  // #4CB684
-    eyeCol  = vec3(0.095, 0.125, 0.135);
-    eyeBase = vec2(0.195, -0.06);
-    eyeRad  = vec2(0.068, 0.098);
+    // Subtle warm belly glow at detail sizes
+    dAccent2 = sdEllipse2(q - vec2(0.0, -0.35), vec2(0.30, 0.17));
+    accent2Col = vec3(1.00, 0.78, 0.58);
+    accent2Alpha = 0.18 * detailVis;
 
-    float c0 = length(q - vec2(0.0, -0.08)) - 0.48;
-    float c1 = length(q - vec2(-0.24, 0.23)) - 0.30;
-    float c2 = length(q - vec2(0.25, 0.20)) - 0.285;
-    float c3 = length(q - vec2(-0.36, -0.17)) - 0.28;
-    float c4 = length(q - vec2(0.36, -0.18)) - 0.285;
-    float c5 = length(q - vec2(0.0, -0.34)) - 0.31;
-    dBody = smin2(c0, smin2(smin2(c1, c2, 0.10), smin2(c3, c4, 0.10), 0.10), 0.10);
-    dBody = smin2(dBody, c5, 0.09);
-  } else if (id == 3) {
-    // 3: FERN — Vivid sky-blue sleek droplet (Cumora GA Tracker / Planner vibe)
-    bodyCol = vec3(0.294, 0.576, 0.949);  // #4B93F2
-    eyeCol  = vec3(0.085, 0.115, 0.185);
-    eyeBase = vec2(0.190, -0.17);
+    // Swaying emerald twin sprout perched naturally on crown
+    vec2 sp = q - vec2(0.0, 0.41);
+    sp = rot2(sin(time * 2.6 + 0.4) * 0.085 + tilt * 0.42) * sp;
+    float stem = sdSegment(sp, vec2(0.0, -0.04), vec2(0.0, 0.185)) - 0.042;
+    vec2 l1 = rot2(-0.56) * (sp - vec2(-0.15, 0.225));
+    vec2 l2 = rot2( 0.50) * (sp - vec2( 0.15, 0.240));
+    float leaf1 = sdEllipse2(l1, vec2(0.170, 0.080));
+    float leaf2 = sdEllipse2(l2, vec2(0.160, 0.076));
+    dAccent = smin2(stem, min(leaf1, leaf2), 0.032);
+    float leafGrad = clamp((sp.y - 0.04) * 3.0, 0.0, 1.0);
+    accentCol = mix(vec3(0.184, 0.624, 0.392), vec3(0.365, 0.824, 0.545), leafGrad);
+    accentAlpha = 1.0;
+    accentMaskBody = false;
+  } else if (id == 1) {
+    // 1: SCOUT — Alert golden-amber fox/cat silhouette with softly twitching ears
+    bodyCol = vec3(0.933, 0.690, 0.165);  // #EEB02A
+    hiCol   = vec3(0.996, 0.835, 0.380);  // honey-gold highlight
+    loCol   = vec3(0.792, 0.525, 0.094);  // warm amber-ochre
+    eyeCol  = vec3(0.114, 0.120, 0.165);
+    eyeBase = vec2(0.200, -0.090);
     eyeRad  = vec2(0.068, 0.100);
 
-    float base = length(q - vec2(0.0, -0.18)) - 0.53;
-    float tip  = sdTriangle(q, vec2(-0.40, -0.08), vec2(0.40, -0.08), vec2(0.0, 0.66)) - 0.085;
-    dBody = smin2(base, tip, 0.13);
+    float head = sdEllipse2(q - vec2(0.0, -0.14), vec2(0.565, 0.505));
+    float cheeks = sdEllipse2(vec2(abs(q.x) - 0.44, q.y + 0.19), vec2(0.17, 0.125));
+    vec2 eq = vec2(abs(q.x), q.y);
+    float earTwitch = (sin(time * 2.1 + 0.8) * 0.025 + hover * 0.05) * smoothstep(0.15, 0.65, eq.y);
+    vec2 eqRot = rot2(-earTwitch) * (eq - vec2(0.32, 0.20)) + vec2(0.32, 0.20);
+    float ear = sdTriangle(eqRot, vec2(0.155, 0.22), vec2(0.535, 0.06), vec2(0.495, 0.655)) - 0.052;
+    dBody = smin2(smin2(head, cheeks, 0.095), ear, 0.065);
+
+    // Warm cream inner ears masked smoothly inside the fox silhouette
+    dAccent = sdTriangle(eqRot, vec2(0.265, 0.25), vec2(0.445, 0.18), vec2(0.440, 0.495)) - 0.022;
+    accentCol = vec3(1.00, 0.922, 0.686);
+    accentAlpha = 0.92;
+    accentMaskBody = true;
+
+    // Soft pale-honey cheek/muzzle warmth
+    dAccent2 = sdEllipse2(q - vec2(0.0, -0.34), vec2(0.28, 0.15));
+    accent2Col = vec3(1.00, 0.94, 0.74);
+    accent2Alpha = 0.22 * detailVis;
+  } else if (id == 2) {
+    // 2: MOSS — Harmonious 5-lobe fluffy emerald cloud puff with mint dewdrop bud
+    bodyCol = vec3(0.255, 0.718, 0.510);  // #41B782
+    hiCol   = vec3(0.443, 0.847, 0.651);  // luminous spring mint
+    loCol   = vec3(0.165, 0.549, 0.388);  // deep forest moss
+    eyeCol  = vec3(0.088, 0.122, 0.135);
+    eyeBase = vec2(0.192, -0.070);
+    eyeRad  = vec2(0.068, 0.098);
+
+    float core  = length(q - vec2(0.0, -0.09)) - 0.44;
+    float crown = length(q - vec2(0.0,  0.24)) - 0.34;
+    float upS   = length(vec2(abs(q.x) - 0.33, q.y - 0.06)) - 0.295;
+    float loS   = length(vec2(abs(q.x) - 0.33, q.y + 0.22)) - 0.290;
+    float base  = length(q - vec2(0.0, -0.31)) - 0.34;
+    dBody = smin2(smin2(core, crown, 0.10), smin2(upS, loS, 0.10), 0.11);
+    dBody = smin2(dBody, base, 0.10);
+
+    // Signature tiny bobbing pale-mint leaf-dew bud on the upper right crown
+    vec2 dp = q - vec2(0.29, 0.43 + sin(time * 2.9 + 0.7) * 0.022);
+    dp = rot2(-0.42 + sin(time * 2.5) * 0.07) * dp;
+    dAccent = sdEllipse2(dp, vec2(0.085, 0.125));
+    accentCol = vec3(0.686, 0.957, 0.816);
+    accentAlpha = 0.96;
+    accentMaskBody = false;
+
+    // Soft pillowy mint crown highlight
+    dAccent2 = sdEllipse2(q - vec2(-0.10, 0.26), vec2(0.18, 0.10));
+    accent2Col = vec3(0.76, 0.98, 0.87);
+    accent2Alpha = 0.24 * detailVis;
+  } else if (id == 3) {
+    // 3: FERN — Graceful sky-blue water-droplet with luminous specular crescent
+    bodyCol = vec3(0.278, 0.569, 0.953);  // #4791F3
+    hiCol   = vec3(0.490, 0.745, 0.996);  // airy azure highlight
+    loCol   = vec3(0.184, 0.420, 0.812);  // rich cobalt depth
+    eyeCol  = vec3(0.082, 0.112, 0.188);
+    eyeBase = vec2(0.188, -0.135);
+    eyeRad  = vec2(0.068, 0.098);
+
+    vec2 fq = q;
+    fq.x -= sin(time * 2.5 + 1.1) * 0.032 * smoothstep(0.05, 0.65, q.y);
+    float base = sdEllipse2(fq - vec2(0.0, -0.19), vec2(0.545, 0.505));
+    float tip  = sdTriangle(fq, vec2(-0.39, -0.06), vec2(0.39, -0.06), vec2(0.0, 0.655)) - 0.085;
+    dBody = smin2(base, tip, 0.15);
+
+    // Signature curved water-droplet gloss arc along upper-left contour
+    vec2 gp = fq - vec2(-0.07, -0.12);
+    float gArc = sdArc(gp, 0.365, 2.08, 0.76, 0.034);
+    float gDot = length(fq - vec2(-0.425, -0.175)) - 0.033;
+    dAccent = min(gArc, gDot);
+    accentCol = vec3(0.84, 0.94, 1.00);
+    accentAlpha = mix(0.42, 0.68, detailVis);
+    accentMaskBody = true;
   } else if (id == 4) {
-    // 4: PEBBLE — Sturdy coral-red rounded triangle guardian (Cumora Security Simulator vibe)
-    bodyCol = vec3(0.878, 0.322, 0.267);  // #E05244
-    eyeCol  = vec3(0.996, 0.992, 0.985);
-    eyeBase = vec2(0.185, -0.15);
-    eyeRad  = vec2(0.072, 0.110);
+    // 4: PEBBLE — Sculpted warm coral-terracotta stone shield guardian with luminous eyes
+    bodyCol = vec3(0.882, 0.333, 0.275);  // #E15546
+    hiCol   = vec3(0.969, 0.490, 0.408);  // warm coral crest
+    loCol   = vec3(0.718, 0.220, 0.188);  // grounded terracotta shadow
+    eyeCol  = vec3(0.996, 0.992, 0.980);
+    eyeBase = vec2(0.185, -0.125);
+    eyeRad  = vec2(0.070, 0.106);
 
-    dBody = sdTriangle(q, vec2(-0.56, -0.49), vec2(0.56, -0.49), vec2(0.0, 0.54)) - 0.17;
+    float stone = sdTriangle(q, vec2(-0.53, -0.45), vec2(0.53, -0.45), vec2(0.0, 0.50)) - 0.20;
+    float baseCushion = sdEllipse2(q - vec2(0.0, -0.34), vec2(0.49, 0.26));
+    dBody = smin2(stone, baseCushion, 0.085);
+
+    // Signature subtle shield-gem crest mark on upper forehead
+    vec2 cp = q - vec2(0.0, 0.245);
+    dAccent = sdRoundedBox(rot2(0.78539816) * cp, vec2(0.068, 0.068), vec4(0.025));
+    accentCol = vec3(1.00, 0.745, 0.655);
+    accentAlpha = mix(0.48, 0.72, detailVis);
+    accentMaskBody = true;
   } else {
-    // 5: PIP — Luminous lavender-violet squircle with bouncy crest (Cumora PR Babysitter vibe)
-    bodyCol = vec3(0.522, 0.380, 0.918);  // #8561EA
+    // 5: PIP — Luminous lavender-violet melody squircle with twin bouncy tufts
+    bodyCol = vec3(0.518, 0.388, 0.925);  // #8463EC
+    hiCol   = vec3(0.678, 0.557, 0.988);  // airy lilac sheen
+    loCol   = vec3(0.396, 0.271, 0.788);  // rich royal violet
     eyeCol  = vec3(0.996, 0.996, 1.000);
-    eyeBase = vec2(0.200, -0.06);
-    eyeRad  = vec2(0.072, 0.110);
+    eyeBase = vec2(0.198, -0.075);
+    eyeRad  = vec2(0.070, 0.106);
 
-    float sq = sdRoundedBox(q - vec2(0.0, -0.09), vec2(0.57, 0.52), vec4(0.27));
-    vec2 cp = q - vec2(0.04, 0.44);
-    cp = rot2(sin(time * 3.4) * 0.10) * cp;
-    float tuft = sdEllipse2(cp, vec2(0.14, 0.17));
-    dBody = smin2(sq, tuft, 0.08);
+    float sq = sdRoundedBox(q - vec2(0.0, -0.12), vec2(0.555, 0.495), vec4(0.30));
+    vec2 tq = vec2(abs(q.x) - 0.235, q.y - 0.365);
+    tq = rot2(-0.24 + sin(time * 3.4 + 0.5) * 0.085) * tq;
+    float tufts = sdEllipse2(tq, vec2(0.115, 0.165));
+    dBody = smin2(sq, tufts, 0.085);
+
+    // Soft lilac forehead shimmer arc & subtle cozy belly patch
+    dAccent = sdEllipse2(q - vec2(0.0, 0.21), vec2(0.19, 0.075));
+    accentCol = vec3(0.84, 0.77, 1.00);
+    accentAlpha = 0.28 * detailVis;
+    accentMaskBody = true;
+
+    dAccent2 = sdEllipse2(q - vec2(0.0, -0.36), vec2(0.28, 0.14));
+    accent2Col = vec3(0.76, 0.68, 1.00);
+    accent2Alpha = 0.20 * detailVis;
   }
 
-  // Subtle flat-vector vibrancy lift on hover and crisp slight top light gradient (stays flat & modern)
-  float gradT = clamp((q.y - q.x * 0.25 + 0.7) * 0.55, 0.0, 1.0);
-  vec3 shadedBody = mix(bodyCol * 0.96, min(bodyCol * 1.05, vec3(1.0)), gradT);
-  shadedBody = mix(shadedBody, min(shadedBody * 1.08 + vec3(0.02), vec3(1.0)), hover);
+  // Rich directional studio shading (warm sunlit upper-left, saturated deeper lower-right)
+  float lightAxis = clamp((q.y * 0.78 - q.x * 0.42 + 0.62) * 0.72, 0.0, 1.0);
+  vec3 shadedBody = mix(loCol, bodyCol, smoothstep(0.0, 0.52, lightAxis));
+  shadedBody = mix(shadedBody, hiCol, smoothstep(0.45, 1.0, lightAxis) * 0.62);
 
-  // Render sprout behind/on top cleanly
-  if (dAccent < 5.0 && !accentOnTop) {
-    float aCov = 1.0 - smoothstep(-aa, aa, dAccent);
-    if (aCov > 0.001) {
-      outCol = blendOver(outCol, vec4(accentCol, aCov));
-    }
-  }
+  // Subtle top-left inner rim specular sheen (optical LOD)
+  vec2 radial = normalize(q - vec2(0.0, -0.10) + vec2(1e-4));
+  float rimDir = clamp(dot(radial, normalize(vec2(-0.52, 0.85))), 0.0, 1.0);
+  float rimBand = smoothstep(-0.14, -0.028, dBody) * (1.0 - smoothstep(-0.028, 0.005, dBody));
+  shadedBody = mix(shadedBody, mix(hiCol, vec3(1.0), 0.42), rimBand * rimDir * mix(0.22, 0.44, detailVis));
+
+  // Crisp silhouette edge separation on both pure-white Light and deep-slate Dark canvases
+  float edgeBand = smoothstep(-px * 2.2, -px * 0.25, dBody);
+  vec3 edgeTarget = mix(loCol * 0.84, mix(loCol * 0.78, hiCol * 1.06, clamp(radial.y * 0.5 + 0.5, 0.0, 1.0)), isDark);
+  shadedBody = mix(shadedBody, edgeTarget, edgeBand * mix(0.36, 0.28, isDark));
+
+  // Gentle vibrancy lift on hover
+  shadedBody = mix(shadedBody, min(shadedBody * 1.07 + vec3(0.025), vec3(1.0)), hover);
 
   // Main silhouette body
   float bodyCov = 1.0 - smoothstep(-aa, aa, dBody);
@@ -291,24 +380,38 @@ vec4 shadeMascot2D() {
     outCol = blendOver(outCol, vec4(shadedBody, bodyCov));
   }
 
-  // Top accent (Oran's green sprout / Scout's subtle inner ear)
-  if (dAccent < 5.0 && accentOnTop) {
+  // Subtle sprout stem socket contact shadow on Oran's crown
+  if (id == 0 && bodyCov > 0.001) {
+    float dSock = sdEllipse2(q - vec2(0.0, 0.395), vec2(0.115, 0.042));
+    float sockCov = (1.0 - smoothstep(-0.02, 0.05, dSock)) * bodyCov;
+    if (sockCov > 0.001) {
+      outCol = blendOver(outCol, vec4(loCol * 0.78, sockCov * 0.40));
+    }
+  }
+
+  // Secondary soft body glow/patch (masked inside silhouette)
+  if (accent2Alpha > 0.002 && dAccent2 < 5.0 && bodyCov > 0.001) {
+    float a2Cov = (1.0 - smoothstep(-0.04, 0.08, dAccent2)) * bodyCov;
+    if (a2Cov > 0.001) {
+      outCol = blendOver(outCol, vec4(accent2Col, a2Cov * accent2Alpha));
+    }
+  }
+
+  // Primary signature accent (Oran sprout, Scout inner ear, Moss dewdrop, Fern gloss, Pebble crest, Pip shimmer)
+  if (dAccent < 5.0 && accentAlpha > 0.002) {
     float aCov = 1.0 - smoothstep(-aa, aa, dAccent);
-    if (aCov > 0.001) {
-      // Mask Scout's inner ear inside silhouette; Oran's sprout extends freely above head
-      float mask = (id == 1) ? bodyCov : 1.0;
-      outCol = blendOver(outCol, vec4(accentCol, aCov * mask));
+    float mask = accentMaskBody ? bodyCov : 1.0;
+    if (aCov * mask > 0.001) {
+      outCol = blendOver(outCol, vec4(accentCol, aCov * mask * accentAlpha));
     }
   }
 
   // Expressive animated eyes (2D cursor gaze + blink + mood + happy squint)
-  vec2 gaze = vec2(clamp(lookX, -1.0, 1.0) * 0.075, -clamp(lookY, -1.0, 1.0) * 0.050);
+  vec2 gaze = vec2(clamp(lookX, -1.0, 1.0) * 0.072, -clamp(lookY, -1.0, 1.0) * 0.048);
   if (mood == 1) {
-    // Thinking: thoughtful upward-sideways glance
-    gaze += vec2(sin(time * 1.9) * 0.055, 0.045);
+    gaze += vec2(sin(time * 1.9) * 0.052, 0.045);
   } else if (mood == 2) {
-    // Working: brisk subtle scan
-    gaze += vec2(sin(time * 3.6) * 0.045, 0.0);
+    gaze += vec2(sin(time * 3.6) * 0.042, 0.0);
   }
 
   vec2 eL = q - (vec2(-eyeBase.x, eyeBase.y) + gaze);
@@ -316,22 +419,19 @@ vec4 shadeMascot2D() {
 
   float dEye = 10.0;
   if (happy > 0.30) {
-    // Joyful '^ ^' curved smiling eyes during celebration or pet bounce!
     float arcR = eyeRad.x * 1.15;
-    float arcThick = max(0.026, px * 1.15);
-    float aL = sdArc(eL - vec2(0.0, -0.03), arcR, 0.35, 2.44, arcThick);
-    float aR = sdArc(eR - vec2(0.0, -0.03), arcR, 0.35, 2.44, arcThick);
+    float arcThick = max(0.025, px * 1.12);
+    float aL = sdArc(eL - vec2(0.0, -0.025), arcR, 0.35, 2.44, arcThick);
+    float aR = sdArc(eR - vec2(0.0, -0.025), arcR, 0.35, 2.44, arcThick);
     dEye = min(aL, aR);
   } else {
-    // Smooth vertical oval eyes that close gracefully when blinking
-    float openH = mix(eyeRad.y, max(0.018, px * 0.75), blink);
-    float openW = mix(eyeRad.x, eyeRad.x * 1.16, blink);
+    float openH = mix(eyeRad.y, max(0.017, px * 0.72), blink);
+    float openW = mix(eyeRad.x, eyeRad.x * 1.18, blink);
     float dL = sdEllipse2(eL, vec2(openW, openH));
     float dR = sdEllipse2(eR, vec2(openW, openH));
     if (mood == 3) {
-      // Guarding: calm attentive flat top brow line (earnest, never grumpy)
-      float browL = (eL.y + eL.x * 0.12) - (openH * 0.56);
-      float browR = (eR.y - eR.x * 0.12) - (openH * 0.56);
+      float browL = (eL.y + eL.x * 0.11) - (openH * 0.56);
+      float browR = (eR.y - eR.x * 0.11) - (openH * 0.56);
       dL = max(dL, browL);
       dR = max(dR, browR);
     }
@@ -343,26 +443,64 @@ vec4 shadeMascot2D() {
     outCol = blendOver(outCol, vec4(eyeCol, eyeCov));
   }
 
-  // Tiny crisp eye catchlight on larger dark-eyed mascots (>= 36px) when eyes are open
-  if (happy <= 0.30 && blink < 0.35 && minDim >= 36.0 && (id <= 3)) {
-    vec2 glintOff = vec2(-0.022, 0.032);
-    float dG = min(length(eL - glintOff), length(eR - glintOff)) - 0.022;
-    float gCov = (1.0 - smoothstep(-aa, aa, dG)) * eyeCov * (1.0 - blink * 2.5);
-    if (gCov > 0.001) {
-      outCol = blendOver(outCol, vec4(vec3(1.0), gCov * 0.85));
+  // Crisp optical-LOD eye catchlights (dual glint on dark eyes; subtle tint shimmer on luminous eyes)
+  if (happy <= 0.30 && blink < 0.35 && detailVis > 0.05) {
+    float openFactor = (1.0 - blink * 2.6) * detailVis;
+    if (id <= 3) {
+      vec2 g1 = vec2(-0.021, 0.033);
+      float dG1 = min(length(eL - g1), length(eR - g1)) - 0.022;
+      float g1Cov = (1.0 - smoothstep(-aa, aa, dG1)) * eyeCov * openFactor;
+      if (g1Cov > 0.001) {
+        outCol = blendOver(outCol, vec4(vec3(1.0), g1Cov * 0.90));
+      }
+      if (heroVis > 0.05) {
+        vec2 g2 = vec2(0.020, -0.032);
+        float dG2 = min(length(eL - g2), length(eR - g2)) - 0.011;
+        float g2Cov = (1.0 - smoothstep(-aa, aa, dG2)) * eyeCov * openFactor * heroVis;
+        if (g2Cov > 0.001) {
+          outCol = blendOver(outCol, vec4(vec3(1.0), g2Cov * 0.58));
+        }
+      }
+    } else if (heroVis > 0.05) {
+      vec2 gSub = vec2(0.012, -0.028);
+      float dGs = min(length(eL - gSub), length(eR - gSub)) - 0.024;
+      float gsCov = (1.0 - smoothstep(-0.01, 0.03, dGs)) * eyeCov * openFactor * heroVis;
+      if (gsCov > 0.001) {
+        outCol = blendOver(outCol, vec4(hiCol, gsCov * 0.32));
+      }
     }
   }
 
-  // Gentle rosy cheek dots when hovered or celebrating (only visible at >= 32px)
-  if ((hover > 0.05 || happy > 0.15) && minDim >= 32.0) {
-    float cAmt = max(hover * 0.45, happy * 0.65);
-    vec2 cPos = vec2(eyeBase.x + 0.13, eyeBase.y - 0.13) + gaze * 0.3;
-    float dC = min(sdEllipse2(q - vec2(-cPos.x, cPos.y), vec2(0.085, 0.048)),
-                   sdEllipse2(q - vec2( cPos.x, cPos.y), vec2(0.085, 0.048)));
-    float cCov = (1.0 - smoothstep(-0.03, 0.05, dC)) * bodyCov;
+  // Minimalist restrained mouth expression on larger portraits (>= 40px)
+  if (heroVis > 0.05 && bodyCov > 0.001) {
+    vec2 mp = q - (vec2(0.0, eyeBase.y - 0.135) + gaze * 0.45);
+    float mThick = max(0.016, px * 0.85);
+    float dMouth = 10.0;
+    if (happy > 0.25) {
+      dMouth = sdArc(mp - vec2(0.0, 0.02), 0.072, -2.52, 1.90, mThick);
+    } else if (mood == 1) {
+      dMouth = abs(sdEllipse2(mp - vec2(0.015, -0.01), vec2(0.026, 0.022))) - mThick * 0.7;
+    } else if (mood == 3) {
+      dMouth = sdSegment(mp, vec2(-0.042, -0.01), vec2(0.042, -0.01)) - mThick * 0.85;
+    } else {
+      dMouth = sdArc(mp - vec2(0.0, 0.038), 0.068, -2.28, 1.42, mThick * 0.85);
+    }
+    float mCov = (1.0 - smoothstep(-aa, aa, dMouth)) * bodyCov * heroVis;
+    if (mCov > 0.001) {
+      outCol = blendOver(outCol, vec4(eyeCol, mCov * mix(0.62, 0.82, happy)));
+    }
+  }
+
+  // Warm soft rosy cheeks (whisper-subtle at rest on hero portraits, blooming on hover/celebration)
+  float cheekAmt = max(max(hover * 0.50, happy * 0.72), heroVis * 0.20);
+  if (cheekAmt > 0.02 && detailVis > 0.05) {
+    vec2 cPos = vec2(eyeBase.x + 0.135, eyeBase.y - 0.125) + gaze * 0.28;
+    float dC = min(sdEllipse2(q - vec2(-cPos.x, cPos.y), vec2(0.088, 0.050)),
+                   sdEllipse2(q - vec2( cPos.x, cPos.y), vec2(0.088, 0.050)));
+    float cCov = (1.0 - smoothstep(-0.025, 0.055, dC)) * bodyCov * detailVis;
     if (cCov > 0.001) {
-      vec3 blush = (id == 4) ? vec3(1.0, 0.72, 0.68) : vec3(1.0, 0.56, 0.56);
-      outCol = blendOver(outCol, vec4(blush, cCov * cAmt * 0.48));
+      vec3 blush = (id == 4) ? vec3(1.00, 0.78, 0.70) : vec3(1.00, 0.56, 0.58);
+      outCol = blendOver(outCol, vec4(blush, cCov * cheekAmt * 0.48));
     }
   }
 

@@ -117,7 +117,7 @@ public:
       entry.last_gen = frame_gen_;
       return entry.spring.value;
     }
-    if (inserted) {
+    if (inserted || (!snap_if_new && frame_gen_ > entry.last_gen + 2ULL)) {
       if (snap_if_new) {
         entry.spring.snap(target);
       } else {
@@ -147,7 +147,7 @@ public:
       entry.last_gen = frame_gen_;
       return entry.value;
     }
-    if (inserted) {
+    if (inserted || (!snap_if_new && frame_gen_ > entry.last_gen + 2ULL)) {
       entry.target = target;
       if (snap_if_new) {
         entry.value = target;
@@ -165,6 +165,34 @@ public:
       entry.last_gen = frame_gen_;
     }
     return entry.value;
+  }
+
+  /// Accumulate continuous active dwell time (in seconds) for hover-intent gating.
+  /// Resets to 0 immediately when active is false; reports active motion while ramping up to max_sec.
+  [[nodiscard]] float dwell(std::uint64_t id, bool active, float max_sec = 0.5F) {
+    auto [it, inserted] = dwells_.try_emplace(id);
+    DwellEntry& entry = it->second;
+    entry.max_sec = std::max(0.01F, max_sec);
+    if (!active) {
+      entry.elapsed = 0.0F;
+      entry.active = false;
+      entry.last_gen = frame_gen_;
+      return 0.0F;
+    }
+    if (reduced_) {
+      entry.elapsed = entry.max_sec;
+      entry.active = true;
+      entry.last_gen = frame_gen_;
+      return entry.elapsed;
+    }
+    if (inserted) {
+      entry.elapsed = 0.0F;
+    } else if (entry.last_gen != frame_gen_) {
+      entry.elapsed = std::min(entry.max_sec, entry.elapsed + dt_sec_);
+    }
+    entry.active = true;
+    entry.last_gen = frame_gen_;
+    return entry.elapsed;
   }
 
   /// Immediately snap a keyed spring to value with zero velocity.
@@ -189,15 +217,17 @@ public:
     };
     std::erase_if(springs_, is_stale);
     std::erase_if(smooths_, is_stale);
+    std::erase_if(dwells_, is_stale);
   }
 
   /// Clear all stored springs and smoothers.
   void clear() noexcept {
     springs_.clear();
     smooths_.clear();
+    dwells_.clear();
   }
 
-  /// True when any recently touched spring or smoother has not yet settled at its target.
+  /// True when any recently touched spring, smoother, or pending hover-intent dwell has not settled.
   [[nodiscard]] bool has_active_motion() const noexcept {
     const auto is_recent = [gen = frame_gen_](std::uint64_t last_gen) noexcept {
       return gen >= last_gen && (gen - last_gen) <= 1ULL;
@@ -207,9 +237,14 @@ public:
         })) {
       return true;
     }
-    return std::ranges::any_of(smooths_, [&is_recent](const auto& kv) noexcept {
-      return is_recent(kv.second.last_gen) &&
-             std::abs(kv.second.target - kv.second.value) >= Spring1D::kRestPositionEpsilon;
+    if (std::ranges::any_of(smooths_, [&is_recent](const auto& kv) noexcept {
+          return is_recent(kv.second.last_gen) &&
+                 std::abs(kv.second.target - kv.second.value) >= Spring1D::kRestPositionEpsilon;
+        })) {
+      return true;
+    }
+    return std::ranges::any_of(dwells_, [&is_recent](const auto& kv) noexcept {
+      return is_recent(kv.second.last_gen) && kv.second.active && kv.second.elapsed + 1e-4F < kv.second.max_sec;
     });
   }
 
@@ -256,6 +291,13 @@ private:
     std::uint64_t last_gen{0};
   };
 
+  struct DwellEntry {
+    float elapsed{0.0F};
+    float max_sec{0.5F};
+    bool active{false};
+    std::uint64_t last_gen{0};
+  };
+
   void step_smooth(SmoothEntry& entry, float speed) const noexcept {
     if (dt_sec_ <= 0.0F) {
       return;
@@ -270,6 +312,7 @@ private:
 
   std::unordered_map<std::uint64_t, SpringEntry> springs_{};
   std::unordered_map<std::uint64_t, SmoothEntry> smooths_{};
+  std::unordered_map<std::uint64_t, DwellEntry> dwells_{};
   float dt_sec_{0.016F};
   std::uint64_t frame_gen_{0};
   bool reduced_{false};
@@ -360,6 +403,7 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
       .chart_hatch_stripe = lerp_color(a.chart_hatch_stripe, b.chart_hatch_stripe, u),
       .shadow = lerp_color(a.shadow, b.shadow, u),
       .shadow_strong = lerp_color(a.shadow_strong, b.shadow_strong, u),
+      .top_highlight = lerp_color(a.top_highlight, b.top_highlight, u),
   };
 }
 

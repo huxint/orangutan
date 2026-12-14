@@ -28,9 +28,6 @@
 
 namespace orangutan::vkui {
 
-/// Height in logical pixels of the custom pure-Vulkan borderless window titlebar.
-inline constexpr float kTitlebarHeight = 36.0F;
-
 /// Primary navigation destinations exposed on the leftmost icon rail.
 enum class NavView : std::uint8_t {
   chat = 0,

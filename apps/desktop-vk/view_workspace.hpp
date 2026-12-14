@@ -51,6 +51,7 @@ struct RoutinesViewState {
   TextEditor routine_trigger{true};
   TextEditor reminder_title{true};
   int reminder_delay_idx{0};
+  float split_ratio{0.56F};
 };
 
 /// Render the 2-column Automation Routines & Scheduled Reminders full-page view.

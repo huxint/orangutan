@@ -17,8 +17,7 @@ namespace orangutan::vkui {
 namespace {
 
 constexpr float kMaxContentWidth = 1080.0F;
-constexpr float kHeaderHeight = 48.0F;
-constexpr float kCardRadius = 8.0F;
+constexpr float kCardRadius = 10.0F;
 constexpr float kCardPadX = 22.0F;
 constexpr float kCardPadY = 18.0F;
 constexpr float kChartPlotHeight = 236.0F;
@@ -432,12 +431,12 @@ void render_usage_view(UiCtx& ctx,
   ctx.dl.rect(area, 0.0F, canvas_bg);
 
   // Single Unified 48px Top Bar (Usage + 24h|7d|30d + Tokens|Cost | Summary + Refresh)
-  const Rect header_rect{area.x, area.y, area.w, kHeaderHeight};
-  ctx.dl.rect(header_rect, 0.0F, th.surface);
+  const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
+  ctx.dl.rect(header_rect, 0.0F, th.bg);
 
   constexpr float kHeaderPadX = 20.0F;
   constexpr float kCtrlH = 28.0F;
-  const float ctrl_y = header_rect.y + (kHeaderHeight - kCtrlH) * 0.5F;
+  const float ctrl_y = header_rect.y + (kHeaderBarHeight - kCtrlH) * 0.5F;
 
   const float title_x = header_rect.x + kHeaderPadX;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -516,7 +515,7 @@ void render_usage_view(UiCtx& ctx,
   ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
 
   // Scrollable Analytics Canvas (centered max 1080px, generous breathing room)
-  const Rect viewport{area.x, area.y + kHeaderHeight, area.w, std::max(0.0F, area.h - kHeaderHeight)};
+  const Rect viewport{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
   if (viewport.h <= 8.0F) {
     return;
   }

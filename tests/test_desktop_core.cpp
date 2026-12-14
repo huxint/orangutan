@@ -1531,6 +1531,7 @@ TEST_CASE("lerp_theme interpolates all Theme colors, syntax tokens, and chart_co
     require_color_approx(mid.text, lerp_color(light.text, dark.text, 0.5F));
     require_color_approx(mid.accent, lerp_color(light.accent, dark.accent, 0.5F));
     require_color_approx(mid.shadow, lerp_color(light.shadow, dark.shadow, 0.5F));
+    require_color_approx(mid.top_highlight, lerp_color(light.top_highlight, dark.top_highlight, 0.5F));
     require_color_approx(mid.chart_hatch_stripe, lerp_color(light.chart_hatch_stripe, dark.chart_hatch_stripe, 0.5F));
     require_color_approx(mid.syntax.plain, lerp_color(light.syntax.plain, dark.syntax.plain, 0.5F));
     require_color_approx(mid.syntax.keyword, lerp_color(light.syntax.keyword, dark.syntax.keyword, 0.5F));
@@ -1547,6 +1548,94 @@ TEST_CASE("lerp_theme interpolates all Theme colors, syntax tokens, and chart_co
     REQUIRE(rev0.dark);
     REQUIRE_FALSE(rev1.dark);
   }
+}
+
+TEST_CASE("MotionStore dwell hover-intent and ephemeral remount springs behave cleanly",
+          "[unit][desktop-core][motion]") {
+  using namespace orangutan::vkui;
+
+  MotionStore store;
+  constexpr std::uint64_t kHoverId = 1001ULL;
+  constexpr std::uint64_t kPopId = 2002ULL;
+
+  // Hover dwell ramps linearly up to max_sec and keeps active motion alive until reached.
+  store.begin_frame(0.016F);
+  REQUIRE(store.dwell(kHoverId, true, 0.08F) == Catch::Approx(0.0F).margin(1e-5F));
+  REQUIRE(store.has_active_motion());
+
+  for (int i = 0; i < 6; ++i) {
+    store.begin_frame(0.016F);
+    static_cast<void>(store.dwell(kHoverId, true, 0.08F));
+  }
+  REQUIRE(store.dwell(kHoverId, true, 0.08F) == Catch::Approx(0.08F).margin(1e-5F));
+  REQUIRE_FALSE(store.has_active_motion());
+
+  // Leaving hover resets dwell to zero immediately.
+  store.begin_frame(0.016F);
+  REQUIRE(store.dwell(kHoverId, false, 0.08F) == Catch::Approx(0.0F).margin(1e-5F));
+  REQUIRE_FALSE(store.has_active_motion());
+
+  // Reduced motion snaps dwell to max immediately.
+  store.set_reduced(true);
+  store.begin_frame(0.016F);
+  REQUIRE(store.dwell(kHoverId, true, 0.30F) == Catch::Approx(0.30F).margin(1e-5F));
+  store.set_reduced(false);
+
+  // Ephemeral popover spring (snap_if_new=false) re-enters from 0 after being unmounted >2 frames.
+  store.begin_frame(0.016F);
+  float v = 0.0F;
+  for (int i = 0; i < 60; ++i) {
+    store.begin_frame(0.016F);
+    v = store.spring(kPopId, 1.0F, kSpringCrisp, false);
+  }
+  REQUIRE(v > 0.98F);
+  for (int i = 0; i < 4; ++i) {
+    store.begin_frame(0.016F);
+  }
+  const float remounted = store.spring(kPopId, 1.0F, kSpringCrisp, false);
+  REQUIRE(remounted < 0.25F);
+}
+
+TEST_CASE("Theme elevation tokens, WCAG AA ink contrast, and concentric radii satisfy invariants",
+          "[unit][desktop-core][theme]") {
+  using namespace orangutan::vkui;
+
+  auto rel_lum = [](Color c) noexcept -> double {
+    auto lin = [](float v) noexcept -> double {
+      const double d = static_cast<double>(v);
+      return d <= 0.04045 ? (d / 12.92) : std::pow((d + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  };
+  auto contrast = [&rel_lum](Color a, Color b) noexcept -> double {
+    const double la = rel_lum(a);
+    const double lb = rel_lum(b);
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+  };
+
+  const Theme lt = light_theme();
+  const Theme dt = dark_theme();
+
+  // Monotonic surface stratification: Light descends bg > sidebar > rail; Dark ascends bg < rail < sidebar < surface < raised.
+  REQUIRE(rel_lum(lt.bg) > rel_lum(lt.sidebar));
+  REQUIRE(rel_lum(lt.sidebar) > rel_lum(lt.rail));
+  REQUIRE(rel_lum(dt.bg) < rel_lum(dt.rail));
+  REQUIRE(rel_lum(dt.rail) < rel_lum(dt.sidebar));
+  REQUIRE(rel_lum(dt.sidebar) < rel_lum(dt.surface));
+  REQUIRE(rel_lum(dt.surface) < rel_lum(dt.raised));
+
+  // WCAG AA >= 4.5:1 contrast for primary text, subtext, and muted inks on both primary canvas and sidebar.
+  REQUIRE(contrast(lt.text, lt.bg) >= 12.0);
+  REQUIRE(contrast(lt.subtext, lt.sidebar) >= 7.0);
+  REQUIRE(contrast(lt.muted, lt.bg) >= 4.5);
+  REQUIRE(contrast(dt.text, dt.bg) >= 12.0);
+  REQUIRE(contrast(dt.subtext, dt.sidebar) >= 7.0);
+  REQUIRE(contrast(dt.muted, dt.sidebar) >= 4.5);
+
+  // Concentric inner radii obey R_inner = max(min_r, R_outer - inset).
+  REQUIRE(concentric_radius(14.0F, 6.0F) == Catch::Approx(8.0F));
+  REQUIRE(concentric_radius(10.0F, 5.0F) == Catch::Approx(5.0F));
+  REQUIRE(concentric_radius(4.0F, 6.0F) == Catch::Approx(2.0F));
 }
 
 TEST_CASE("numeric_tnum_ranges scopes tnum to digits and numeric separators without touching prose",
