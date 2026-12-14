@@ -12,14 +12,6 @@
 
 namespace orangutan::vkui {
 
-// Legacy role enum kept for Wave 1 compatibility; prefer FontStyle for new views.
-enum class FontRole : std::uint8_t {
-  ui = 0,
-  ui_bold,
-  display,
-  mono,
-};
-
 enum class FontStyle : std::uint8_t {
   regular = 0,
   medium,
@@ -29,20 +21,6 @@ enum class FontStyle : std::uint8_t {
   bold_italic,
   mono,
 };
-
-[[nodiscard]] constexpr FontStyle role_to_style(FontRole role) noexcept {
-  switch (role) {
-    case FontRole::ui:
-      return FontStyle::regular;
-    case FontRole::ui_bold:
-      return FontStyle::semibold;
-    case FontRole::display:
-      return FontStyle::bold;
-    case FontRole::mono:
-      return FontStyle::mono;
-  }
-  return FontStyle::regular;
-}
 
 struct FontMetrics {
   float ascent{0.0F};
@@ -167,27 +145,6 @@ public:
                                          std::size_t byte_offset,
                                          float size_pt,
                                          FontStyle style = FontStyle::regular);
-
-  // Backward-compatible FontRole overloads.
-  [[nodiscard]] float measure_line(std::string_view utf8, FontRole role, float size_pt);
-  [[nodiscard]] TextBlockMetrics measure_wrapped(std::string_view utf8, FontRole role, float size_pt, float max_width);
-  float draw_line(DrawList& dl,
-                  float x,
-                  float y_top,
-                  std::string_view utf8,
-                  FontRole role,
-                  float size_pt,
-                  Color color,
-                  float max_width = 0.0F,
-                  bool ellipsis = false);
-  TextBlockMetrics draw_wrapped(DrawList& dl,
-                                float x,
-                                float y_top,
-                                std::string_view utf8,
-                                FontRole role,
-                                float size_pt,
-                                Color color,
-                                float max_width);
 
   [[nodiscard]] bool dirty() const noexcept {
     return dirty_;

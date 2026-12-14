@@ -1226,7 +1226,7 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
   const float wordmark_x = brand.x + brand.w + 9.0F;
   const float wordmark_w =
       ctx.atlas
-          .draw_text_centered_y(ctx.dl, wordmark_x, area.y, area.h, "Orangutan", 12.0F, th.muted, FontStyle::semibold);
+          .draw_text_centered_y(ctx.dl, wordmark_x, area.y, area.h, "Orangutan", type::label, th.muted, FontStyle::semibold);
   const float left_end_x = wordmark_x + wordmark_w + 8.0F;
 
   // Right: 3 flush 42x36 native-feel SDF window control buttons (Minimize, Maximize/Restore, Close)
@@ -1319,7 +1319,7 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
     const Color icon_col = lerp_color(th.muted, th.subtext, active_t);
     ctx.dl.icon(IconKind::search, pill.x + 12.0F, pill.center_y(), 12.0F, icon_col);
 
-    const float hint_w = ctx.atlas.measure_text("Ctrl+K", 10.5F, FontStyle::mono);
+    const float hint_w = ctx.atlas.measure_text("Ctrl+K", type::meta, FontStyle::mono);
     const bool show_hint = pill.w >= 156.0F;
     if (show_hint) {
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1327,7 +1327,7 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
                                      pill.y,
                                      pill.h,
                                      "Ctrl+K",
-                                     10.5F,
+                                     type::meta,
                                      th.muted,
                                      FontStyle::mono);
     }
@@ -1337,7 +1337,7 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
                                    pill.y,
                                    pill.h,
                                    "Search...",
-                                   12.0F,
+                                   type::label,
                                    lerp_color(th.muted, th.subtext, hover_t * 0.6F),
                                    FontStyle::regular,
                                    label_max_w,
@@ -1538,13 +1538,13 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
                 lerp_color(th.panel, th.hover, user_hov_t),
                 lerp_color(th.line, th.line_strong, user_hov_t),
                 1.0F);
-  const float h_w = ctx.atlas.measure_text("H", 12.0F, FontStyle::semibold);
+  const float h_w = ctx.atlas.measure_text("H", type::label, FontStyle::semibold);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  user_btn.x + (user_btn.w - h_w) * 0.5F,
                                  user_btn.y,
                                  user_btn.h,
                                  "H",
-                                 12.0F,
+                                 type::label,
                                  th.text,
                                  FontStyle::semibold);
   if (user_hov) {
@@ -1576,7 +1576,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                                  header.y,
                                  header.h,
                                  "Chats",
-                                 15.0F,
+                                 type::title,
                                  th.text,
                                  FontStyle::semibold,
                                  std::max(40.0F, header.w - 88.0F),
@@ -1641,7 +1641,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
   if (creating_channel_) {
     const Rect form{area.x + 10.0F, top_y + 8.0F, std::max(40.0F, area.w - 20.0F), 96.0F};
     ctx.dl.rect(form, 10.0F, th.panel, th.line, 1.0F);
-    ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", 11.5F, th.subtext, FontStyle::semibold);
+    ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", type::label, th.subtext, FontStyle::semibold);
 
     const Rect input_r{form.x + 8.0F, form.y + 26.0F, std::max(24.0F, form.w - 16.0F), 30.0F};
     draw_text_box(
@@ -1652,7 +1652,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
         "#channel-name",
         ctx.active_focus_id == kSidebarNewChannelFocusId,
         [this]() { set_focus(kSidebarNewChannelFocusId); },
-        12.5F,
+        type::ui,
         false);
 
     const float act_y = form.y + 62.0F;
@@ -1767,18 +1767,18 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
 
     const std::string_view display_title = compact_sidebar_title(conv);
     const FontStyle title_style = is_selected ? FontStyle::semibold : FontStyle::medium;
-    const FontMetrics title_fm = ctx.atlas.metrics(13.0F, title_style);
+    const FontMetrics title_fm = ctx.atlas.metrics(type::ui, title_style);
     const float line1_baseline = row.y + 6.0F + title_fm.baseline_offset_for_center(18.0F);
 
     float time_w = 0.0F;
     if (!conv.time_label.empty()) {
-      time_w = ctx.atlas.measure_text(conv.time_label, 10.5F, FontStyle::regular);
+      time_w = ctx.atlas.measure_text(conv.time_label, type::meta, FontStyle::regular);
       if (time_w + 34.0F < avail_w) {
         ctx.atlas.draw_text_baseline(ctx.dl,
                                      right_edge - time_w,
                                      line1_baseline,
                                      conv.time_label,
-                                     10.5F,
+                                     type::meta,
                                      th.muted,
                                      FontStyle::regular);
       } else {
@@ -1790,7 +1790,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                                  tx,
                                  line1_baseline,
                                  display_title,
-                                 13.0F,
+                                 type::ui,
                                  is_selected ? th.selected_text : th.text,
                                  title_style,
                                  title_max_w,
@@ -1807,7 +1807,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                                    row.y + 26.0F,
                                    18.0F,
                                    preview,
-                                   11.5F,
+                                   type::label,
                                    th.muted,
                                    FontStyle::regular,
                                    preview_max_w,
@@ -1834,7 +1834,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
                                  y + 12.0F,
                                  std::max(40.0F, list_vp.w - 32.0F),
                                  filter_q.empty() ? "No conversations yet" : "No matching chats",
-                                 12.5F,
+                                 type::ui,
                                  th.muted);
     y += 40.0F;
   } else {
@@ -2102,7 +2102,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
                                                        header.y,
                                                        header.h,
                                                        "Tasks",
-                                                       15.0F,
+                                                       type::title,
                                                        th.text,
                                                        FontStyle::semibold);
 
@@ -2116,7 +2116,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
         kModeLabels,
         on_routines ? 1 : 0,
         [this](int idx) { set_view(idx == 0 ? NavView::tasks : NavView::routines); },
-        12.0F);
+        type::label);
   }
 
   const bool creating = on_routines ? routines_state_.creating_routine : tasks_state_.creating_task;
@@ -2172,7 +2172,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
     }
   }
 
-  const float count_w = ctx.atlas.measure_text(count_text, 12.0F, FontStyle::regular);
+  const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
   const float count_left_min = seg_x + kSegW + 16.0F;
   if (new_btn.x - 14.0F - count_w > count_left_min) {
     ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -2180,7 +2180,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
                                    header.y,
                                    header.h,
                                    count_text,
-                                   12.0F,
+                                   type::label,
                                    th.muted,
                                    FontStyle::regular);
   }
@@ -2241,7 +2241,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
                                                        header.y,
                                                        header.h,
                                                        "Files",
-                                                       15.0F,
+                                                       type::title,
                                                        th.text,
                                                        FontStyle::semibold);
 
@@ -2255,7 +2255,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
         kModeLabels,
         on_memory ? 1 : 0,
         [this](int idx) { set_view(idx == 0 ? NavView::files : NavView::memory); },
-        12.0F);
+        type::label);
   }
 
   const float meta_left_min = seg_x + kSegW + 16.0F;
@@ -2280,14 +2280,14 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
         creating ? IconKind::close : IconKind::plus);
 
     const std::string count_text = std::format("{} {}", snap.notes.size(), snap.notes.size() == 1U ? "note" : "notes");
-    const float count_w = ctx.atlas.measure_text(count_text, 12.0F, FontStyle::regular);
+    const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
     if (new_btn.x - 14.0F - count_w > meta_left_min) {
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      new_btn.x - 14.0F - count_w,
                                      header.y,
                                      header.h,
                                      count_text,
-                                     12.0F,
+                                     type::label,
                                      th.muted,
                                      FontStyle::regular);
     }
@@ -2309,13 +2309,13 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
     const std::string repo = workspace_basename(snap.workspace_path);
     const float avail_meta_w = std::max(0.0F, refresh_btn.x - 14.0F - meta_left_min);
     if (avail_meta_w > 48.0F) {
-      const float repo_w = std::min(avail_meta_w, ctx.atlas.measure_text(repo, 12.0F, FontStyle::mono));
+      const float repo_w = std::min(avail_meta_w, ctx.atlas.measure_text(repo, type::code, FontStyle::mono));
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      refresh_btn.x - 14.0F - repo_w,
                                      header.y,
                                      header.h,
                                      repo,
-                                     12.0F,
+                                     type::code,
                                      th.muted,
                                      FontStyle::mono,
                                      avail_meta_w,
@@ -2421,13 +2421,13 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
   const Rect esc_badge{header.x + header.w - 42.0F, header.center_y() - 10.0F, 30.0F, 20.0F};
   const bool esc_hov = palette_open_ && ctx.is_hovered(esc_badge);
   ctx.dl.rect(esc_badge, 5.0F, esc_hov ? th.hover : th.panel, th.line, 1.0F);
-  const float esc_w = ctx.atlas.measure_text("Esc", 10.5F, FontStyle::mono);
+  const float esc_w = ctx.atlas.measure_text("Esc", type::meta, FontStyle::mono);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  esc_badge.x + (esc_badge.w - esc_w) * 0.5F,
                                  esc_badge.y,
                                  esc_badge.h,
                                  "Esc",
-                                 10.5F,
+                                 type::meta,
                                  th.muted,
                                  FontStyle::mono);
   if (palette_open_) {
@@ -2446,7 +2446,7 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
       "Jump to view, room, agent, file...",
       palette_open_ && ctx.active_focus_id == kPaletteSearchFocusId,
       [this]() { set_focus(kPaletteSearchFocusId); },
-      14.0F,
+      type::body,
       true);
 
   ctx.dl.divider(card.x + 1.0F, header.y + header.h - 1.0F, card.w - 2.0F, th.line, 1.0F);
@@ -2474,13 +2474,13 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
   ctx.push_clip(list_vp);
   if (count == 0) {
     const std::string_view empty_msg = "No matching commands, chats, threads, or files";
-    const float ew = ctx.atlas.measure_text(empty_msg, 12.5F, FontStyle::regular);
+    const float ew = ctx.atlas.measure_text(empty_msg, type::ui, FontStyle::regular);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    list_vp.x + (list_vp.w - ew) * 0.5F,
                                    list_vp.y,
                                    list_vp.h,
                                    empty_msg,
-                                   12.5F,
+                                   type::ui,
                                    th.muted,
                                    FontStyle::regular);
   } else {
@@ -2527,7 +2527,7 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
 
       // Right-aligned category chip + optional subtitle / shortcut hint
       float right_edge = row.x + row.w - 10.0F;
-      const float cat_w = ctx.atlas.measure_text(entry.category, 10.5F, FontStyle::medium) + 12.0F;
+      const float cat_w = ctx.atlas.measure_text(entry.category, type::meta, FontStyle::medium) + 12.0F;
       const Rect cat_pill{right_edge - cat_w, row.center_y() - 9.5F, cat_w, 19.0F};
       ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.panel, th.line_soft, 1.0F);
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -2535,7 +2535,7 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
                                      cat_pill.y,
                                      cat_pill.h,
                                      entry.category,
-                                     10.5F,
+                                     type::meta,
                                      selected ? th.accent : th.muted,
                                      FontStyle::medium);
       right_edge = cat_pill.x - 8.0F;
@@ -2548,14 +2548,14 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
                                         ? FontStyle::mono
                                         : FontStyle::regular;
         const float max_sub_w = std::min(190.0F, total_text_w * 0.46F);
-        const float nat_sub_w = ctx.atlas.measure_text(entry.subtitle, 11.0F, sub_style);
+        const float nat_sub_w = ctx.atlas.measure_text(entry.subtitle, type::meta, sub_style);
         sub_w = std::min(nat_sub_w, max_sub_w);
         ctx.atlas.draw_text_centered_y(ctx.dl,
                                        right_edge - sub_w,
                                        row.y,
                                        row.h,
                                        entry.subtitle,
-                                       11.0F,
+                                       type::meta,
                                        th.muted,
                                        sub_style,
                                        sub_w,
@@ -2568,7 +2568,7 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
                                      row.y,
                                      row.h,
                                      entry.title,
-                                     13.0F,
+                                     type::ui,
                                      selected ? th.selected_text : th.text,
                                      selected ? FontStyle::semibold : FontStyle::medium,
                                      title_max_w,
@@ -2603,17 +2603,17 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
                                  footer.y,
                                  footer.h,
                                  "↑↓ Navigate · Enter Open · Esc Close",
-                                 11.0F,
+                                 type::meta,
                                  th.muted,
                                  FontStyle::regular);
   const std::string count_lbl = std::format("{} {}", count, count == 1 ? "result" : "results");
-  const float count_w = ctx.atlas.measure_text(count_lbl, 11.0F, FontStyle::mono);
+  const float count_w = ctx.atlas.measure_text(count_lbl, type::meta, FontStyle::mono);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  footer.x + footer.w - 12.0F - count_w,
                                  footer.y,
                                  footer.h,
                                  count_lbl,
-                                 11.0F,
+                                 type::meta,
                                  th.muted,
                                  FontStyle::mono);
 

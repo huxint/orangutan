@@ -42,11 +42,13 @@ inline constexpr float kInspectorWidth = 296.0F;
 inline constexpr float kTopBarHeight = 52.0F;
 inline constexpr float kComposerMinHeight = 52.0F;
 
-inline constexpr float kSpaceXs = 4.0F;
-inline constexpr float kSpaceSm = 8.0F;
-inline constexpr float kSpaceMd = 12.0F;
-inline constexpr float kSpaceLg = 16.0F;
-inline constexpr float kSpaceXl = 24.0F;
+namespace space {
+inline constexpr float xs = 4.0F;
+inline constexpr float sm = 8.0F;
+inline constexpr float md = 12.0F;
+inline constexpr float lg = 16.0F;
+inline constexpr float xl = 24.0F;
+}  // namespace space
 
 inline constexpr float kRadiusXs = 4.0F;
 inline constexpr float kRadiusSm = 6.0F;
@@ -55,14 +57,16 @@ inline constexpr float kRadiusLg = 14.0F;
 inline constexpr float kRadiusXl = 18.0F;
 inline constexpr float kRadiusPill = 999.0F;
 
-inline constexpr float kFontXs = 11.0F;
-inline constexpr float kFontSm = 12.0F;
-inline constexpr float kFontBody = 13.5F;
-inline constexpr float kFontMd = 14.0F;
-inline constexpr float kFontLg = 16.0F;
-inline constexpr float kFontTitle = 20.0F;
-inline constexpr float kFontDisplay = 24.0F;
-inline constexpr float kFontCode = 12.5F;
+namespace type {
+inline constexpr float meta = 11.0F;     // timestamps, badges, keycaps, captions
+inline constexpr float label = 12.0F;    // list rows, chips, section labels
+inline constexpr float ui = 13.0F;       // default chrome text
+inline constexpr float body = 14.0F;     // markdown body, settings labels
+inline constexpr float title = 16.0F;    // pane titles, markdown H3
+inline constexpr float heading = 20.0F;  // markdown H1/H2, sheet titles
+inline constexpr float display = 24.0F;  // empty states
+inline constexpr float code = 12.5F;     // monospace code & numeric tables
+}  // namespace type
 
 enum class ThemePreset : std::uint8_t {
   light = 0,

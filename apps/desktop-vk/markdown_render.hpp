@@ -45,8 +45,8 @@ private:
 
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
 struct MarkdownStyle {
-  float base_font_size{13.5F};
-  float code_font_size{12.2F};
+  float base_font_size{type::body};
+  float code_font_size{type::code};
   float paragraph_spacing{8.0F};
   float block_spacing{10.0F};
   float list_indent{20.0F};

@@ -192,7 +192,7 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
   const std::size_t shown = std::min(agents.size(), kMaxLegendAgents);
   for (std::size_t i = 0U; i < shown; ++i) {
     const auto& agent = *agents[i];
-    const float tw = atlas.measure_text(agent.agent_name, 11.5F, FontStyle::regular);
+    const float tw = atlas.measure_text(agent.agent_name, type::label, FontStyle::regular);
     items.push_back(LegendEntry{
         .label = agent.agent_name,
         .color = th.chart_colors[agent.color_index % th.chart_colors.size()],
@@ -202,7 +202,7 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
   }
   if (agents.size() > kMaxLegendAgents) {
     std::string others = std::format("{} others", agents.size() - kMaxLegendAgents);
-    const float tw = atlas.measure_text(others, 11.5F, FontStyle::regular);
+    const float tw = atlas.measure_text(others, type::label, FontStyle::regular);
     items.push_back(LegendEntry{
         .label = std::move(others),
         .color = th.chart_colors[7],
@@ -212,7 +212,7 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
   }
 
   constexpr std::string_view kHatchedLabel = "Coding threads";
-  const float htw = atlas.measure_text(kHatchedLabel, 11.5F, FontStyle::regular);
+  const float htw = atlas.measure_text(kHatchedLabel, type::label, FontStyle::regular);
   items.push_back(LegendEntry{
       .label = std::string{kHatchedLabel},
       .color = th.muted.with_alpha(0.75F),
@@ -322,7 +322,7 @@ void draw_bucket_popover(UiCtx& ctx,
 
   const std::string total_str =
       is_cost ? format_cost_row(bucket.total_cost_usd) : format_tokens_row(bucket.total_tokens);
-  const float total_w = ctx.atlas.measure_text(total_str, 12.5F, FontStyle::semibold);
+  const float total_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
 
   float y = box.y + kPadY;
   ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -330,7 +330,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                  y,
                                  kHeaderH,
                                  bucket.label,
-                                 12.0F,
+                                 type::label,
                                  th.text,
                                  FontStyle::semibold,
                                  std::max(10.0F, kPopW - kPadX * 2.0F - total_w - 8.0F),
@@ -340,7 +340,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                  y,
                                  kHeaderH,
                                  total_str,
-                                 12.5F,
+                                 type::ui,
                                  th.accent,
                                  FontStyle::semibold);
   y += kHeaderH + 4.0F;
@@ -348,13 +348,13 @@ void draw_bucket_popover(UiCtx& ctx,
   y += 6.0F;
 
   if (shown_rows == 0U) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, box.x + kPadX, y, 20.0F, "No activity", 11.5F, th.muted, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, box.x + kPadX, y, 20.0F, "No activity", type::label, th.muted, FontStyle::regular);
   } else {
     for (std::size_t i = 0U; i < shown_rows; ++i) {
       const auto& row = rows[i];
       const std::string val_str =
           is_cost ? format_cost_row(row.value) : format_tokens_row(static_cast<std::uint64_t>(row.value));
-      const float vw = ctx.atlas.measure_text(val_str, 11.5F, FontStyle::medium);
+      const float vw = ctx.atlas.measure_text(val_str, type::label, FontStyle::medium);
 
       ctx.dl.rect(Rect{box.x + kPadX, y + (kRowH - 8.0F) * 0.5F, 8.0F, 8.0F}, 2.5F, row.color);
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -362,7 +362,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      y,
                                      kRowH,
                                      row.name,
-                                     11.8F,
+                                     type::label,
                                      th.subtext,
                                      FontStyle::medium,
                                      std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
@@ -372,7 +372,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      y,
                                      kRowH,
                                      val_str,
-                                     11.5F,
+                                     type::label,
                                      th.text,
                                      FontStyle::medium);
       y += kRowH;
@@ -384,7 +384,7 @@ void draw_bucket_popover(UiCtx& ctx,
       y += 4.0F;
       const std::string hatch_str =
           is_cost ? format_cost_row(hatched_total) : format_tokens_row(static_cast<std::uint64_t>(hatched_total));
-      const float hw = ctx.atlas.measure_text(hatch_str, 11.0F, FontStyle::medium);
+      const float hw = ctx.atlas.measure_text(hatch_str, type::meta, FontStyle::medium);
       ctx.dl.rect_hatched(Rect{box.x + kPadX, y + 4.0F, 8.0F, 8.0F},
                           2.0F,
                           th.muted.with_alpha(0.75F),
@@ -395,7 +395,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      y,
                                      16.0F,
                                      "Coding threads",
-                                     11.0F,
+                                     type::meta,
                                      th.muted,
                                      FontStyle::regular);
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -403,7 +403,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      y,
                                      16.0F,
                                      hatch_str,
-                                     11.0F,
+                                     type::meta,
                                      th.subtext,
                                      FontStyle::medium);
     }
@@ -445,7 +445,7 @@ void render_usage_view(UiCtx& ctx,
                                                        header_rect.y,
                                                        header_rect.h,
                                                        "Usage",
-                                                       15.0F,
+                                                       type::title,
                                                        th.text,
                                                        FontStyle::semibold);
 
@@ -469,7 +469,7 @@ void render_usage_view(UiCtx& ctx,
           state.range = index_to_range(idx);
           state.hovered_bucket = -1;
         },
-        11.8F);
+        type::label);
 
     draw_segmented_control(
         ctx,
@@ -477,7 +477,7 @@ void render_usage_view(UiCtx& ctx,
         kMetricLabels,
         is_cost ? 1 : 0,
         [&state](int idx) { state.metric = (idx == 1) ? UsageMetric::cost : UsageMetric::tokens; },
-        11.8F);
+        type::label);
   }
 
   // Right-aligned compact tabular summary (521.0M · $2,649) + Refresh button
@@ -487,13 +487,13 @@ void render_usage_view(UiCtx& ctx,
     const std::string summary = std::format("{} · {}",
                                             format_tokens_row(series.grand_total_tokens),
                                             format_cost_summary(series.grand_total_cost_usd));
-    const float sw = std::min(ctx.atlas.measure_text(summary, 12.2F, FontStyle::medium), summary_avail);
+    const float sw = std::min(ctx.atlas.measure_text(summary, type::label, FontStyle::medium), summary_avail);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    refresh_x - 14.0F - sw,
                                    header_rect.y,
                                    header_rect.h,
                                    summary,
-                                   12.2F,
+                                   type::label,
                                    th.subtext,
                                    FontStyle::medium,
                                    summary_avail,
@@ -579,7 +579,7 @@ void render_usage_view(UiCtx& ctx,
 
   const float cx = chart_card.x + kCardPadX;
   float cy = chart_card.y + kCardPadY;
-  ctx.atlas.draw_text_centered_y(ctx.dl, cx, cy, kCardTitleH, "All agents", 14.0F, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, cx, cy, kCardTitleH, "All agents", type::body, th.text, FontStyle::semibold);
   cy += kCardTitleH + 14.0F;
 
   const Rect plot_rect{cx + kYAxisWidth + 4.0F, cy, std::max(60.0F, inner_w - kYAxisWidth - 4.0F), kChartPlotHeight};
@@ -598,13 +598,13 @@ void render_usage_view(UiCtx& ctx,
 
     const double tick_val = axis_max * static_cast<double>(frac);
     const std::string lbl = is_cost ? format_cost_axis(tick_val) : format_tokens_compact(tick_val, true);
-    const float lw = ctx.atlas.measure_text(lbl, 11.0F, FontStyle::regular);
+    const float lw = ctx.atlas.measure_text(lbl, type::meta, FontStyle::regular);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    plot_rect.x - 10.0F - lw,
                                    gy - 8.0F,
                                    16.0F,
                                    lbl,
-                                   11.0F,
+                                   type::meta,
                                    th.muted,
                                    FontStyle::regular);
   }
@@ -617,7 +617,7 @@ void render_usage_view(UiCtx& ctx,
                                    plot_rect.y,
                                    plot_rect.h,
                                    "No usage",
-                                   12.8F,
+                                   type::ui,
                                    th.muted,
                                    FontStyle::regular);
   } else {
@@ -716,14 +716,14 @@ void render_usage_view(UiCtx& ctx,
       if (tick.empty()) {
         continue;
       }
-      const float tw = ctx.atlas.measure_text(tick, 11.0F, FontStyle::regular);
+      const float tw = ctx.atlas.measure_text(tick, type::meta, FontStyle::regular);
       const float center_x = plot_rect.x + (static_cast<float>(i) + 0.5F) * slot_w;
       const float tx =
           std::clamp(center_x - tw * 0.5F, plot_rect.x, std::max(plot_rect.x, plot_rect.x + plot_rect.w - tw));
       if (tx < last_tick_right_x + 12.0F) {
         continue;
       }
-      ctx.atlas.draw_text(ctx.dl, tx, tick_y, tick, 11.0F, th.muted, FontStyle::regular);
+      ctx.atlas.draw_text(ctx.dl, tx, tick_y, tick, type::meta, th.muted, FontStyle::regular);
       last_tick_right_x = tx + tw;
     }
   }
@@ -745,7 +745,7 @@ void render_usage_view(UiCtx& ctx,
       ctx.dl.rect(swatch, 2.2F, item.color);
     }
     ctx.atlas
-        .draw_text_centered_y(ctx.dl, lx + 14.0F, ly, kLegendRowH, item.label, 11.5F, th.subtext, FontStyle::regular);
+        .draw_text_centered_y(ctx.dl, lx + 14.0F, ly, kLegendRowH, item.label, type::label, th.subtext, FontStyle::regular);
     lx += item.width + kLegendGapX;
   }
 
@@ -758,11 +758,11 @@ void render_usage_view(UiCtx& ctx,
   draw_card(ctx, agents_card, kCardRadius, false);
 
   float ay = agents_card.y + kCardPadY;
-  ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, kCardTitleH, "By agent", 14.0F, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, kCardTitleH, "By agent", type::body, th.text, FontStyle::semibold);
   ay += kCardTitleH + 10.0F;
 
   if (series.agents.empty()) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, 48.0F, "No activity", 12.8F, th.muted, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, 48.0F, "No activity", type::ui, th.muted, FontStyle::regular);
   } else {
     const float left_col_w = std::clamp(inner_w * 0.18F, 136.0F, 180.0F);
     const float right_col_w = std::clamp(inner_w * 0.16F, 118.0F, 150.0F);
@@ -789,7 +789,7 @@ void render_usage_view(UiCtx& ctx,
                                      row_rect.y,
                                      row_rect.h,
                                      row.agent_name,
-                                     13.0F,
+                                     type::ui,
                                      lerp_color(th.text, th.accent, row_hov),
                                      FontStyle::medium,
                                      std::max(24.0F, left_col_w - 32.0F),
@@ -826,8 +826,8 @@ void render_usage_view(UiCtx& ctx,
               : row.share_pct;
       const std::string pct_str = format_share_pct(pct);
 
-      const float pct_w = ctx.atlas.measure_text(pct_str, 11.8F, FontStyle::regular);
-      const float tot_w = ctx.atlas.measure_text(total_str, 13.0F, FontStyle::semibold);
+      const float pct_w = ctx.atlas.measure_text(pct_str, type::label, FontStyle::regular);
+      const float tot_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
       const float right_edge = cx + inner_w;
       constexpr float kPctColW = 44.0F;
 
@@ -836,7 +836,7 @@ void render_usage_view(UiCtx& ctx,
                                      row_rect.y,
                                      row_rect.h,
                                      pct_str,
-                                     11.8F,
+                                     type::label,
                                      th.muted,
                                      FontStyle::regular);
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -844,7 +844,7 @@ void render_usage_view(UiCtx& ctx,
                                      row_rect.y,
                                      row_rect.h,
                                      total_str,
-                                     13.0F,
+                                     type::ui,
                                      th.text,
                                      FontStyle::semibold);
 

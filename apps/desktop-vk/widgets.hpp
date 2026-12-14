@@ -231,7 +231,7 @@ void draw_segmented_control(UiCtx& ctx,
                             std::span<const std::string_view> labels,
                             int active_idx,
                             std::function<void(int)> on_change,
-                            float font_size = 12.5F,
+                            float font_size = type::ui,
                             std::uint64_t id = 0ULL);
 
 /// Draw a compact animated-style toggle switch centered at (cx, cy).
@@ -249,7 +249,7 @@ float draw_badge(UiCtx& ctx,
                  std::string_view text,
                  Color bg,
                  Color fg,
-                 float font_size = 11.0F,
+                 float font_size = type::meta,
                  std::optional<Color> border = std::nullopt);
 
 /// Draw a right-aligned indigo unread count pill centered vertically at center_y; returns width.
@@ -272,7 +272,7 @@ void draw_text_box(UiCtx& ctx,
                    std::string_view placeholder,
                    bool focused,
                    std::function<void()> on_focus,
-                   float font_size = 13.5F,
+                   float font_size = type::body,
                    bool borderless = false);
 
 /// Draw an expressive 2D vector companion mascot with optional bottom-right online status indicator.

@@ -784,38 +784,4 @@ float FontAtlas::caret_x_for_offset(std::string_view utf8, std::size_t byte_offs
   return measure_text(utf8.substr(0, clamped), size_pt, style);
 }
 
-// Backward-compatible FontRole wrappers
-float FontAtlas::measure_line(std::string_view utf8, FontRole role, float size_pt) {
-  return measure_text(utf8, size_pt, role_to_style(role));
-}
-
-TextBlockMetrics FontAtlas::measure_wrapped(std::string_view utf8, FontRole role, float size_pt, float max_width) {
-  return measure_wrapped(utf8, size_pt, max_width, role_to_style(role));
-}
-
-float FontAtlas::draw_line(DrawList& dl,
-                           float x,
-                           float y_top,
-                           std::string_view utf8,
-                           FontRole role,
-                           float size_pt,
-                           Color color,
-                           float max_width,
-                           bool ellipsis) {
-  const FontStyle style = role_to_style(role);
-  const auto m = metrics(size_pt, style);
-  return draw_text_baseline(dl, x, y_top + m.ascent, utf8, size_pt, color, style, max_width, ellipsis);
-}
-
-TextBlockMetrics FontAtlas::draw_wrapped(DrawList& dl,
-                                         float x,
-                                         float y_top,
-                                         std::string_view utf8,
-                                         FontRole role,
-                                         float size_pt,
-                                         Color color,
-                                         float max_width) {
-  return draw_wrapped(dl, x, y_top, utf8, size_pt, color, max_width, role_to_style(role));
-}
-
 }  // namespace orangutan::vkui

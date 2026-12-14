@@ -451,7 +451,7 @@ void draw_button(UiCtx& ctx,
     ctx.dl.rect(draw_rect, radius, bg, border, border_w);
   }
 
-  const float font_size = rect.h <= 28.0F ? 12.0F : 13.0F;
+  const float font_size = rect.h <= 28.0F ? type::label : type::ui;
   const float icon_size = rect.h <= 28.0F ? 13.0F : 14.5F;
   const float pad_x = label.empty() ? 0.0F : 10.0F;
   const float gap = (!label.empty() && icon.has_value()) ? 6.0F : 0.0F;
@@ -704,7 +704,7 @@ float draw_unread_pill(UiCtx& ctx, float right_x, float center_y, int count) {
     return 0.0F;
   }
   const std::string label = count > 99 ? "99+" : std::to_string(count);
-  constexpr float kFontSize = 10.5F;
+  constexpr float kFontSize = type::meta;
   constexpr float kHeight = 18.0F;
   const float tw = ctx.atlas.measure_text(label, kFontSize, FontStyle::semibold);
   const float w = std::max(kHeight, std::ceil(tw + 11.0F));
@@ -964,7 +964,7 @@ void draw_search_input(UiCtx& ctx,
   const bool show_clear = !editor.empty();
   const float right_reserve = show_clear ? 28.0F : 8.0F;
   const Rect text_rect{rect.x + 26.0F, rect.y, std::max(8.0F, rect.w - 26.0F - right_reserve), rect.h};
-  draw_text_box(ctx, text_rect, editor, id, placeholder, focused, std::move(on_focus), 12.5F, true);
+  draw_text_box(ctx, text_rect, editor, id, placeholder, focused, std::move(on_focus), type::ui, true);
 
   if (show_clear) {
     const Rect clear_btn{rect.x + rect.w - 24.0F, rect.center_y() - 9.0F, 18.0F, 18.0F};
@@ -1053,7 +1053,7 @@ void draw_section_header(UiCtx& ctx,
     ctx.add_hit(rect, std::move(on_toggle), CursorKind::pointer);
   }
   const float max_w = std::max(0.0F, rect.x + rect.w - tx - 4.0F);
-  ctx.atlas.draw_text_centered_y(ctx.dl, tx, rect.y, rect.h, title, 11.5F, fg, FontStyle::medium, max_w, true);
+  ctx.atlas.draw_text_centered_y(ctx.dl, tx, rect.y, rect.h, title, type::label, fg, FontStyle::medium, max_w, true);
 }
 
 void draw_tooltip_overlay(UiCtx& ctx) {
@@ -1074,7 +1074,7 @@ void draw_tooltip_overlay(UiCtx& ctx) {
     return;
   }
   const TooltipRequest& tip = *ctx.pending_tooltip;
-  constexpr float kFontSize = 11.5F;
+  constexpr float kFontSize = type::label;
   constexpr float kPadX = 9.0F;
   constexpr float kHeight = 26.0F;
   const float tw = ctx.atlas.measure_text(tip.text, kFontSize, FontStyle::medium);
@@ -1170,7 +1170,7 @@ void draw_toast_overlay(UiCtx& ctx) {
   const float prev_opacity = ctx.dl.opacity();
   ctx.dl.set_opacity(prev_opacity * alpha);
 
-  constexpr float kFontSize = 12.5F;
+  constexpr float kFontSize = type::ui;
   constexpr float kHeight = 36.0F;
   constexpr float kPadLeft = 28.0F;
   constexpr float kPadRight = 16.0F;

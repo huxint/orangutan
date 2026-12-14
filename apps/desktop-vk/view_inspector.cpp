@@ -178,8 +178,8 @@ constexpr std::array<ContextualTabSpec, 3> kInspectorTabs{{
 [[nodiscard]] md::MarkdownStyle compact_markdown_style(const Theme& th) noexcept {
   md::MarkdownStyle s = md::MarkdownStyle::for_agent(th);
   s.soft_break_as_newline = false;
-  s.base_font_size = 11.8F;
-  s.code_font_size = 10.8F;
+  s.base_font_size = type::label;
+  s.code_font_size = type::meta;
   s.paragraph_spacing = 5.0F;
   s.block_spacing = 7.0F;
   s.list_indent = 16.0F;
@@ -260,10 +260,10 @@ void draw_subtle_icon_button(UiCtx& ctx,
 
 void draw_section_label(UiCtx& ctx, float x, float y, float w, std::string_view title, std::size_t count) {
   const Theme& th = ctx.theme;
-  ctx.atlas.draw_text_centered_y(ctx.dl, x, y, 22.0F, title, 11.5F, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, x, y, 22.0F, title, type::label, th.muted, FontStyle::semibold);
   const std::string cnt = std::to_string(count);
-  const float cw = ctx.atlas.measure_text(cnt, 11.0F, FontStyle::regular);
-  ctx.atlas.draw_text_centered_y(ctx.dl, x + w - cw, y, 22.0F, cnt, 11.0F, th.muted, FontStyle::regular);
+  const float cw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::regular);
+  ctx.atlas.draw_text_centered_y(ctx.dl, x + w - cw, y, 22.0F, cnt, type::meta, th.muted, FontStyle::regular);
 }
 
 /// Draw the spacious 3-tab segmented control (Threads | Context | Team) inset 12px.
@@ -294,10 +294,10 @@ float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewStat
 
     const FontStyle style = is_active ? FontStyle::semibold : FontStyle::medium;
     const Color fg = is_active ? th.text : (hovered ? th.text : th.subtext);
-    const float label_w = ctx.atlas.measure_text(kInspectorTabs[i].label, 12.0F, style);
+    const float label_w = ctx.atlas.measure_text(kInspectorTabs[i].label, type::label, style);
     const float avail_w = std::max(0.0F, seg.w - 8.0F);
     const float tx = seg.x + std::max(4.0F, (seg.w - std::min(label_w, avail_w)) * 0.5F);
-    ctx.atlas.draw_text_centered_y(ctx.dl, tx, seg.y, seg.h, kInspectorTabs[i].label, 12.0F, fg, style, avail_w, true);
+    ctx.atlas.draw_text_centered_y(ctx.dl, tx, seg.y, seg.h, kInspectorTabs[i].label, type::label, fg, style, avail_w, true);
 
     ctx.add_hit(
         seg,
@@ -425,10 +425,10 @@ void draw_collapsible_group_header(UiCtx& ctx,
     ctx.dl.rect(r, 6.0F, th.hover.with_alpha(0.55F));
   }
   ctx.dl.icon(expanded ? IconKind::chevron_down : IconKind::chevron_right, r.x + 8.0F, r.center_y(), 10.0F, th.muted);
-  ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 20.0F, r.y, r.h, title, 11.5F, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 20.0F, r.y, r.h, title, type::label, th.muted, FontStyle::semibold);
   const std::string cnt = std::to_string(count);
-  const float cw = ctx.atlas.measure_text(cnt, 11.0F, FontStyle::regular);
-  ctx.atlas.draw_text_centered_y(ctx.dl, r.x + r.w - cw - 4.0F, r.y, r.h, cnt, 11.0F, th.muted, FontStyle::regular);
+  const float cw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::regular);
+  ctx.atlas.draw_text_centered_y(ctx.dl, r.x + r.w - cw - 4.0F, r.y, r.h, cnt, type::meta, th.muted, FontStyle::regular);
   ctx.add_hit(r, std::move(on_toggle), CursorKind::pointer);
 }
 
@@ -484,7 +484,7 @@ void draw_thread_row(UiCtx& ctx,
                                  row.y + (is_active ? 5.0F : 4.0F),
                                  18.0F,
                                  t.title,
-                                 12.2F,
+                                 type::label,
                                  is_active ? th.text : th.subtext,
                                  is_active ? FontStyle::medium : FontStyle::regular,
                                  text_w,
@@ -509,7 +509,7 @@ void draw_thread_row(UiCtx& ctx,
                                  row.y + (is_active ? 23.0F : 21.0F),
                                  15.0F,
                                  meta,
-                                 10.5F,
+                                 type::meta,
                                  th.muted,
                                  FontStyle::regular,
                                  text_w,
@@ -539,7 +539,7 @@ void draw_thread_row(UiCtx& ctx,
                                    detail_box.y + 6.0F,
                                    18.0F,
                                    prof.name,
-                                   11.5F,
+                                   type::label,
                                    th.text,
                                    FontStyle::semibold);
 
@@ -552,8 +552,8 @@ void draw_thread_row(UiCtx& ctx,
     const Color b_fg = (t.status == CodingThreadStatus::waiting_on_you)
                            ? th.amber
                            : (t.status == CodingThreadStatus::running ? th.accent : th.green);
-    const float bw = ctx.atlas.measure_text(badge_txt, 10.0F, FontStyle::medium) + 14.0F;
-    draw_badge(ctx, detail_box.x + detail_box.w - bw - 8.0F, detail_box.y + 6.0F, badge_txt, b_bg, b_fg, 10.0F);
+    const float bw = ctx.atlas.measure_text(badge_txt, type::meta, FontStyle::medium) + 14.0F;
+    draw_badge(ctx, detail_box.x + detail_box.w - bw - 8.0F, detail_box.y + 6.0F, badge_txt, b_bg, b_fg, type::meta);
 
     const float dy = detail_box.y + 28.0F;
     const std::string_view detail_txt = t.detail_markdown.empty() ? std::string_view{t.summary} : t.detail_markdown;
@@ -605,7 +605,7 @@ void draw_threads_tab(UiCtx& ctx,
 
   if (state.waiting_expanded) {
     if (layout.active.empty()) {
-      ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "None waiting", 11.5F, th.muted, FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "None waiting", type::label, th.muted, FontStyle::regular);
       cy += 30.0F;
     } else {
       for (std::size_t i = 0; i < layout.active.size(); ++i) {
@@ -638,7 +638,7 @@ void draw_threads_tab(UiCtx& ctx,
 
   if (state.settled_expanded) {
     if (layout.settled.empty()) {
-      ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "None settled", 11.5F, th.muted, FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "None settled", type::label, th.muted, FontStyle::regular);
       cy += 30.0F;
     } else {
       for (std::size_t i = 0; i < layout.settled.size(); ++i) {
@@ -668,7 +668,7 @@ void draw_threads_tab(UiCtx& ctx,
   cy += 26.0F;
 
   if (layout.tool_count == 0U) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No recent tools", 11.5F, th.muted, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No recent tools", type::label, th.muted, FontStyle::regular);
     return;
   }
 
@@ -700,13 +700,13 @@ void draw_threads_tab(UiCtx& ctx,
 
     float right_x = row.x + row.w - 6.0F;
     if (!right_lbl.empty()) {
-      const float rw = ctx.atlas.measure_text(right_lbl, 10.5F, FontStyle::medium);
+      const float rw = ctx.atlas.measure_text(right_lbl, type::meta, FontStyle::medium);
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      right_x - rw,
                                      row.y + 4.0F,
                                      16.0F,
                                      right_lbl,
-                                     10.5F,
+                                     type::meta,
                                      right_col,
                                      FontStyle::medium);
       right_x -= rw + 8.0F;
@@ -718,7 +718,7 @@ void draw_threads_tab(UiCtx& ctx,
                                    row.y + 4.0F,
                                    16.0F,
                                    entry.tool_name,
-                                   12.0F,
+                                   type::label,
                                    th.text,
                                    FontStyle::medium,
                                    std::max(40.0F, right_x - tx),
@@ -730,7 +730,7 @@ void draw_threads_tab(UiCtx& ctx,
                                    row.y + 20.0F,
                                    15.0F,
                                    entry.target,
-                                   10.5F,
+                                   type::meta,
                                    th.muted,
                                    FontStyle::mono,
                                    target_w,
@@ -805,7 +805,7 @@ void draw_context_tab(UiCtx& ctx,
   cy += 26.0F;
 
   if (snap.notes.empty()) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No scoped notes", 11.5F, th.muted, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No scoped notes", type::label, th.muted, FontStyle::regular);
     cy += 30.0F;
   } else {
     constexpr float kNoteRowH = 48.0F;
@@ -831,7 +831,7 @@ void draw_context_tab(UiCtx& ctx,
                                      row.y + 6.0F,
                                      18.0F,
                                      note.title,
-                                     12.2F,
+                                     type::label,
                                      th.text,
                                      FontStyle::medium,
                                      title_w,
@@ -844,7 +844,7 @@ void draw_context_tab(UiCtx& ctx,
                                      row.y + 24.0F,
                                      16.0F,
                                      snippet,
-                                     11.0F,
+                                     type::meta,
                                      th.muted,
                                      FontStyle::regular,
                                      snip_w,
@@ -882,7 +882,7 @@ void draw_context_tab(UiCtx& ctx,
   cy += 9.0F;
 
   // Section 2: Files (clean 30px rows, click opens in Files view)
-  ctx.atlas.draw_text_centered_y(ctx.dl, x + 4.0F, cy, 24.0F, "Files", 11.5F, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, x + 4.0F, cy, 24.0F, "Files", type::label, th.muted, FontStyle::semibold);
   draw_subtle_icon_button(
       ctx,
       Rect{x + content_w - 24.0F, cy, 24.0F, 24.0F},
@@ -897,7 +897,7 @@ void draw_context_tab(UiCtx& ctx,
 
   if (layout.files.empty()) {
     ctx.atlas
-        .draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No workspace files", 11.5F, th.muted, FontStyle::regular);
+        .draw_text_centered_y(ctx.dl, x + 8.0F, cy, 30.0F, "No workspace files", type::label, th.muted, FontStyle::regular);
     return;
   }
 
@@ -923,9 +923,9 @@ void draw_context_tab(UiCtx& ctx,
     ctx.dl.icon(IconKind::file_code, row.x + 12.0F, row.center_y(), 12.5F, ic);
 
     const std::string sz = format_file_size(entry.size_bytes);
-    const float sw = ctx.atlas.measure_text(sz, 10.5F, FontStyle::regular);
+    const float sw = ctx.atlas.measure_text(sz, type::meta, FontStyle::regular);
     const float right_x = row.x + row.w - 6.0F;
-    ctx.atlas.draw_text_centered_y(ctx.dl, right_x - sw, row.y, row.h, sz, 10.5F, th.muted, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl, right_x - sw, row.y, row.h, sz, type::meta, th.muted, FontStyle::regular);
 
     const float tx = row.x + 25.0F;
     const float max_nw = std::max(40.0F, right_x - sw - 8.0F - tx);
@@ -934,7 +934,7 @@ void draw_context_tab(UiCtx& ctx,
                                    row.y,
                                    row.h,
                                    entry.name,
-                                   12.0F,
+                                   type::label,
                                    hovered ? th.text : th.subtext,
                                    FontStyle::regular,
                                    max_nw,
@@ -1026,7 +1026,7 @@ void draw_team_row(UiCtx& ctx,
   float right_limit = row.x + row.w - 6.0F;
 
   if (!is_lead && hovered) {
-    const float btn_w = std::ceil(ctx.atlas.measure_text("Set lead", 10.5F, FontStyle::medium) + 14.0F);
+    const float btn_w = std::ceil(ctx.atlas.measure_text("Set lead", type::meta, FontStyle::medium) + 14.0F);
     const Rect set_lead_r{right_limit - btn_w, row.center_y() - 11.0F, btn_w, 22.0F};
     const bool btn_hov = ctx.is_hovered(set_lead_r);
     ctx.dl.rect(set_lead_r, 6.0F, btn_hov ? th.accent_soft : (th.dark ? th.raised : th.surface), th.line, 1.0F);
@@ -1035,7 +1035,7 @@ void draw_team_row(UiCtx& ctx,
                                    set_lead_r.y,
                                    set_lead_r.h,
                                    "Set lead",
-                                   10.5F,
+                                   type::meta,
                                    btn_hov ? th.accent : th.text,
                                    FontStyle::medium);
     ctx.add_hit(
@@ -1048,14 +1048,14 @@ void draw_team_row(UiCtx& ctx,
     right_limit = set_lead_r.x - 6.0F;
   } else {
     const std::string model = compact_model_name(a.assigned_model);
-    const float mw = ctx.atlas.measure_text(model, 10.5F, FontStyle::regular);
+    const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::regular);
     if (right_limit - mw > tx + 48.0F) {
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      right_limit - mw,
                                      row.y + 6.0F,
                                      18.0F,
                                      model,
-                                     10.5F,
+                                     type::meta,
                                      th.muted,
                                      FontStyle::regular);
       right_limit -= mw + 6.0F;
@@ -1063,20 +1063,20 @@ void draw_team_row(UiCtx& ctx,
   }
 
   // Line 1: Name + optional Lead badge
-  const float name_w = ctx.atlas.measure_text(a.name, 12.5F, FontStyle::semibold);
+  const float name_w = ctx.atlas.measure_text(a.name, type::ui, FontStyle::semibold);
   const float max_name_w = std::max(36.0F, right_limit - tx);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  tx,
                                  row.y + 6.0F,
                                  18.0F,
                                  a.name,
-                                 12.5F,
+                                 type::ui,
                                  th.text,
                                  FontStyle::semibold,
                                  max_name_w,
                                  true);
   if (is_lead && tx + name_w + 42.0F <= right_limit) {
-    draw_badge(ctx, tx + name_w + 6.0F, row.y + 6.0F, "Lead", th.accent_soft, th.accent, 10.0F);
+    draw_badge(ctx, tx + name_w + 6.0F, row.y + 6.0F, "Lead", th.accent_soft, th.accent, type::meta);
   }
 
   // Line 2: concise role
@@ -1086,7 +1086,7 @@ void draw_team_row(UiCtx& ctx,
                                  row.y + 24.0F,
                                  16.0F,
                                  a.role_title,
-                                 11.0F,
+                                 type::meta,
                                  th.muted,
                                  FontStyle::regular,
                                  std::max(36.0F, role_limit - tx),
@@ -1166,7 +1166,7 @@ void render_inspector_view(UiCtx& ctx,
                                  header.y,
                                  header.h,
                                  "Details",
-                                 14.0F,
+                                 type::body,
                                  th.text,
                                  FontStyle::semibold,
                                  std::max(40.0F, close_btn.x - (header.x + 14.0F) - 8.0F),

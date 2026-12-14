@@ -124,7 +124,7 @@ constexpr float kMinLayoutWidth = 40.0F;
 struct FlowAtom {
   InlineKind kind{InlineKind::text};
   FontStyle style{FontStyle::regular};
-  float font_size{13.5F};
+  float font_size{type::body};
   std::string text{};
   std::string url{};
   float width{0.0F};
@@ -135,7 +135,7 @@ struct FlowAtom {
 struct FlowRun {
   InlineKind kind{InlineKind::text};
   FontStyle style{FontStyle::regular};
-  float font_size{13.5F};
+  float font_size{type::body};
   std::string text{};
   std::string url{};
   float width{0.0F};
@@ -680,7 +680,7 @@ wrap_code_block(FontAtlas& atlas, const CodeBlock& block, const MarkdownStyle& s
                                  header.y,
                                  header.h,
                                  lang,
-                                 11.5F,
+                                 type::label,
                                  style.muted,
                                  FontStyle::medium,
                                  std::max(0.0F, card_w - 92.0F),
@@ -701,7 +701,7 @@ wrap_code_block(FontAtlas& atlas, const CodeBlock& block, const MarkdownStyle& s
                                  copy_r.y,
                                  copy_r.h,
                                  "Copy",
-                                 11.0F,
+                                 type::meta,
                                  copy_fg,
                                  FontStyle::medium);
       ctx->add_hit(
@@ -1225,8 +1225,8 @@ void MarkdownCache::clear() noexcept {
 
 MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
   return MarkdownStyle{
-      .base_font_size = 13.5F,
-      .code_font_size = 12.2F,
+      .base_font_size = type::body,
+      .code_font_size = type::code,
       .paragraph_spacing = 8.0F,
       .block_spacing = 10.0F,
       .list_indent = 20.0F,
@@ -1256,8 +1256,8 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
 
 MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
   return MarkdownStyle{
-      .base_font_size = 13.5F,
-      .code_font_size = 12.2F,
+      .base_font_size = type::body,
+      .code_font_size = type::code,
       .paragraph_spacing = 7.0F,
       .block_spacing = 9.0F,
       .list_indent = 18.0F,
