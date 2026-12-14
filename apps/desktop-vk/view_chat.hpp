@@ -45,7 +45,7 @@ struct ChatCallbacks {
   bool animate_companions{true};
 };
 
-/// Render the floating header, scrollable timeline, overlays, approval gate, and multi-line composer.
+/// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.
 void render_chat_view(UiCtx& ctx,
                       AgentBridge& bridge,
                       const AgentSnapshot& snap,

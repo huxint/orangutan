@@ -19,7 +19,7 @@ inline constexpr std::uint64_t kInspectorRoutineTitleFocusId = widget_id("inspec
 /// Stable widget focus ID for the inline new-routine trigger description editor.
 inline constexpr std::uint64_t kInspectorRoutineTriggerFocusId = widget_id("inspector.routine.trigger");
 
-/// Persistent state for the collapsible 6-tab right context inspector.
+/// Persistent state for the collapsible 3-tab contextual right inspector.
 struct InspectorViewState {
   InspectorTab active_tab{InspectorTab::coding};
   ScrollState scroll{};
@@ -41,7 +41,7 @@ struct InspectorCallbacks {
   bool animate_companions{true};
 };
 
-/// Render the collapsible 6-tab right context inspector (Coding, Handbook, Computer, Members, Files, Routines).
+/// Render the collapsible 3-tab contextual right inspector (Threads, Context, Team).
 void render_inspector_view(UiCtx& ctx,
                            AgentBridge& bridge,
                            const AgentSnapshot& snap,
