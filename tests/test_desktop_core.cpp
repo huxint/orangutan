@@ -564,6 +564,104 @@ TEST_CASE("Markdown parser is streaming-safe and handles malformed inputs withou
   }
 }
 
+TEST_CASE("Markdown HTML sanitization cleans GitHub READMEs while preserving C++ generics",
+          "[unit][desktop-core][markdown][html]") {
+  SECTION("GitHub README hero banners, shields.io badges, nav anchors, and details/summary sanitize cleanly") {
+    const std::string_view readme =
+        "<p align=\"center\">\n"
+        "  <img src=\"docs/assets/hero-orangutan.jpg\" alt=\"Orangutan Hero\" width=\"100%\">\n"
+        "</p>\n"
+        "\n"
+        "<p align=\"center\">\n"
+        "  <img src=\"https://img.shields.io/badge/C%2B%2B-26-b24a1d\" alt=\"C++26\">\n"
+        "  <a href=\"https://example.com/ci\"><img src=\"https://img.shields.io/badge/CI-passing-green\"></a>\n"
+        "</p>\n"
+        "\n"
+        "<p align=\"center\">\n"
+        "  <a href=\"#core\">核心能力</a> ·\n"
+        "  <a href=\"#quickstart\">快速开始</a>\n"
+        "</p>\n"
+        "\n"
+        "# Orangutan\n"
+        "\n"
+        "<details>\n"
+        "<summary><strong>Expand architecture</strong></summary>\n"
+        "<p align=\"center\"><img src=\"docs/assets/arch.svg\" alt=\"Arch\" width=\"100%\"></p>\n"
+        "</details>\n";
+
+    const md::Document doc = md::parse(readme);
+    const std::string rendered = md::plain_text(doc);
+    REQUIRE_FALSE(rendered.contains("<p"));
+    REQUIRE_FALSE(rendered.contains("</p>"));
+    REQUIRE_FALSE(rendered.contains("<img"));
+    REQUIRE_FALSE(rendered.contains("<a "));
+    REQUIRE_FALSE(rendered.contains("<details>"));
+    REQUIRE_FALSE(rendered.contains("<summary>"));
+    REQUIRE_FALSE(rendered.contains("shields.io"));
+
+    // Expected blocks: nav links paragraph, H1 Orangutan, bold summary paragraph.
+    REQUIRE(doc.blocks.size() == 3);
+
+    const auto* nav = doc.blocks[0].as<md::Paragraph>();
+    REQUIRE(nav != nullptr);
+    std::vector<md::InlineSpan> links;
+    for (const auto& sp : nav->spans) {
+      if (sp.kind == md::InlineKind::link) {
+        links.push_back(sp);
+      }
+    }
+    REQUIRE(links.size() == 2);
+    REQUIRE(links[0].text == "核心能力");
+    REQUIRE(links[0].url == "#core");
+    REQUIRE(links[1].text == "快速开始");
+    REQUIRE(links[1].url == "#quickstart");
+
+    const auto* h1 = doc.blocks[1].as<md::Heading>();
+    REQUIRE(h1 != nullptr);
+    REQUIRE(h1->level == 1);
+    REQUIRE(md::plain_text(h1->spans) == "Orangutan");
+
+    const auto* summary = doc.blocks[2].as<md::Paragraph>();
+    REQUIRE(summary != nullptr);
+    REQUIRE(summary->spans.size() == 1);
+    REQUIRE(summary->spans[0].kind == md::InlineKind::bold);
+    REQUIRE(summary->spans[0].text == "Expand architecture");
+  }
+
+  SECTION("Inline HTML formatting tags, <br/>, non-badge <img>, and wrapper tags") {
+    const auto spans = md::parse_inlines(
+        "<div class=\"note\">Read <strong>bold</strong>, <em>italic</em>, <code>vkCreateInstance</code>, "
+        "<a href=\"https://oran.dev\">docs</a><br/>Icon: <img src=\"docs/icon.png\" alt=\"Forest\">"
+        "<img src=\"https://img.shields.io/badge/build-ok-green\" alt=\"badge\"></div>");
+
+    REQUIRE(md::plain_text(spans) == "Read bold, italic, vkCreateInstance, docs\nIcon: Forest");
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::bold && s.text == "bold";
+    }));
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::italic && s.text == "italic";
+    }));
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::inline_code && s.text == "vkCreateInstance";
+    }));
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) {
+      return s.kind == md::InlineKind::link && s.text == "docs" && s.url == "https://oran.dev";
+    }));
+    REQUIRE(std::ranges::any_of(spans, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::hard_break; }));
+  }
+
+  SECTION("C++ template generics and comparisons remain 100% untouched") {
+    const std::string_view cpp_prose = "Returns std::expected<VkResult, Error>, std::vector<int>, std::pair<A, B>, "
+                                       "Foo<P>, Bar<p>, and checks x < y && y > z.";
+    const auto spans = md::parse_inlines(cpp_prose);
+    REQUIRE(md::plain_text(spans) == cpp_prose);
+
+    const md::Document doc = md::parse(cpp_prose);
+    REQUIRE(doc.blocks.size() == 1);
+    REQUIRE(md::plain_text(doc) == cpp_prose);
+  }
+}
+
 // ===========================================================================
 // UTF-8 TextEditor State Machine tests
 // ===========================================================================

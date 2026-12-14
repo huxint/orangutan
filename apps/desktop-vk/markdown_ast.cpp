@@ -100,6 +100,357 @@ constexpr int MAX_BLOCK_DEPTH = 16;
   return std::ranges::all_of(line, [](char ch) { return is_ascii_space(ch); });
 }
 
+[[nodiscard]] std::string_view trim_leading_spaces(std::string_view sv) noexcept {
+  while (!sv.empty() && is_ascii_space(sv.front())) {
+    sv.remove_prefix(1);
+  }
+  return sv;
+}
+
+// ---------------------------------------------------------------------------
+// Minimal HTML tag sanitizer (GitHub README cleanup; preserves C++ generics)
+// ---------------------------------------------------------------------------
+
+constexpr auto HTML_KNOWN_TAGS = std::to_array<std::string_view>({
+    "a",       "article", "aside",  "b",          "blockquote", "br",     "center",  "code",    "del",
+    "details", "div",     "em",     "figcaption", "figure",     "footer", "h1",      "h2",      "h3",
+    "h4",      "h5",      "h6",     "header",     "hr",         "i",      "img",     "ins",     "kbd",
+    "li",      "main",    "mark",   "nav",        "ol",         "p",      "picture", "pre",     "s",
+    "section", "small",   "source", "span",       "strike",     "strong", "sub",     "summary", "sup",
+    "table",   "tbody",   "td",     "th",         "thead",      "tr",     "u",       "ul",
+});
+static_assert(std::ranges::is_sorted(HTML_KNOWN_TAGS));
+
+constexpr auto HTML_BLOCK_WRAPPER_TAGS = std::to_array<std::string_view>({
+    "article",
+    "aside",
+    "center",
+    "details",
+    "div",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "main",
+    "nav",
+    "p",
+    "picture",
+    "section",
+    "source",
+});
+static_assert(std::ranges::is_sorted(HTML_BLOCK_WRAPPER_TAGS));
+
+struct HtmlTagMatch {
+  std::string name;
+  std::string_view attrs;
+  std::size_t end{0};
+  bool closing{false};
+  bool self_closing{false};
+  bool has_attrs{false};
+  bool uppercase_single{false};
+};
+
+[[nodiscard]] std::optional<std::size_t> match_html_comment(std::string_view text, std::size_t pos) noexcept {
+  if (!text.substr(pos).starts_with("<!--")) {
+    return std::nullopt;
+  }
+  const std::size_t close = text.find("-->", pos + 4);
+  if (close == std::string_view::npos) {
+    return std::nullopt;
+  }
+  return close + 3;
+}
+
+[[nodiscard]] std::optional<HtmlTagMatch> match_html_tag(std::string_view text, std::size_t pos) {
+  if (pos >= text.size() || text[pos] != '<') {
+    return std::nullopt;
+  }
+  std::size_t cur = pos + 1;
+  bool closing = false;
+  if (cur < text.size() && text[cur] == '/') {
+    closing = true;
+    ++cur;
+  }
+  if (cur >= text.size() || !is_ascii_alpha(text[cur])) {
+    return std::nullopt;
+  }
+  const std::size_t name_start = cur;
+  while (cur < text.size() && is_ascii_alnum(text[cur]) && (cur - name_start) < 16U) {
+    ++cur;
+  }
+  const std::string_view raw_name = text.substr(name_start, cur - name_start);
+  if (cur >= text.size()) {
+    return std::nullopt;
+  }
+  const char after_name = text[cur];
+  const bool valid_delim = (after_name == '>' || after_name == '/' || is_ascii_space(after_name) ||
+                            after_name == '\n' || after_name == '\r');
+  if (!valid_delim) {
+    return std::nullopt;
+  }
+
+  std::string lower_name = to_lower_ascii(raw_name);
+  if (!std::ranges::binary_search(HTML_KNOWN_TAGS, std::string_view{lower_name})) {
+    return std::nullopt;
+  }
+
+  const std::size_t attrs_start = cur;
+  char in_quote = 0;
+  std::size_t close_pos = std::string_view::npos;
+  while (cur < text.size()) {
+    const char c = text[cur];
+    if (in_quote != 0) {
+      if (c == in_quote) {
+        in_quote = 0;
+      }
+      ++cur;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      in_quote = c;
+      ++cur;
+      continue;
+    }
+    if (c == '<') {
+      return std::nullopt;
+    }
+    if (c == '>') {
+      close_pos = cur;
+      break;
+    }
+    ++cur;
+  }
+  if (close_pos == std::string_view::npos) {
+    return std::nullopt;
+  }
+
+  std::string_view attrs = text.substr(attrs_start, close_pos - attrs_start);
+  if (closing) {
+    const bool only_ws = std::ranges::all_of(attrs, [](char c) { return is_ascii_space(c) || c == '\n' || c == '\r'; });
+    if (!only_ws) {
+      return std::nullopt;
+    }
+    attrs = {};
+  }
+
+  bool self_closing = false;
+  if (!closing) {
+    while (!attrs.empty() && (is_ascii_space(attrs.back()) || attrs.back() == '\n' || attrs.back() == '\r')) {
+      attrs.remove_suffix(1);
+    }
+    if (!attrs.empty() && attrs.back() == '/') {
+      self_closing = true;
+      attrs.remove_suffix(1);
+    }
+    while (!attrs.empty() && (is_ascii_space(attrs.front()) || attrs.front() == '\n' || attrs.front() == '\r')) {
+      attrs.remove_prefix(1);
+    }
+    while (!attrs.empty() && (is_ascii_space(attrs.back()) || attrs.back() == '\n' || attrs.back() == '\r')) {
+      attrs.remove_suffix(1);
+    }
+  }
+
+  return HtmlTagMatch{
+      .name = std::move(lower_name),
+      .attrs = attrs,
+      .end = close_pos + 1,
+      .closing = closing,
+      .self_closing = self_closing,
+      .has_attrs = !attrs.empty(),
+      .uppercase_single = (raw_name.size() == 1U && raw_name[0] >= 'A' && raw_name[0] <= 'Z'),
+  };
+}
+
+[[nodiscard]] std::optional<std::string_view> extract_html_attr(std::string_view attrs, std::string_view key) {
+  std::size_t i = 0;
+  while (i < attrs.size()) {
+    while (i < attrs.size() && (is_ascii_space(attrs[i]) || attrs[i] == '\n' || attrs[i] == '\r')) {
+      ++i;
+    }
+    if (i >= attrs.size()) {
+      break;
+    }
+    const std::size_t kstart = i;
+    while (i < attrs.size() && (is_ascii_alnum(attrs[i]) || attrs[i] == '-' || attrs[i] == '_' || attrs[i] == ':')) {
+      ++i;
+    }
+    const std::string_view found_key = attrs.substr(kstart, i - kstart);
+    if (found_key.empty()) {
+      ++i;
+      continue;
+    }
+    while (i < attrs.size() && (is_ascii_space(attrs[i]) || attrs[i] == '\n' || attrs[i] == '\r')) {
+      ++i;
+    }
+    if (i >= attrs.size() || attrs[i] != '=') {
+      continue;
+    }
+    ++i;
+    while (i < attrs.size() && (is_ascii_space(attrs[i]) || attrs[i] == '\n' || attrs[i] == '\r')) {
+      ++i;
+    }
+    if (i >= attrs.size()) {
+      break;
+    }
+    std::string_view val;
+    if (attrs[i] == '"' || attrs[i] == '\'') {
+      const char q = attrs[i++];
+      const std::size_t vstart = i;
+      while (i < attrs.size() && attrs[i] != q) {
+        ++i;
+      }
+      val = attrs.substr(vstart, i - vstart);
+      if (i < attrs.size() && attrs[i] == q) {
+        ++i;
+      }
+    } else {
+      const std::size_t vstart = i;
+      while (i < attrs.size() && !is_ascii_space(attrs[i]) && attrs[i] != '\n' && attrs[i] != '\r') {
+        ++i;
+      }
+      val = attrs.substr(vstart, i - vstart);
+    }
+    if (found_key.size() == key.size() && to_lower_ascii(found_key) == key) {
+      return val;
+    }
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] std::string decode_basic_html_entities(std::string_view sv) {
+  if (!sv.contains('&')) {
+    return std::string(sv);
+  }
+  std::string out;
+  out.reserve(sv.size());
+  std::size_t i = 0;
+  while (i < sv.size()) {
+    if (sv[i] == '&') {
+      const std::string_view rest = sv.substr(i);
+      if (rest.starts_with("&amp;")) {
+        out.push_back('&');
+        i += 5;
+        continue;
+      }
+      if (rest.starts_with("&lt;")) {
+        out.push_back('<');
+        i += 4;
+        continue;
+      }
+      if (rest.starts_with("&gt;")) {
+        out.push_back('>');
+        i += 4;
+        continue;
+      }
+      if (rest.starts_with("&quot;")) {
+        out.push_back('"');
+        i += 6;
+        continue;
+      }
+      if (rest.starts_with("&#39;") || rest.starts_with("&apos;")) {
+        out.push_back('\'');
+        i += rest.starts_with("&#39;") ? 5U : 6U;
+        continue;
+      }
+      if (rest.starts_with("&nbsp;")) {
+        out.push_back(' ');
+        i += 6;
+        continue;
+      }
+      if (rest.starts_with("&middot;")) {
+        out.append("·");
+        i += 8;
+        continue;
+      }
+    }
+    out.push_back(sv[i]);
+    ++i;
+  }
+  return out;
+}
+
+[[nodiscard]] bool is_badge_image_url(std::string_view url) {
+  const std::string lower = to_lower_ascii(url);
+  constexpr auto kBadgePatterns = std::to_array<std::string_view>({
+      "img.shields.io",
+      "shields.io/badge",
+      "shields.io/github",
+      "badgen.net",
+      "badge.svg",
+      "badge.fury.io",
+      "codecov.io",
+      "coveralls.io",
+      "/actions/workflows/",
+      "travis-ci.",
+      "circleci.com",
+  });
+  return std::ranges::any_of(kBadgePatterns, [&lower](std::string_view pat) { return lower.contains(pat); });
+}
+
+[[nodiscard]] bool is_preceded_by_ident(std::string_view text, std::size_t pos) noexcept {
+  if (pos == 0U) {
+    return false;
+  }
+  const char prev = text[pos - 1U];
+  return is_ascii_alnum(prev) || prev == '_' || prev == ':';
+}
+
+struct HtmlCloseSpan {
+  std::size_t start{0};
+  std::size_t end{0};
+};
+
+[[nodiscard]] std::optional<HtmlCloseSpan>
+find_matching_html_close(std::string_view text, std::size_t from, std::string_view tag_name) {
+  int depth = 1;
+  std::size_t pos = from;
+  while (pos < text.size()) {
+    const std::size_t lt = text.find('<', pos);
+    if (lt == std::string_view::npos) {
+      return std::nullopt;
+    }
+    if (const auto comment_end = match_html_comment(text, lt); comment_end.has_value()) {
+      pos = *comment_end;
+      continue;
+    }
+    if (const auto tag = match_html_tag(text, lt); tag.has_value()) {
+      if (tag->name == tag_name) {
+        if (tag->closing) {
+          --depth;
+          if (depth == 0) {
+            return HtmlCloseSpan{.start = lt, .end = tag->end};
+          }
+        } else if (!tag->self_closing) {
+          ++depth;
+        }
+      }
+      pos = tag->end;
+      continue;
+    }
+    pos = lt + 1;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] bool contains_html_img_tag(std::string_view text) {
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    const std::size_t lt = text.find('<', pos);
+    if (lt == std::string_view::npos) {
+      return false;
+    }
+    if (const auto tag = match_html_tag(text, lt); tag.has_value()) {
+      if (tag->name == "img") {
+        return true;
+      }
+      pos = tag->end;
+      continue;
+    }
+    pos = lt + 1;
+  }
+  return false;
+}
+
 [[nodiscard]] std::vector<std::string_view> split_lines(std::string_view input) {
   std::vector<std::string_view> lines;
   if (input.empty()) {
@@ -1340,6 +1691,98 @@ void parse_inlines_impl(std::string_view text, InlineKind active_style, int dept
       }
     }
 
+    // Inline HTML sanitization (only matches known HTML tags; C++ generics remain untouched).
+    if (ch == '<') {
+      if (const auto comment_end = match_html_comment(text, i); comment_end.has_value()) {
+        i = *comment_end;
+        continue;
+      }
+      if (const auto tag = match_html_tag(text, i); tag.has_value()) {
+        const bool single_char_cpp_guard = (tag->name.size() == 1U && !tag->closing && !tag->has_attrs &&
+                                            (tag->uppercase_single || is_preceded_by_ident(text, i)));
+
+        if (!tag->closing && tag->name == "br") {
+          append_span(out, InlineKind::hard_break, "");
+          i = tag->end;
+          if (i < text.size() && text[i] == '\n') {
+            ++i;
+          }
+          continue;
+        }
+
+        if (!tag->closing && tag->name == "img") {
+          const auto src = extract_html_attr(tag->attrs, "src");
+          const auto alt = extract_html_attr(tag->attrs, "alt");
+          const bool badge = src.has_value() && is_badge_image_url(*src);
+          if (!badge && alt.has_value()) {
+            const std::string_view clean_alt = trim_spaces(*alt);
+            if (!clean_alt.empty()) {
+              append_span(out, active_style, decode_basic_html_entities(clean_alt));
+            }
+          }
+          i = tag->end;
+          continue;
+        }
+
+        if (!tag->closing && tag->name == "a" && !single_char_cpp_guard) {
+          const auto href = extract_html_attr(tag->attrs, "href");
+          const auto close = find_matching_html_close(text, tag->end, "a");
+          if (href.has_value() && close.has_value()) {
+            const std::string_view inner = text.substr(tag->end, close->start - tag->end);
+            const std::vector<InlineSpan> inner_spans = parse_inlines(inner);
+            const std::string display = std::string(trim_spaces(plain_text(inner_spans)));
+            const std::string clean_href = decode_basic_html_entities(trim_spaces(*href));
+            if (!display.empty() && !clean_href.empty()) {
+              append_span(out, InlineKind::link, display, clean_href);
+            } else if (!display.empty()) {
+              append_span(out, active_style, display);
+            } else if (!contains_html_img_tag(inner) && !clean_href.empty()) {
+              append_span(out, InlineKind::link, clean_href, clean_href);
+            }
+            i = close->end;
+            continue;
+          }
+        }
+
+        if (!tag->closing && !single_char_cpp_guard &&
+            (tag->name == "strong" || tag->name == "b" || tag->name == "em" || tag->name == "i" ||
+             tag->name == "code" || tag->name == "kbd" || tag->name == "del" || tag->name == "s" ||
+             tag->name == "strike")) {
+          if (const auto close = find_matching_html_close(text, tag->end, tag->name); close.has_value()) {
+            const std::string_view inner = text.substr(tag->end, close->start - tag->end);
+            if (tag->name == "code" || tag->name == "kbd") {
+              const std::string decoded = decode_basic_html_entities(inner);
+              if (!decoded.empty()) {
+                append_span(out, InlineKind::inline_code, decoded);
+              }
+            } else {
+              InlineKind styled = InlineKind::bold;
+              if (tag->name == "em" || tag->name == "i") {
+                styled = combine_emphasis(active_style, InlineKind::italic);
+              } else if (tag->name == "strong" || tag->name == "b") {
+                styled = combine_emphasis(active_style, InlineKind::bold);
+              } else {
+                styled = InlineKind::strikethrough;
+              }
+              parse_inlines_impl(inner, styled, depth + 1, out);
+            }
+            i = close->end;
+            continue;
+          }
+        }
+
+        // Strip simple structural/wrapper tags and unmatched closing tags cleanly.
+        const bool is_paired_format =
+            (tag->name == "a" || tag->name == "strong" || tag->name == "b" || tag->name == "em" || tag->name == "i" ||
+             tag->name == "code" || tag->name == "kbd" || tag->name == "del" || tag->name == "s" ||
+             tag->name == "strike");
+        if (tag->closing || (!single_char_cpp_guard && !is_paired_format)) {
+          i = tag->end;
+          continue;
+        }
+      }
+    }
+
     // Markdown link: [label](url).
     if (ch == '[' && !no_close_bracket) {
       std::size_t bracket_depth = 1;
@@ -1801,10 +2244,183 @@ struct ListMarker {
   return aligns;
 }
 
+[[nodiscard]] bool is_html_hr_line(std::string_view line) {
+  const std::string_view trimmed = trim_spaces(line);
+  if (trimmed.empty() || trimmed[0] != '<') {
+    return false;
+  }
+  const auto tag = match_html_tag(trimmed, 0);
+  return tag.has_value() && !tag->closing && tag->name == "hr" && tag->end == trimmed.size();
+}
+
+[[nodiscard]] bool is_pure_html_wrapper_line(std::string_view line) {
+  const std::string_view trimmed = trim_spaces(line);
+  if (trimmed.empty() || trimmed[0] != '<') {
+    return false;
+  }
+  std::size_t pos = 0;
+  bool saw_item = false;
+  while (pos < trimmed.size()) {
+    while (pos < trimmed.size() && is_ascii_space(trimmed[pos])) {
+      ++pos;
+    }
+    if (pos >= trimmed.size()) {
+      break;
+    }
+    if (const auto comment_end = match_html_comment(trimmed, pos); comment_end.has_value()) {
+      pos = *comment_end;
+      saw_item = true;
+      continue;
+    }
+    const auto tag = match_html_tag(trimmed, pos);
+    if (!tag.has_value() || !std::ranges::binary_search(HTML_BLOCK_WRAPPER_TAGS, std::string_view{tag->name})) {
+      return false;
+    }
+    if (tag->name.size() == 1U && !tag->closing && !tag->has_attrs && tag->uppercase_single) {
+      return false;
+    }
+    pos = tag->end;
+    saw_item = true;
+  }
+  return saw_item;
+}
+
+[[nodiscard]] bool try_skip_html_comment_block(const std::vector<std::string_view>& lines, std::size_t& idx) noexcept {
+  const std::string_view trimmed = trim_spaces(lines[idx]);
+  if (!trimmed.starts_with("<!--")) {
+    return false;
+  }
+  if (const auto end = match_html_comment(trimmed, 0); end.has_value() && is_blank_line(trimmed.substr(*end))) {
+    ++idx;
+    return true;
+  }
+  std::size_t scan = idx + 1;
+  while (scan < lines.size()) {
+    if (lines[scan].contains("-->")) {
+      idx = scan + 1;
+      return true;
+    }
+    ++scan;
+  }
+  return false;
+}
+
+[[nodiscard]] bool try_skip_html_banner_block(const std::vector<std::string_view>& lines, std::size_t& idx) {
+  const std::string_view first = trim_spaces(lines[idx]);
+  if (first.empty() || first[0] != '<') {
+    return false;
+  }
+  const auto open = match_html_tag(first, 0);
+  if (!open.has_value() || open->closing || open->self_closing) {
+    return false;
+  }
+  if (open->name != "p" && open->name != "div" && open->name != "center" && open->name != "figure" &&
+      open->name != "picture") {
+    return false;
+  }
+  if (open->name.size() == 1U && !open->has_attrs && open->uppercase_single) {
+    return false;
+  }
+
+  std::string joined;
+  constexpr std::size_t kMaxBannerLines = 32U;
+  const std::size_t limit = std::min(lines.size(), idx + kMaxBannerLines);
+  std::size_t end_line = idx;
+  bool found_close = false;
+  int depth = 0;
+
+  for (std::size_t ln = idx; ln < limit; ++ln) {
+    if (ln > idx && is_blank_line(lines[ln])) {
+      return false;
+    }
+    if (!joined.empty()) {
+      joined.push_back('\n');
+    }
+    joined.append(lines[ln]);
+
+    std::size_t scan = 0;
+    const std::string_view cur = lines[ln];
+    while (scan < cur.size()) {
+      const std::size_t lt = cur.find('<', scan);
+      if (lt == std::string_view::npos) {
+        break;
+      }
+      if (const auto comment_end = match_html_comment(cur, lt); comment_end.has_value()) {
+        scan = *comment_end;
+        continue;
+      }
+      if (const auto tag = match_html_tag(cur, lt); tag.has_value()) {
+        if (tag->name == open->name) {
+          if (tag->closing) {
+            --depth;
+            if (depth == 0) {
+              end_line = ln;
+              found_close = true;
+            }
+          } else if (!tag->self_closing) {
+            ++depth;
+          }
+        }
+        scan = tag->end;
+        continue;
+      }
+      scan = lt + 1;
+    }
+    if (found_close) {
+      break;
+    }
+  }
+  if (!found_close) {
+    return false;
+  }
+
+  // Verify the entire container contains only tags/whitespace and at least one <img> (pure hero/badge banner).
+  std::size_t pos = 0;
+  bool saw_img = false;
+  while (pos < joined.size()) {
+    const char c = joined[pos];
+    if (is_ascii_space(c) || c == '\n' || c == '\r') {
+      ++pos;
+      continue;
+    }
+    if (const auto comment_end = match_html_comment(joined, pos); comment_end.has_value()) {
+      pos = *comment_end;
+      continue;
+    }
+    const auto tag = match_html_tag(joined, pos);
+    if (!tag.has_value()) {
+      return false;
+    }
+    if (tag->name == "img") {
+      saw_img = true;
+    } else if (tag->name != "a" && tag->name != "br" &&
+               !std::ranges::binary_search(HTML_BLOCK_WRAPPER_TAGS, std::string_view{tag->name})) {
+      return false;
+    }
+    pos = tag->end;
+  }
+
+  if (!saw_img) {
+    return false;
+  }
+  idx = end_line + 1;
+  return true;
+}
+
+[[nodiscard]] bool is_whitespace_only_spans(std::span<const InlineSpan> spans) noexcept {
+  return std::ranges::all_of(spans, [](const InlineSpan& s) {
+    return s.kind == InlineKind::soft_break || s.kind == InlineKind::hard_break ||
+           (s.kind == InlineKind::text && is_blank_line(s.text));
+  });
+}
+
 [[nodiscard]] bool starts_non_paragraph_block(const std::vector<std::string_view>& lines, std::size_t idx) {
   const std::string_view line = lines[idx];
-  if (is_blank_line(line) || is_thematic_break(line) || match_atx_heading(line).has_value() ||
-      match_fence_open(line).has_value() || is_blockquote_line(line)) {
+  if (is_blank_line(line) || is_thematic_break(line) || is_html_hr_line(line) || is_pure_html_wrapper_line(line) ||
+      match_atx_heading(line).has_value() || match_fence_open(line).has_value() || is_blockquote_line(line)) {
+    return true;
+  }
+  if (std::size_t probe = idx; try_skip_html_banner_block(lines, probe)) {
     return true;
   }
   if (const auto lm = match_list_marker(line); lm.has_value() && lm->indent <= 3) {
@@ -1881,6 +2497,20 @@ struct ListMarker {
 
   while (i < lines.size()) {
     if (is_blank_line(lines[i])) {
+      ++i;
+      continue;
+    }
+
+    // HTML comments, pure hero/badge <img> blocks, <hr>, and structural wrapper lines.
+    if (try_skip_html_comment_block(lines, i) || try_skip_html_banner_block(lines, i)) {
+      continue;
+    }
+    if (is_html_hr_line(lines[i])) {
+      blocks.push_back(BlockNode{.value = ThematicBreak{}});
+      ++i;
+      continue;
+    }
+    if (is_pure_html_wrapper_line(lines[i])) {
       ++i;
       continue;
     }
@@ -2084,11 +2714,14 @@ struct ListMarker {
       if (!first_line) {
         para_text.push_back('\n');
       }
-      para_text.append(lines[i]);
+      para_text.append(trim_leading_spaces(lines[i]));
       first_line = false;
       ++i;
     }
-    blocks.push_back(BlockNode{.value = Paragraph{.spans = parse_inlines(para_text)}});
+    std::vector<InlineSpan> spans = parse_inlines(para_text);
+    if (!is_whitespace_only_spans(spans)) {
+      blocks.push_back(BlockNode{.value = Paragraph{.spans = std::move(spans)}});
+    }
   }
 
   return blocks;

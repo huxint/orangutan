@@ -18,12 +18,15 @@ namespace orangutan::vkui {
 /// Persistent UI state for the Memory & Handbook full-page view.
 struct MemoryViewState {
   ScrollState scroll{};
+  ScrollState list_scroll{};
   int scope_filter{0};
   TextEditor search_editor{true};
   bool creating_note{false};
   TextEditor title_editor{true};
   TextEditor body_editor{false};
   int new_scope_idx{0};
+  float left_width{310.0F};
+  std::string selected_note_id{};
 };
 
 /// Render the full-page SQLite FTS5 Memory & Handbook notes view.
@@ -87,6 +90,7 @@ void render_files_view(UiCtx& ctx,
 /// Persistent UI state for the Settings full-page view.
 struct SettingsViewState {
   ScrollState scroll{};
+  int active_category{0};
 };
 
 /// Host UI preference hooks and Vulkan hardware diagnostics passed into the Settings view.
