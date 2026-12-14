@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -21,15 +20,16 @@ constexpr std::uint64_t kInspectorScrollId = widget_id("inspector.scroll");
 struct TabSpec {
   InspectorTab tab;
   std::string_view label;
+  std::string_view tooltip;
 };
 
 constexpr std::array<TabSpec, 6> kInspectorTabs{{
-    {InspectorTab::coding, "Coding"},
-    {InspectorTab::handbook, "Handbook"},
-    {InspectorTab::computer, "Computer"},
-    {InspectorTab::members, "Members"},
-    {InspectorTab::files, "Files"},
-    {InspectorTab::routines, "Routines"},
+    {InspectorTab::coding, "Coding", ""},
+    {InspectorTab::handbook, "Docs", "Handbook"},
+    {InspectorTab::computer, "System", "Computer"},
+    {InspectorTab::members, "Team", "Members"},
+    {InspectorTab::files, "Files", ""},
+    {InspectorTab::routines, "Rules", "Routines"},
 }};
 
 struct BadgePalette {
@@ -220,56 +220,111 @@ void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
   trigger_toast(toast_cb, std::move(msg));
 }
 
-/// Draw a single row of proportional pill tabs inside a shared track.
-void draw_tab_row(UiCtx& ctx,
-                  Rect row_rect,
-                  std::span<const TabSpec> specs,
-                  InspectorTab active_tab,
-                  InspectorViewState& state,
-                  float font_size) {
+[[nodiscard]] Color status_dot_color(const Theme& th, AgentOnlineStatus status) noexcept {
+  switch (status) {
+    case AgentOnlineStatus::online:
+      return th.green;
+    case AgentOnlineStatus::working:
+      return th.accent;
+    case AgentOnlineStatus::waiting:
+      return th.amber;
+    case AgentOnlineStatus::idle:
+      return th.muted;
+  }
+  return th.muted;
+}
+
+void draw_avatar_status_dot(UiCtx& ctx,
+                            float cx,
+                            float cy,
+                            float avatar_size,
+                            CompanionId id,
+                            AgentOnlineStatus status,
+                            Color cutout_bg,
+                            bool animate) {
+  const float radius = avatar_size * 0.5F;
+  const float dot_r = std::clamp(avatar_size * 0.135F, 3.4F, 5.2F);
+  const float dx = cx + radius * 0.72F;
+  const float dy = cy + radius * 0.72F;
+  const Color dot_col = status_dot_color(ctx.theme, status);
+  if (animate && status == AgentOnlineStatus::working) {
+    const float pulse = 0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(id) * 1.1F);
+    ctx.dl.circle(dx, dy, dot_r + 1.5F + pulse * 1.4F, dot_col.with_alpha(0.24F * (1.0F - pulse * 0.45F)));
+  }
+  ctx.dl.circle(dx, dy, dot_r + 1.5F, cutout_bg);
+  ctx.dl.circle(dx, dy, dot_r, dot_col);
+}
+
+/// Draw a sleek single-row 6-tab inspector strip (height = 30px) with balanced optical widths.
+float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewState& state) {
   const Theme& th = ctx.theme;
-  const float seg_r = std::min(row_rect.h * 0.5F, 8.0F);
+  constexpr float kMarginX = 10.0F;
+  constexpr float kTrackH = 30.0F;
+  constexpr float kPad = 2.0F;
+  const float strip_w = std::max(120.0F, area.w - kMarginX * 2.0F);
+  const Rect track{area.x + kMarginX, y, strip_w, kTrackH};
+  constexpr float kTrackR = 10.0F;
 
-  std::vector<float> text_widths;
-  std::vector<float> weights;
-  text_widths.reserve(specs.size());
-  weights.reserve(specs.size());
-  float weight_sum = 0.0F;
-  for (const auto& sp : specs) {
-    const float tw = ctx.atlas.measure_text(sp.label, font_size, FontStyle::semibold);
-    text_widths.push_back(tw);
-    const float w = tw + 12.0F;
-    weights.push_back(w);
-    weight_sum += w;
-  }
-  if (weight_sum <= 0.0F) {
-    weight_sum = 1.0F;
+  ctx.dl.rect(track,
+              kTrackR,
+              th.tab_track,
+              th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
+              th.dark ? 1.0F : 0.0F);
+
+  const Rect inner = track.inset(kPad, kPad);
+  constexpr float kSegR = 8.0F;
+
+  float font_size = 11.2F;
+  std::array<float, kInspectorTabs.size()> label_widths{};
+  auto measure_all = [&](float fs) -> float {
+    float sum = 0.0F;
+    for (std::size_t i = 0; i < kInspectorTabs.size(); ++i) {
+      label_widths[i] = ctx.atlas.measure_text(kInspectorTabs[i].label, fs, FontStyle::semibold);
+      sum += label_widths[i];
+    }
+    return sum;
+  };
+
+  float text_sum = measure_all(font_size);
+  if (text_sum + static_cast<float>(kInspectorTabs.size()) * 8.0F > inner.w) {
+    font_size = 10.2F;
+    text_sum = measure_all(font_size);
   }
 
-  float x = row_rect.x;
-  for (std::size_t i = 0; i < specs.size(); ++i) {
-    const float seg_w = (i + 1U == specs.size()) ? std::max(1.0F, row_rect.x + row_rect.w - x)
-                                                 : (row_rect.w * (weights[i] / weight_sum));
-    const Rect seg{x, row_rect.y, seg_w, row_rect.h};
-    const bool is_active = (specs[i].tab == active_tab);
+  const float count_f = static_cast<float>(kInspectorTabs.size());
+  const float slack = inner.w - text_sum;
+  const float pad_each = slack >= 0.0F ? (slack / count_f) : 0.0F;
+  const float safe_sum = std::max(1.0F, text_sum);
+
+  float x = inner.x;
+  for (std::size_t i = 0; i < kInspectorTabs.size(); ++i) {
+    const TabSpec& sp = kInspectorTabs[i];
+    const float desired_w = (slack >= 0.0F) ? (label_widths[i] + pad_each) : (inner.w * (label_widths[i] / safe_sum));
+    const float seg_w = (i + 1U == kInspectorTabs.size()) ? std::max(1.0F, inner.x + inner.w - x) : desired_w;
+    const Rect seg{x, inner.y, seg_w, inner.h};
+    const bool is_active = (sp.tab == state.active_tab);
     const bool hovered = ctx.is_hovered(seg);
 
     if (is_active) {
-      ctx.dl.rect(seg, seg_r, th.raised, th.dark ? th.line_strong : th.line, 1.0F);
+      ctx.dl.rect(seg, kSegR, th.dark ? th.raised : th.surface, th.dark ? th.line_strong : th.line, 1.0F);
     } else if (hovered) {
-      ctx.dl.rect(seg, seg_r, th.hover.with_alpha(0.65F));
+      ctx.dl.rect(seg, kSegR, th.hover.with_alpha(0.65F));
     }
 
     const FontStyle style = is_active ? FontStyle::semibold : FontStyle::medium;
     const Color fg = is_active ? th.text : (hovered ? th.text : th.subtext);
-    const float avail_w = std::max(0.0F, seg.w - 6.0F);
-    const float drawn_w = std::min(text_widths[i], avail_w);
-    const float tx = seg.x + std::max(3.0F, (seg.w - drawn_w) * 0.5F);
-    ctx.atlas.draw_text_centered_y(ctx.dl, tx, seg.y, seg.h, specs[i].label, font_size, fg, style, avail_w, true);
+    const float avail_w = std::max(0.0F, seg.w - 4.0F);
+    const float natural_w = ctx.atlas.measure_text(sp.label, font_size, style);
+    const float drawn_w = std::min(natural_w, avail_w);
+    const float tx = seg.x + std::max(2.0F, (seg.w - drawn_w) * 0.5F);
+    ctx.atlas.draw_text_centered_y(ctx.dl, tx, seg.y, seg.h, sp.label, font_size, fg, style, avail_w, true);
 
+    if (hovered && !sp.tooltip.empty()) {
+      ctx.set_tooltip(seg, std::string{sp.tooltip});
+    }
     ctx.add_hit(
         seg,
-        [&state, next_tab = specs[i].tab]() {
+        [&state, next_tab = sp.tab]() {
           if (state.active_tab != next_tab) {
             state.active_tab = next_tab;
             state.scroll.scroll_to(0.0F, true);
@@ -278,57 +333,8 @@ void draw_tab_row(UiCtx& ctx,
         CursorKind::pointer);
     x += seg_w;
   }
-}
 
-/// Draw the 6-tab inspector strip: 1 row when wide enough, crisp 3×2 pill grid at 296px so zero labels clip.
-float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewState& state) {
-  const Theme& th = ctx.theme;
-  constexpr float kMarginX = 10.0F;
-  constexpr float kPad = 3.0F;
-  const float strip_w = std::max(120.0F, area.w - kMarginX * 2.0F);
-  const float inner_w = std::max(80.0F, strip_w - kPad * 2.0F);
-
-  float single_row_needed = 0.0F;
-  for (const auto& sp : kInspectorTabs) {
-    single_row_needed += ctx.atlas.measure_text(sp.label, 11.0F, FontStyle::semibold) + 12.0F;
-  }
-
-  if (single_row_needed <= inner_w) {
-    constexpr float kSingleH = 30.0F;
-    const Rect track{area.x + kMarginX, y, strip_w, kSingleH};
-    ctx.dl.rect(track,
-                15.0F,
-                th.tab_track,
-                th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
-                th.dark ? 1.0F : 0.0F);
-    draw_tab_row(ctx, track.inset(kPad, kPad), kInspectorTabs, state.active_tab, state, 11.0F);
-    return kSingleH;
-  }
-
-  constexpr float kRowH = 26.0F;
-  constexpr float kRowGap = 2.0F;
-  constexpr float kTwoRowH = kPad * 2.0F + kRowH * 2.0F + kRowGap;
-  const Rect track{area.x + kMarginX, y, strip_w, kTwoRowH};
-  ctx.dl.rect(track,
-              11.0F,
-              th.tab_track,
-              th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F},
-              th.dark ? 1.0F : 0.0F);
-
-  const std::span<const TabSpec> all_tabs{kInspectorTabs};
-  draw_tab_row(ctx,
-               Rect{track.x + kPad, track.y + kPad, inner_w, kRowH},
-               all_tabs.subspan(0U, 3U),
-               state.active_tab,
-               state,
-               11.5F);
-  draw_tab_row(ctx,
-               Rect{track.x + kPad, track.y + kPad + kRowH + kRowGap, inner_w, kRowH},
-               all_tabs.subspan(3U, 3U),
-               state.active_tab,
-               state,
-               11.5F);
-  return kTwoRowH;
+  return kTrackH;
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,16 +1094,9 @@ void draw_member_row(UiCtx& ctx,
       (a.status == AgentOnlineStatus::working)
           ? CompanionMood::working
           : (a.status == AgentOnlineStatus::waiting ? CompanionMood::guarding : CompanionMood::idle);
-  draw_avatar_companion(ctx,
-                        row.x + 24.0F,
-                        row.y + 24.0F,
-                        26.0F,
-                        a.id,
-                        mood,
-                        cbs.animate_companions,
-                        0.0F,
-                        true,
-                        a.status);
+  const Color member_bg = hovered ? lerp_color(th.surface, th.hover, 0.55F) : th.surface;
+  draw_avatar_companion(ctx, row.x + 24.0F, row.y + 24.0F, 26.0F, a.id, mood, cbs.animate_companions, 0.0F, false);
+  draw_avatar_status_dot(ctx, row.x + 24.0F, row.y + 24.0F, 26.0F, a.id, a.status, member_bg, cbs.animate_companions);
 
   ctx.add_hit(
       row,
@@ -1338,7 +1337,7 @@ struct RoutinesLayout {
 [[nodiscard]] RoutinesLayout
 layout_routines_tab(FontAtlas& atlas, const AgentSnapshot& snap, const InspectorViewState& state, float card_w) {
   RoutinesLayout out{};
-  const float text_w = std::max(72.0F, card_w - 102.0F);
+  const float text_w = std::max(72.0F, card_w - 106.0F);
   float card_h = 4.0F;
   if (snap.routines.empty()) {
     card_h = 56.0F;
@@ -1388,7 +1387,7 @@ void draw_routines_tab(UiCtx& ctx,
   } else {
     float ry = list_card.y + 4.0F;
     const float text_x = list_card.x + 36.0F;
-    const float text_w = std::max(72.0F, card_w - 102.0F);
+    const float text_w = std::max(72.0F, card_w - 106.0F);
     const float title_lh = ctx.atlas.line_height(12.5F, FontStyle::semibold);
     const float sub_lh = ctx.atlas.line_height(11.0F, FontStyle::regular);
 
@@ -1593,8 +1592,8 @@ void render_inspector_view(UiCtx& ctx,
   // 1. Top Right Chrome Buttons (Edit + Close ×)
   // -------------------------------------------------------------------------
   const float top_btn_y = area.y + 10.0F;
-  const Rect close_btn{area.x + area.w - 38.0F, top_btn_y, 28.0F, 28.0F};
-  const Rect edit_btn{close_btn.x - 32.0F, top_btn_y, 28.0F, 28.0F};
+  const Rect close_btn{area.x + area.w - 36.0F, top_btn_y, 26.0F, 26.0F};
+  const Rect edit_btn{close_btn.x - 30.0F, top_btn_y, 26.0F, 26.0F};
 
   draw_icon_button(
       ctx,
@@ -1610,7 +1609,7 @@ void render_inspector_view(UiCtx& ctx,
       },
       "New routine trigger",
       state.active_tab == InspectorTab::routines && state.creating_routine,
-      14.5F,
+      14.0F,
       8.0F);
 
   draw_icon_button(
@@ -1624,11 +1623,11 @@ void render_inspector_view(UiCtx& ctx,
       },
       "Close inspector",
       false,
-      14.5F,
+      14.0F,
       8.0F);
 
   // -------------------------------------------------------------------------
-  // 2. Centered Conversation Profile Header (52px Avatar + Title + Subtitle)
+  // 2. Centered Conversation Profile Header (48px Avatar + Title + Subtitle)
   // -------------------------------------------------------------------------
   const ConversationSummary* active_conv = find_active_conversation(snap);
   const std::string title =
@@ -1643,7 +1642,8 @@ void render_inspector_view(UiCtx& ctx,
     return std::string{companion_profile(snap.lead_companion).role_title};
   }();
 
-  const float av_cy = area.y + 66.0F;
+  constexpr float kAvatarSize = 48.0F;
+  const float av_cy = area.y + 52.0F;
   const bool use_channel_icon =
       (active_conv == nullptr || active_conv->kind == ConversationKind::channel || !active_conv->avatar_companion);
   if (!use_channel_icon) {
@@ -1652,46 +1652,57 @@ void render_inspector_view(UiCtx& ctx,
     draw_avatar_companion(ctx,
                           area.center_x(),
                           av_cy,
-                          52.0F,
+                          kAvatarSize,
                           cid,
                           snap.active_mood,
                           cbs.animate_companions,
                           0.0F,
-                          show_status,
-                          status_for_companion(snap, cid));
+                          false);
+    if (show_status) {
+      draw_avatar_status_dot(ctx,
+                             area.center_x(),
+                             av_cy,
+                             kAvatarSize,
+                             cid,
+                             status_for_companion(snap, cid),
+                             th.inspector,
+                             cbs.animate_companions);
+    }
   } else {
-    draw_avatar_channel(ctx, area.center_x(), av_cy, 52.0F, false);
+    draw_avatar_channel(ctx, area.center_x(), av_cy, kAvatarSize, false);
   }
 
   const float max_hdr_w = std::max(80.0F, area.w - 28.0F);
-  const float tw = std::min(ctx.atlas.measure_text(title, 15.0F, FontStyle::semibold), max_hdr_w);
+  const float title_y = av_cy + 30.0F;
+  const float tw = std::min(ctx.atlas.measure_text(title, 14.5F, FontStyle::semibold), max_hdr_w);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  area.center_x() - tw * 0.5F,
-                                 av_cy + 34.0F,
-                                 22.0F,
+                                 title_y,
+                                 20.0F,
                                  title,
-                                 15.0F,
+                                 14.5F,
                                  th.text,
                                  FontStyle::semibold,
                                  max_hdr_w,
                                  true);
 
-  const float sw = std::min(ctx.atlas.measure_text(subtitle, 12.0F, FontStyle::regular), max_hdr_w);
+  const float sub_y = title_y + 20.0F;
+  const float sw = std::min(ctx.atlas.measure_text(subtitle, 11.5F, FontStyle::regular), max_hdr_w);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  area.center_x() - sw * 0.5F,
-                                 av_cy + 56.0F,
-                                 18.0F,
+                                 sub_y,
+                                 16.0F,
                                  subtitle,
-                                 12.0F,
+                                 11.5F,
                                  th.muted,
                                  FontStyle::regular,
                                  max_hdr_w,
                                  true);
 
   // -------------------------------------------------------------------------
-  // 3. 6-Tab Segmented Strip (fits cleanly inside 296px with zero clipping)
+  // 3. Single-Row Sleek 6-Tab Strip (height = 30px, zero clipping at 296px)
   // -------------------------------------------------------------------------
-  const float tabs_y = av_cy + 84.0F;
+  const float tabs_y = sub_y + 24.0F;
   const float tabs_h = draw_inspector_tab_strip(ctx, area, tabs_y, state);
   const float div_y = tabs_y + tabs_h + 10.0F;
   ctx.dl.divider(area.x + 1.0F, div_y, area.w - 1.0F, th.line_soft, 1.0F);
@@ -1705,8 +1716,8 @@ void render_inspector_view(UiCtx& ctx,
                        std::max(40.0F, area.y + area.h - div_y - 1.0F)};
   ctx.register_scroll_region(body_rect, &state.scroll);
 
-  constexpr float kPadX = 11.0F;
-  constexpr float kPadTop = 12.0F;
+  constexpr float kPadX = 10.0F;
+  constexpr float kPadTop = 10.0F;
   constexpr float kPadBottom = 18.0F;
   const float content_x = body_rect.x + kPadX;
   const float card_w = std::max(80.0F, body_rect.w - kPadX * 2.0F);
