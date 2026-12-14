@@ -22,6 +22,7 @@
 #include "markdown_layout.hpp"
 #include "math_ast.hpp"
 #include "math_layout.hpp"
+#include "mermaid_ast.hpp"
 #include "motion.hpp"
 #include "settings_registry.hpp"
 #include "text_editor.hpp"
@@ -2532,5 +2533,222 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
     const md::DocLayout tlaid = md::layout_markdown(table_doc, style, 420.0F, measurer, cache);
     REQUIRE(tlaid.blocks.size() == 1U);
     REQUIRE_FALSE(tlaid.blocks[0]->math_glyphs.empty());
+  }
+}
+
+TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagrams, and unsupported fallback",
+          "[unit][desktop-core][mermaid]") {
+  using namespace orangutan::vkui::mermaid;
+
+  SECTION("Flowchart parses directions, shapes, quoted labels, CJK, chained/& edges, subgraphs, and ignores styles") {
+    const MermaidDiagram diag = parse_mermaid(
+        "---\n"
+        "title: Ignored frontmatter\n"
+        "---\n"
+        "%% Leading comment\n"
+        "flowchart LR\n"
+        "  subgraph core[\"核心管线 (Core)\"]\n"
+        "    api-gw([API Gateway]) --> |JSON| auth{Auth?}\n"
+        "    auth -- \"Yes\" --> worker[Worker<br/>Pool]:::highlight\n"
+        "    auth -. retry .-> api-gw\n"
+        "  end\n"
+        "  worker & audit[(SQLite DB)] ==> done(((Finished)))\n"
+        "  classDef highlight fill:#eef,stroke:#33f\n"
+        "  style done stroke-width:2px\n");
+
+    REQUIRE(diag.valid());
+    REQUIRE(diag.kind == DiagramKind::flowchart);
+    REQUIRE(diagram_badge(diag.kind) == "mermaid · flowchart");
+    const auto* fc = std::get_if<FlowchartDiagram>(&diag.data);
+    REQUIRE(fc != nullptr);
+    REQUIRE(fc->direction == FlowDirection::lr);
+    REQUIRE(fc->subgraphs.size() == 1U);
+    REQUIRE(fc->subgraphs[0].id == "core");
+    REQUIRE(fc->subgraphs[0].title == "核心管线 (Core)");
+
+    auto find_node = [&](std::string_view id) -> const FlowNode* {
+      for (const auto& n : fc->nodes) {
+        if (n.id == id) {
+          return &n;
+        }
+      }
+      return nullptr;
+    };
+
+    REQUIRE(fc->nodes.size() == 5U);
+    REQUIRE(find_node("api-gw") != nullptr);
+    REQUIRE(find_node("api-gw")->shape == NodeShape::stadium);
+    REQUIRE(find_node("api-gw")->label == "API Gateway");
+    REQUIRE(find_node("api-gw")->subgraph_id == "core");
+
+    REQUIRE(find_node("auth") != nullptr);
+    REQUIRE(find_node("auth")->shape == NodeShape::diamond);
+    REQUIRE(find_node("auth")->label == "Auth?");
+
+    REQUIRE(find_node("worker") != nullptr);
+    REQUIRE(find_node("worker")->shape == NodeShape::rect);
+    REQUIRE(find_node("worker")->label == "Worker\nPool");
+    REQUIRE(find_node("worker")->subgraph_id == "core");
+
+    REQUIRE(find_node("audit") != nullptr);
+    REQUIRE(find_node("audit")->shape == NodeShape::cylinder);
+    REQUIRE(find_node("audit")->subgraph_id.empty());
+
+    REQUIRE(find_node("done") != nullptr);
+    REQUIRE(find_node("done")->shape == NodeShape::double_circle);
+
+    REQUIRE(fc->edges.size() == 5U);
+    REQUIRE(fc->edges[0].from == "api-gw");
+    REQUIRE(fc->edges[0].to == "auth");
+    REQUIRE(fc->edges[0].label == "JSON");
+    REQUIRE(fc->edges[0].style == EdgeStyle::solid);
+
+    REQUIRE(fc->edges[1].from == "auth");
+    REQUIRE(fc->edges[1].to == "worker");
+    REQUIRE(fc->edges[1].label == "Yes");
+
+    REQUIRE(fc->edges[2].from == "auth");
+    REQUIRE(fc->edges[2].to == "api-gw");
+    REQUIRE(fc->edges[2].label == "retry");
+    REQUIRE(fc->edges[2].style == EdgeStyle::dashed);
+
+    // `&` fan-in creates both worker ==> done and audit ==> done.
+    REQUIRE(fc->edges[3].from == "worker");
+    REQUIRE(fc->edges[3].to == "done");
+    REQUIRE(fc->edges[3].style == EdgeStyle::thick);
+    REQUIRE(fc->edges[4].from == "audit");
+    REQUIRE(fc->edges[4].to == "done");
+    REQUIRE(fc->edges[4].style == EdgeStyle::thick);
+  }
+
+  SECTION("Sequence diagram parses actors, implicit participants, activations, notes, autonumber, and nested fragments") {
+    const MermaidDiagram diag = parse_mermaid(
+        "sequenceDiagram\n"
+        "  autonumber\n"
+        "  actor U as 用户\n"
+        "  participant A as Oran Agent\n"
+        "  U->>+A: Run tool\n"
+        "  alt Allowed\n"
+        "    A->>Tool: execute()\n"
+        "    Note right of Tool: Sandboxed\n"
+        "    Tool-->>A: stdout\n"
+        "  else Needs approval\n"
+        "    A->>A: pause\n"
+        "    A--xU: cancelled\n"
+        "  end\n"
+        "  A-->>-U: Done\n");
+
+    REQUIRE(diag.valid());
+    REQUIRE(diag.kind == DiagramKind::sequence);
+    REQUIRE(diagram_badge(diag.kind) == "mermaid · sequence");
+    const auto* seq = std::get_if<SequenceDiagram>(&diag.data);
+    REQUIRE(seq != nullptr);
+    REQUIRE(seq->autonumber);
+    REQUIRE(seq->participants.size() == 3U);
+    REQUIRE(seq->participants[0].is_actor);
+    REQUIRE(seq->participants[0].label == "用户");
+    REQUIRE(seq->participants[1].label == "Oran Agent");
+    REQUIRE(seq->participants[2].id == "Tool");
+
+    REQUIRE(seq->steps.size() == 7U);
+    const auto* m0 = std::get_if<SeqMessage>(&seq->steps[0]);
+    REQUIRE(m0 != nullptr);
+    REQUIRE(m0->from == 0U);
+    REQUIRE(m0->to == 1U);
+    REQUIRE(m0->number == 1U);
+    REQUIRE_FALSE(m0->dashed);
+
+    const auto* note = std::get_if<SeqNote>(&seq->steps[2]);
+    REQUIRE(note != nullptr);
+    REQUIRE(note->placement == SeqNotePlacement::right_of);
+    REQUIRE(note->p0 == 2U);
+    REQUIRE(note->text == "Sandboxed");
+
+    const auto* fail_msg = std::get_if<SeqMessage>(&seq->steps[5]);
+    REQUIRE(fail_msg != nullptr);
+    REQUIRE(fail_msg->dashed);
+    REQUIRE(fail_msg->end_arrow == ArrowHead::cross);
+
+    REQUIRE(seq->fragments.size() == 1U);
+    REQUIRE(seq->fragments[0].kind == SeqFragmentKind::alt_box);
+    REQUIRE(seq->fragments[0].label == "Allowed");
+    REQUIRE(seq->fragments[0].start_step == 1U);
+    REQUIRE(seq->fragments[0].end_step == 6U);
+    REQUIRE(seq->fragments[0].sections.size() == 1U);
+    REQUIRE(seq->fragments[0].sections[0].start_step == 4U);
+    REQUIRE(seq->fragments[0].sections[0].label == "Needs approval");
+
+    REQUIRE(seq->activations.size() == 1U);
+    REQUIRE(seq->activations[0].participant == 1U);
+    REQUIRE(seq->activations[0].start_step == 0U);
+    REQUIRE(seq->activations[0].end_step == 7U);
+  }
+
+  SECTION("State diagram parses [*], labels, descriptions, composite states, and notes") {
+    const MermaidDiagram diag = parse_mermaid(
+        "stateDiagram-v2\n"
+        "  direction LR\n"
+        "  [*] --> Idle\n"
+        "  state \"Active Run\" as Active {\n"
+        "    [*] --> Streaming\n"
+        "    Streaming --> Waiting : tool_call\n"
+        "    Waiting --> Streaming : tool_result\n"
+        "  }\n"
+        "  Idle --> Active : submit\n"
+        "  Idle : Ready for input\n"
+        "  Active --> [*] : complete\n"
+        "  note right of Idle : Low power FIFO\n");
+
+    REQUIRE(diag.valid());
+    REQUIRE(diag.kind == DiagramKind::state);
+    const auto* st = std::get_if<FlowchartDiagram>(&diag.data);
+    REQUIRE(st != nullptr);
+    REQUIRE(st->direction == FlowDirection::lr);
+    REQUIRE(st->subgraphs.size() == 1U);
+    REQUIRE(st->subgraphs[0].id == "Active");
+    REQUIRE(st->subgraphs[0].title == "Active Run");
+    // Composite state ID referenced in edges must NOT create a spurious duplicate leaf node.
+    REQUIRE(std::ranges::none_of(st->nodes, [](const FlowNode& n) { return n.id == "Active"; }));
+
+    REQUIRE(std::ranges::any_of(st->nodes, [](const FlowNode& n) { return n.shape == NodeShape::start_dot; }));
+    REQUIRE(std::ranges::any_of(st->nodes, [](const FlowNode& n) { return n.shape == NodeShape::end_bullseye; }));
+    REQUIRE(std::ranges::any_of(st->nodes, [](const FlowNode& n) {
+      return n.id == "Idle" && n.descriptions.size() == 1U && n.descriptions[0] == "Ready for input";
+    }));
+    REQUIRE(st->notes.size() == 1U);
+    REQUIRE(st->notes[0].target_id == "Idle");
+    REQUIRE(st->notes[0].text == "Low power FIFO");
+  }
+
+  SECTION("Bidirectional edges, unmatched quotes in labels, and colons in sequence URLs parse cleanly") {
+    const MermaidDiagram fc_diag = parse_mermaid("graph TD\n  A[5\" Display] <-->|sync| B{{Hub}}\n");
+    REQUIRE(fc_diag.valid());
+    const auto* fc = std::get_if<FlowchartDiagram>(&fc_diag.data);
+    REQUIRE(fc != nullptr);
+    REQUIRE(fc->nodes.size() == 2U);
+    REQUIRE(fc->nodes[0].label == "5\" Display");
+    REQUIRE(fc->nodes[1].shape == NodeShape::hexagon);
+    REQUIRE(fc->edges.size() == 1U);
+    REQUIRE(fc->edges[0].start_arrow == ArrowHead::normal);
+    REQUIRE(fc->edges[0].end_arrow == ArrowHead::normal);
+    REQUIRE(fc->edges[0].label == "sync");
+
+    const MermaidDiagram seq_diag =
+        parse_mermaid("sequenceDiagram\n  Client->>API Server: GET https://oran.local:8080/v1\n");
+    REQUIRE(seq_diag.valid());
+    const auto* seq = std::get_if<SequenceDiagram>(&seq_diag.data);
+    REQUIRE(seq != nullptr);
+    REQUIRE(seq->participants.size() == 2U);
+    REQUIRE(seq->participants[1].id == "API Server");
+    REQUIRE(std::get<SeqMessage>(seq->steps[0]).label == "GET https://oran.local:8080/v1");
+  }
+
+  SECTION("Unsupported diagram types and empty blocks return unknown for safe code-block fallback") {
+    REQUIRE_FALSE(parse_mermaid("").valid());
+    REQUIRE_FALSE(parse_mermaid("%% only comment").valid());
+    REQUIRE_FALSE(parse_mermaid("gantt\n  title Plan\n  section A\n  Task :a1, 2026-01-01, 3d").valid());
+    REQUIRE_FALSE(parse_mermaid("erDiagram\n  USER ||--o{ ORDER : places").valid());
+    REQUIRE_FALSE(parse_mermaid("pie\n  \"A\" : 40\n  \"B\" : 60").valid());
+    REQUIRE_FALSE(parse_mermaid("flowchart TD\n  %% no nodes").valid());
   }
 }
