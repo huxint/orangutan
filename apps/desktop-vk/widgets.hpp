@@ -10,6 +10,7 @@
 
 #include "desktop_model.hpp"
 #include "font_atlas.hpp"
+#include "motion.hpp"
 #include "primitives.hpp"
 #include "text_editor.hpp"
 #include "theme.hpp"
@@ -70,6 +71,7 @@ struct ScrollState {
   float max_y{0.0F};
   bool pinned_to_bottom{false};
   float hover_alpha{0.0F};
+  float velocity_y{0.0F};
 
   void set_bounds(float content_height, float viewport_height) noexcept;
   void scroll_by(float delta_y) noexcept;
@@ -109,6 +111,7 @@ struct UiCtx {
   DrawList& dl;
   FontAtlas& atlas;
   const Theme& theme;
+  MotionStore* motion{nullptr};
 
   float logical_w{0.0F};
   float logical_h{0.0F};
@@ -184,6 +187,18 @@ struct UiCtx {
 
   /// Open an external URL via the host callback if connected.
   void open_url(std::string_view url);
+
+  /// Evaluate a keyed spring-damper animation, returning target when motion is unbound.
+  [[nodiscard]] float
+  spring(std::uint64_t id, float target, SpringPreset preset = kSpringSnappy, bool snap_if_new = true) const noexcept {
+    return motion != nullptr ? motion->spring(id, target, preset, snap_if_new) : target;
+  }
+
+  /// Evaluate a keyed frame-rate-independent exponential smoother, returning target when unbound.
+  [[nodiscard]] float
+  smooth(std::uint64_t id, float target, float speed = 16.0F, bool snap_if_new = true) const noexcept {
+    return motion != nullptr ? motion->smooth(id, target, speed, snap_if_new) : target;
+  }
 };
 
 /// Draw a sleek auto-thinning draggable vertical scrollbar along the right edge of viewport.
@@ -196,7 +211,8 @@ void draw_button(UiCtx& ctx,
                  ButtonVariant variant,
                  std::function<void()> on_click,
                  std::optional<IconKind> icon = std::nullopt,
-                 bool enabled = true);
+                 bool enabled = true,
+                 std::uint64_t id = 0ULL);
 
 /// Draw a crisp square/rounded icon-only button with optional hover tooltip and active pill state.
 void draw_icon_button(UiCtx& ctx,
@@ -206,7 +222,8 @@ void draw_icon_button(UiCtx& ctx,
                       std::string_view tooltip = {},
                       bool active = false,
                       float icon_size = 16.0F,
-                      float radius = 8.0F);
+                      float radius = 8.0F,
+                      std::uint64_t id = 0ULL);
 
 /// Draw a pill-track segmented control with proportionally balanced segment widths.
 void draw_segmented_control(UiCtx& ctx,
@@ -214,10 +231,16 @@ void draw_segmented_control(UiCtx& ctx,
                             std::span<const std::string_view> labels,
                             int active_idx,
                             std::function<void(int)> on_change,
-                            float font_size = 12.5F);
+                            float font_size = 12.5F,
+                            std::uint64_t id = 0ULL);
 
 /// Draw a compact animated-style toggle switch centered at (cx, cy).
-void draw_toggle_row_switch(UiCtx& ctx, float cx, float cy, bool on, std::function<void(bool)> on_toggle);
+void draw_toggle_row_switch(UiCtx& ctx,
+                            float cx,
+                            float cy,
+                            bool on,
+                            std::function<void(bool)> on_toggle,
+                            std::uint64_t id = 0ULL);
 
 /// Draw a pill badge at (x, y) and return its rendered logical width.
 float draw_badge(UiCtx& ctx,

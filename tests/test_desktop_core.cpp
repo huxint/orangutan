@@ -4,7 +4,10 @@
 #define CATCH_CONFIG_MAIN
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -15,6 +18,7 @@
 
 #include "desktop_model.hpp"
 #include "markdown_ast.hpp"
+#include "motion.hpp"
 #include "text_editor.hpp"
 
 namespace md = orangutan::vkui::md;
@@ -1250,5 +1254,280 @@ TEST_CASE("CodingThreadView showcase trace_steps and elapsed_sec satisfy timing 
       cursor = step.done_offset_sec;
     }
     REQUIRE(t.trace_steps.back().done_offset_sec == Catch::Approx(t.elapsed_sec));
+  }
+}
+
+// ===========================================================================
+// Spring-Damper Motion Physics, MotionStore & Theme Interpolation tests
+// ===========================================================================
+
+namespace {
+
+void require_color_approx(orangutan::vkui::Color actual, orangutan::vkui::Color expected, float eps = 1e-4F) {
+  REQUIRE(actual.r == Catch::Approx(expected.r).margin(eps));
+  REQUIRE(actual.g == Catch::Approx(expected.g).margin(eps));
+  REQUIRE(actual.b == Catch::Approx(expected.b).margin(eps));
+  REQUIRE(actual.a == Catch::Approx(expected.a).margin(eps));
+}
+
+}  // namespace
+
+TEST_CASE("Spring1D presets converge cleanly with expected damping characteristics", "[unit][desktop-core][motion]") {
+  using namespace orangutan::vkui;
+
+  SECTION("kSpringSnappy exhibits slight bounded micro-overshoot (< 10%) and settles cleanly") {
+    Spring1D s;
+    s.snap(0.0F);
+    s.target = 1.0F;
+
+    float peak = 0.0F;
+    for (int frame = 0; frame < 180; ++frame) {
+      s.step(1.0F / 60.0F, kSpringSnappy);
+      peak = std::max(peak, s.value);
+    }
+
+    REQUIRE(peak > 1.005F);
+    REQUIRE(peak < 1.10F);
+    REQUIRE(s.is_settled());
+    REQUIRE(s.value == 1.0F);
+    REQUIRE(s.velocity == 0.0F);
+  }
+
+  SECTION("kSpringCrisp converges monotonically with < 0.5% overshoot") {
+    Spring1D s;
+    s.snap(0.0F);
+    s.target = 1.0F;
+
+    float prev = s.value;
+    float peak = 0.0F;
+    for (int frame = 0; frame < 180; ++frame) {
+      s.step(1.0F / 60.0F, kSpringCrisp);
+      REQUIRE(s.value >= prev - 1e-5F);
+      prev = s.value;
+      peak = std::max(peak, s.value);
+    }
+
+    REQUIRE(peak < 1.005F);
+    REQUIRE(s.is_settled());
+    REQUIRE(s.value == 1.0F);
+    REQUIRE(s.velocity == 0.0F);
+  }
+
+  SECTION("kSpringGentle converges smoothly without bounce and slower than kSpringCrisp") {
+    Spring1D gentle;
+    Spring1D crisp;
+    gentle.snap(0.0F);
+    crisp.snap(0.0F);
+    gentle.target = 1.0F;
+    crisp.target = 1.0F;
+
+    // After 100ms, crisp is further along than gentle.
+    for (int frame = 0; frame < 6; ++frame) {
+      gentle.step(1.0F / 60.0F, kSpringGentle);
+      crisp.step(1.0F / 60.0F, kSpringCrisp);
+    }
+    REQUIRE(crisp.value > gentle.value);
+
+    float peak = gentle.value;
+    for (int frame = 0; frame < 240; ++frame) {
+      gentle.step(1.0F / 60.0F, kSpringGentle);
+      peak = std::max(peak, gentle.value);
+    }
+    REQUIRE(peak < 1.005F);
+    REQUIRE(gentle.is_settled());
+    REQUIRE(gentle.value == 1.0F);
+  }
+
+  SECTION("Refresh-rate independence across 60Hz, 120Hz, and 144Hz") {
+    auto simulate_to = [](int hz, float duration_sec) {
+      Spring1D s;
+      s.snap(0.0F);
+      s.target = 100.0F;
+      const int frames = static_cast<int>(std::lround(duration_sec * static_cast<float>(hz)));
+      const float dt = 1.0F / static_cast<float>(hz);
+      for (int i = 0; i < frames; ++i) {
+        s.step(dt, kSpringSnappy);
+      }
+      return s.value;
+    };
+
+    const float v60 = simulate_to(60, 0.25F);
+    const float v120 = simulate_to(120, 0.25F);
+    const float v144 = simulate_to(144, 0.25F);
+    REQUIRE(v60 == Catch::Approx(v120).margin(0.5F));
+    REQUIRE(v120 == Catch::Approx(v144).margin(0.5F));
+  }
+}
+
+TEST_CASE("Spring1D remains unconditionally stable under large dt spikes and invalid dt values",
+          "[unit][desktop-core][motion]") {
+  using namespace orangutan::vkui;
+
+  for (const float spike_dt : {0.1F, 0.5F, 1.0F, 10.0F}) {
+    INFO("spike_dt=" << spike_dt);
+    Spring1D s;
+    s.snap(0.0F);
+    s.target = 1.0F;
+
+    // Single massive spike must stay finite and bounded (clamped to <= 0.05s).
+    s.step(spike_dt, kSpringSnappy);
+    REQUIRE(std::isfinite(s.value));
+    REQUIRE(std::isfinite(s.velocity));
+    REQUIRE(s.value > 0.0F);
+    REQUIRE(s.value < 1.15F);
+
+    // Repeated spikes still converge cleanly without numerical blowup.
+    for (int i = 0; i < 60; ++i) {
+      s.step(spike_dt, kSpringSnappy);
+      REQUIRE(std::isfinite(s.value));
+      REQUIRE(std::isfinite(s.velocity));
+      REQUIRE(s.value >= -0.2F);
+      REQUIRE(s.value <= 1.2F);
+    }
+    REQUIRE(s.is_settled());
+    REQUIRE(s.value == 1.0F);
+  }
+
+  SECTION("Non-positive and non-finite dt values are safe no-ops") {
+    Spring1D s;
+    s.snap(0.25F);
+    s.target = 1.0F;
+    s.step(0.0F, kSpringSnappy);
+    s.step(-0.016F, kSpringSnappy);
+    s.step(std::numeric_limits<float>::quiet_NaN(), kSpringSnappy);
+    s.step(std::numeric_limits<float>::infinity(), kSpringSnappy);
+    REQUIRE(s.value == 0.25F);
+    REQUIRE(s.velocity == 0.0F);
+  }
+}
+
+TEST_CASE("MotionStore handles first-frame snap, same-frame idempotency, active motion, and stale pruning",
+          "[unit][desktop-core][motion]") {
+  using namespace orangutan::vkui;
+
+  MotionStore store;
+
+  SECTION("First observation snaps when snap_if_new is true and animates when false") {
+    store.begin_frame(1.0F / 60.0F);
+    REQUIRE(store.spring(10ULL, 42.0F, kSpringSnappy, true) == 42.0F);
+    REQUIRE(store.smooth(11ULL, 1.0F, 16.0F, true) == 1.0F);
+    REQUIRE_FALSE(store.has_active_motion());
+
+    const float v_spring = store.spring(12ULL, 1.0F, kSpringGentle, false);
+    const float v_smooth = store.smooth(13ULL, 1.0F, 16.0F, false);
+    REQUIRE(v_spring > 0.0F);
+    REQUIRE(v_spring < 1.0F);
+    REQUIRE(v_smooth > 0.0F);
+    REQUIRE(v_smooth < 1.0F);
+    REQUIRE(store.has_active_motion());
+  }
+
+  SECTION("Double-calling spring or smooth within the same frame_gen does not double-step") {
+    store.begin_frame(1.0F / 60.0F);
+    REQUIRE(store.spring(1ULL, 0.0F, kSpringSnappy, true) == 0.0F);
+    REQUIRE(store.smooth(2ULL, 0.0F, 16.0F, true) == 0.0F);
+
+    store.begin_frame(1.0F / 60.0F);
+    const float s1 = store.spring(1ULL, 1.0F, kSpringSnappy);
+    const float s2 = store.spring(1ULL, 1.0F, kSpringSnappy);
+    REQUIRE(s1 > 0.0F);
+    REQUIRE(s1 == s2);
+
+    const float e1 = store.smooth(2ULL, 1.0F, 16.0F);
+    const float e2 = store.smooth(2ULL, 1.0F, 16.0F);
+    REQUIRE(e1 > 0.0F);
+    REQUIRE(e1 == e2);
+
+    // Next frame advances strictly further.
+    store.begin_frame(1.0F / 60.0F);
+    const float s3 = store.spring(1ULL, 1.0F, kSpringSnappy);
+    const float e3 = store.smooth(2ULL, 1.0F, 16.0F);
+    REQUIRE(s3 > s1);
+    REQUIRE(e3 > e1);
+  }
+
+  SECTION("Stale keys are pruned automatically while active keys are retained") {
+    store.begin_frame(1.0F / 60.0F);
+    static_cast<void>(store.spring(100ULL, 1.0F));
+    static_cast<void>(store.spring(101ULL, 2.0F));
+    static_cast<void>(store.smooth(200ULL, 1.0F));
+    static_cast<void>(store.smooth(201ULL, 2.0F));
+    REQUIRE(store.spring_count() == 2U);
+    REQUIRE(store.smooth_count() == 2U);
+
+    // Keep keys 100 and 200 alive while letting 101 and 201 go stale past kStaleFrameWindow + kPruneInterval.
+    for (std::uint64_t f = 0; f < MotionStore::kStaleFrameWindow + MotionStore::kPruneInterval; ++f) {
+      store.begin_frame(1.0F / 60.0F);
+      static_cast<void>(store.spring(100ULL, 1.0F));
+      static_cast<void>(store.smooth(200ULL, 1.0F));
+    }
+
+    REQUIRE(store.contains_spring(100ULL));
+    REQUIRE_FALSE(store.contains_spring(101ULL));
+    REQUIRE(store.contains_smooth(200ULL));
+    REQUIRE_FALSE(store.contains_smooth(201ULL));
+    REQUIRE(store.spring_count() == 1U);
+    REQUIRE(store.smooth_count() == 1U);
+  }
+}
+
+TEST_CASE("lerp_theme interpolates all Theme colors, syntax tokens, and chart_colors across endpoints and midpoint",
+          "[unit][desktop-core][motion]") {
+  using namespace orangutan::vkui;
+
+  const Theme light = light_theme();
+  const Theme dark = dark_theme();
+
+  SECTION("t=0 and t<0 match light_theme exactly; t=1 and t>1 match dark_theme exactly") {
+    const Theme at0 = lerp_theme(light, dark, 0.0F);
+    const Theme below0 = lerp_theme(light, dark, -0.5F);
+    REQUIRE_FALSE(at0.dark);
+    REQUIRE_FALSE(below0.dark);
+    require_color_approx(at0.bg, light.bg, 1e-6F);
+    require_color_approx(at0.text, light.text, 1e-6F);
+    require_color_approx(at0.accent, light.accent, 1e-6F);
+    require_color_approx(at0.syntax.keyword, light.syntax.keyword, 1e-6F);
+    require_color_approx(at0.chart_colors[0], light.chart_colors[0], 1e-6F);
+    require_color_approx(below0.bg, light.bg, 1e-6F);
+
+    const Theme at1 = lerp_theme(light, dark, 1.0F);
+    const Theme above1 = lerp_theme(light, dark, 1.5F);
+    REQUIRE(at1.dark);
+    REQUIRE(above1.dark);
+    require_color_approx(at1.bg, dark.bg, 1e-6F);
+    require_color_approx(at1.text, dark.text, 1e-6F);
+    require_color_approx(at1.accent, dark.accent, 1e-6F);
+    require_color_approx(at1.syntax.keyword, dark.syntax.keyword, 1e-6F);
+    require_color_approx(at1.chart_colors[7], dark.chart_colors[7], 1e-6F);
+    require_color_approx(above1.bg, dark.bg, 1e-6F);
+  }
+
+  SECTION("t=0.5 produces exact smooth midpoints across chrome, syntax, and chart palette") {
+    const Theme mid = lerp_theme(light, dark, 0.5F);
+    const Theme just_below_mid = lerp_theme(light, dark, 0.49F);
+    REQUIRE(mid.dark);
+    REQUIRE_FALSE(just_below_mid.dark);
+
+    require_color_approx(mid.bg, lerp_color(light.bg, dark.bg, 0.5F));
+    require_color_approx(mid.surface, lerp_color(light.surface, dark.surface, 0.5F));
+    require_color_approx(mid.raised, lerp_color(light.raised, dark.raised, 0.5F));
+    require_color_approx(mid.text, lerp_color(light.text, dark.text, 0.5F));
+    require_color_approx(mid.accent, lerp_color(light.accent, dark.accent, 0.5F));
+    require_color_approx(mid.shadow, lerp_color(light.shadow, dark.shadow, 0.5F));
+    require_color_approx(mid.chart_hatch_stripe, lerp_color(light.chart_hatch_stripe, dark.chart_hatch_stripe, 0.5F));
+    require_color_approx(mid.syntax.plain, lerp_color(light.syntax.plain, dark.syntax.plain, 0.5F));
+    require_color_approx(mid.syntax.keyword, lerp_color(light.syntax.keyword, dark.syntax.keyword, 0.5F));
+    require_color_approx(mid.syntax.string, lerp_color(light.syntax.string, dark.syntax.string, 0.5F));
+    require_color_approx(mid.syntax.preprocessor,
+                         lerp_color(light.syntax.preprocessor, dark.syntax.preprocessor, 0.5F));
+    for (std::size_t i = 0; i < mid.chart_colors.size(); ++i) {
+      require_color_approx(mid.chart_colors[i], lerp_color(light.chart_colors[i], dark.chart_colors[i], 0.5F));
+    }
+
+    // Reverse transition dark -> light respects endpoint dark flags too.
+    const Theme rev0 = lerp_theme(dark, light, 0.0F);
+    const Theme rev1 = lerp_theme(dark, light, 1.0F);
+    REQUIRE(rev0.dark);
+    REQUIRE_FALSE(rev1.dark);
   }
 }
