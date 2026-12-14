@@ -3,13 +3,16 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "agent_bridge.hpp"
 #include "desktop_model.hpp"
 #include "font_atlas.hpp"
 #include "markdown_render.hpp"
+#include "motion.hpp"
 #include "primitives.hpp"
 #include "text_editor.hpp"
 #include "theme.hpp"
@@ -21,6 +24,9 @@
 #include "widgets.hpp"
 
 namespace orangutan::vkui {
+
+/// Height in logical pixels of the custom pure-Vulkan borderless window titlebar.
+inline constexpr float kTitlebarHeight = 36.0F;
 
 /// Primary navigation destinations exposed on the leftmost icon rail.
 enum class NavView : std::uint8_t {
@@ -71,6 +77,7 @@ struct UiConfig {
   InspectorTab initial_inspector_tab{InspectorTab::coding};
   UsageRange initial_usage_range{UsageRange::d7};
   UsageMetric initial_usage_metric{UsageMetric::tokens};
+  bool palette_open{false};
   std::string gpu_name{"Vulkan"};
 };
 
@@ -96,12 +103,21 @@ public:
   }
 
   [[nodiscard]] const Theme& theme() const noexcept {
-    return dark_mode_ ? dark_ : light_;
+    return active_theme_;
   }
 
   [[nodiscard]] CursorKind desired_cursor() const noexcept {
     return desired_cursor_;
   }
+
+  /// True when a logical point lies in the draggable empty region of the custom 36px titlebar.
+  [[nodiscard]] bool is_titlebar_drag_point(float x, float y) const noexcept;
+
+  /// Wire host OS window controls and maximized state query for the borderless CSD titlebar.
+  void set_window_callbacks(std::function<void()> on_minimize,
+                            std::function<void()> on_toggle_maximize,
+                            std::function<void()> on_close,
+                            std::function<bool()> query_maximized);
 
   /// Wire host OS clipboard write (and optional read for Ctrl+V).
   void set_clipboard_callback(std::function<void(std::string_view)> on_set, std::function<std::string()> on_get = {});
@@ -124,22 +140,40 @@ public:
   void render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr);
 
 private:
+  struct PaletteEntry {
+    std::string id{};
+    std::string category{};
+    std::string title{};
+    std::string subtitle{};
+    IconKind icon{IconKind::command};
+    std::optional<CompanionId> companion{};
+    std::function<void()> action{};
+  };
+
   [[nodiscard]] TextEditor* active_editor_ptr() noexcept;
+  [[nodiscard]] bool is_window_maximized() const noexcept;
+  [[nodiscard]] std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap, std::string_view query);
   void set_focus(std::uint64_t focus_id) noexcept;
   void show_toast(std::string text, float duration_sec = 2.6F);
+  void open_command_palette();
+  void close_command_palette() noexcept;
   void submit_new_channel();
   void copy_latest_assistant_message();
   void scroll_active_view_page(float pages);
 
+  void render_titlebar(UiCtx& ctx, Rect area);
   void render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect area);
   void render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect area);
   void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
+  void render_command_palette(UiCtx& ctx, const AgentSnapshot& snap);
 
   AgentBridge& bridge_;
   Theme light_{light_theme()};
   Theme dark_{dark_theme()};
+  Theme active_theme_{light_theme()};
+  MotionStore motion_{};
   bool dark_mode_{false};
   bool animate_companions_{true};
   std::string gpu_name_{"Vulkan"};
@@ -149,6 +183,25 @@ private:
   bool inspector_visible_{true};
   float sidebar_width_{kSidebarWidth};
   float inspector_width_{kInspectorWidth};
+  int last_rail_slot_{-1};
+  float last_rail_height_{0.0F};
+
+  // Custom 36px borderless titlebar hit-test state.
+  float last_logical_w_{0.0F};
+  float last_logical_h_{0.0F};
+  Rect titlebar_search_rect_{};
+  Rect titlebar_controls_rect_{};
+
+  // Spring-animated Ctrl+K Command Palette state.
+  bool palette_open_{false};
+  TextEditor palette_editor_{true};
+  ScrollState palette_scroll_{};
+  int palette_selected_idx_{0};
+  std::string palette_last_query_{};
+  bool palette_scroll_to_selected_{false};
+  std::uint64_t palette_prev_focus_id_{kChatComposerFocusId};
+  float palette_last_mouse_x_{-1.0F};
+  float palette_last_mouse_y_{-1.0F};
 
   // Persistent view states across all 5 primary views (+ sub-modes), right inspector, and Markdown cache.
   ChatViewState chat_state_{};
@@ -203,6 +256,10 @@ private:
   std::function<void(std::string_view)> on_set_clipboard_{};
   std::function<std::string()> on_get_clipboard_{};
   std::function<void(std::string_view)> on_open_url_{};
+  std::function<void()> on_window_minimize_{};
+  std::function<void()> on_window_toggle_maximize_{};
+  std::function<void()> on_window_close_{};
+  std::function<bool()> query_window_maximized_{};
 };
 
 }  // namespace orangutan::vkui

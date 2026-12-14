@@ -2,12 +2,14 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
 #include <print>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -37,6 +39,7 @@ struct LaunchOptions {
   bool dark_mode{false};
   bool demo_mode{true};
   bool showcase{false};
+  bool palette_open{false};
   bool validate{false};
   bool help{false};
   float screenshot_time{0.0F};
@@ -68,6 +71,7 @@ void print_help() {
                "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
                "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
                "  --showcase              Populate realistic multi-agent workspace showcase state\n"
+               "  --palette               Open the Ctrl+K Command Palette on startup\n"
                "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
                "  --help, -h              Show this help");
 }
@@ -168,6 +172,8 @@ template <typename T>
       opts.demo_mode = true;
     } else if (a == "--showcase") {
       opts.showcase = true;
+    } else if (a == "--palette") {
+      opts.palette_open = true;
     } else if (a == "--validate") {
       opts.validate = true;
     } else if (a == "--dark") {
@@ -205,7 +211,8 @@ template <typename T>
       const auto parsed = parse_inspector_tab(val);
       if (!parsed) {
         std::println(stderr,
-                     "Invalid --inspector-tab '{}': expected coding|handbook|computer|members|files|routines",
+                     "Invalid --inspector-tab '{}': expected threads|context|team (or legacy "
+                     "coding|handbook|computer|members|files|routines)",
                      val);
         return false;
       }
@@ -266,8 +273,107 @@ template <typename T>
       .initial_inspector_tab = opts.inspector_tab,
       .initial_usage_range = opts.usage_range,
       .initial_usage_metric = opts.usage_metric,
+      .palette_open = opts.palette_open,
       .gpu_name = std::move(gpu_name),
   };
+}
+
+void apply_window_icon(SDL_Window* window) {
+  constexpr int kIconSize = 64;
+  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(kIconSize * kIconSize * 4), 0U);
+
+  for (int y = 0; y < kIconSize; ++y) {
+    for (int x = 0; x < kIconSize; ++x) {
+      const float px = static_cast<float>(x) + 0.5F - 32.0F;
+      const float py = static_cast<float>(y) + 0.5F - 32.0F;
+
+      // Indigo rounded squircle (#5A67D8) with 2px breathing margin
+      constexpr float kHalf = 30.0F;
+      constexpr float kCornerR = 14.0F;
+      const float qx = std::abs(px) - (kHalf - kCornerR);
+      const float qy = std::abs(py) - (kHalf - kCornerR);
+      const float d_box =
+          std::hypot(std::max(qx, 0.0F), std::max(qy, 0.0F)) + std::min(std::max(qx, qy), 0.0F) - kCornerR;
+      const float bg_cov = std::clamp(0.5F - d_box, 0.0F, 1.0F);
+      if (bg_cov <= 0.0F) {
+        continue;
+      }
+
+      // Centered crisp white geometric 'O' ring
+      const float d_ring = std::abs(std::hypot(px, py) - 14.5F) - 4.2F;
+      const float ring_cov = std::clamp(0.5F - d_ring, 0.0F, 1.0F);
+
+      const float r = 90.0F + (255.0F - 90.0F) * ring_cov;
+      const float g = 103.0F + (255.0F - 103.0F) * ring_cov;
+      const float b = 216.0F + (255.0F - 216.0F) * ring_cov;
+      const float a = 255.0F * bg_cov;
+
+      const std::size_t off = static_cast<std::size_t>((y * kIconSize + x) * 4);
+      pixels[off + 0U] = static_cast<std::uint8_t>(std::clamp(std::lround(r), 0L, 255L));
+      pixels[off + 1U] = static_cast<std::uint8_t>(std::clamp(std::lround(g), 0L, 255L));
+      pixels[off + 2U] = static_cast<std::uint8_t>(std::clamp(std::lround(b), 0L, 255L));
+      pixels[off + 3U] = static_cast<std::uint8_t>(std::clamp(std::lround(a), 0L, 255L));
+    }
+  }
+
+  SDL_Surface* icon = SDL_CreateSurfaceFrom(kIconSize, kIconSize, SDL_PIXELFORMAT_RGBA32, pixels.data(), kIconSize * 4);
+  if (icon != nullptr) {
+    static_cast<void>(SDL_SetWindowIcon(window, icon));
+    SDL_DestroySurface(icon);
+  }
+}
+
+SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area, void* data) {
+  if (win == nullptr || area == nullptr) {
+    return SDL_HITTEST_NORMAL;
+  }
+
+  int w = 0;
+  int h = 0;
+  SDL_GetWindowSize(win, &w, &h);
+  const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
+
+  if (!maximized) {
+    constexpr int kResizeMargin = 6;
+    const bool left = area->x < kResizeMargin;
+    const bool right = area->x >= w - kResizeMargin;
+    const bool top = area->y < kResizeMargin;
+    const bool bottom = area->y >= h - kResizeMargin;
+
+    if (top && left) {
+      return SDL_HITTEST_RESIZE_TOPLEFT;
+    }
+    if (top && right) {
+      return SDL_HITTEST_RESIZE_TOPRIGHT;
+    }
+    if (bottom && right) {
+      return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    }
+    if (bottom && left) {
+      return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    }
+    if (top) {
+      return SDL_HITTEST_RESIZE_TOP;
+    }
+    if (bottom) {
+      return SDL_HITTEST_RESIZE_BOTTOM;
+    }
+    if (left) {
+      return SDL_HITTEST_RESIZE_LEFT;
+    }
+    if (right) {
+      return SDL_HITTEST_RESIZE_RIGHT;
+    }
+  }
+
+  if (area->y < static_cast<int>(kTitlebarHeight)) {
+    const auto* app = static_cast<const DesktopApp*>(data);
+    if (app != nullptr && app->is_titlebar_drag_point(static_cast<float>(area->x), static_cast<float>(area->y))) {
+      return SDL_HITTEST_DRAGGABLE;
+    }
+  }
+
+  return SDL_HITTEST_NORMAL;
 }
 
 [[nodiscard]] float query_window_dpr(SDL_Window* window) noexcept {
@@ -471,13 +577,15 @@ int main(int argc, char** argv) {
   SDL_Window* window = SDL_CreateWindow("Orangutan — Agent Desktop",
                                         static_cast<int>(opts.width),
                                         static_cast<int>(opts.height),
-                                        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                            SDL_WINDOW_BORDERLESS);
   if (window == nullptr) {
     std::println(stderr, "SDL_CreateWindow failed: {}", SDL_GetError());
     SDL_Quit();
     bridge.stop();
     return 1;
   }
+  apply_window_icon(window);
   SDL_SetWindowMinimumSize(window, 960, 620);
   SDL_StartTextInput(window);
 
@@ -501,6 +609,18 @@ int main(int argc, char** argv) {
   }
 
   DesktopApp app{bridge, build_ui_config(opts, true, renderer.device_name())};
+  bool running = true;
+  app.set_window_callbacks([window]() { static_cast<void>(SDL_MinimizeWindow(window)); },
+                           [window]() {
+                             if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0) {
+                               static_cast<void>(SDL_RestoreWindow(window));
+                             } else {
+                               static_cast<void>(SDL_MaximizeWindow(window));
+                             }
+                           },
+                           [&running]() { running = false; },
+                           [window]() -> bool { return (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0; });
+  static_cast<void>(SDL_SetWindowHitTest(window, window_hit_test, &app));
   app.set_clipboard_callback(
       [](std::string_view text) {
         const std::string nul_terminated{text};
@@ -524,13 +644,13 @@ int main(int argc, char** argv) {
     SystemCursors cursors;
     DrawList dl;
     auto last_tick = std::chrono::steady_clock::now();
-    bool running = true;
 
     while (running) {
       SDL_Event ev{};
       while (SDL_PollEvent(&ev)) {
         switch (ev.type) {
           case SDL_EVENT_QUIT:
+          case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             running = false;
             break;
           case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -593,6 +713,12 @@ int main(int argc, char** argv) {
       const auto now = std::chrono::steady_clock::now();
       const float dt = std::min(0.05F, std::chrono::duration<float>(now - last_tick).count());
       last_tick = now;
+
+      if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0) {
+        SDL_Delay(16);
+        continue;
+      }
+
       app.tick(dt);
 
       int lw = static_cast<int>(opts.width);
@@ -604,10 +730,10 @@ int main(int argc, char** argv) {
       app.render(dl, atlas, static_cast<float>(lw), static_cast<float>(lh), dpr);
       cursors.apply(app.desired_cursor());
       renderer.render_frame(dl, atlas, app.theme().bg);
-      SDL_Delay(12);
     }
   }
 
+  static_cast<void>(SDL_SetWindowHitTest(window, nullptr, nullptr));
   SDL_StopTextInput(window);
   renderer.shutdown();
   SDL_DestroyWindow(window);

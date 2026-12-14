@@ -18,6 +18,21 @@ namespace {
 
 constexpr float kShellRailWidth = 52.0F;
 constexpr float kHeaderBarHeight = 48.0F;
+constexpr float kTitlebarResizeMargin = 6.0F;
+
+constexpr std::uint64_t kThemeTransitionId = widget_id("app.theme_t");
+constexpr std::uint64_t kRailActiveYId = widget_id("rail.active_y");
+constexpr std::uint64_t kSidebarOpenId = widget_id("shell.sidebar_open");
+constexpr std::uint64_t kInspectorOpenId = widget_id("shell.inspector_open");
+constexpr std::uint64_t kSidebarWidthId = widget_id("shell.sidebar_width");
+constexpr std::uint64_t kInspectorWidthId = widget_id("shell.inspector_width");
+constexpr std::uint64_t kViewEnterId = widget_id("shell.view_enter");
+constexpr std::uint64_t kHubBodyEnterId = widget_id("shell.hub_body_enter");
+
+constexpr std::uint64_t kPaletteOpenId = widget_id("palette.open");
+constexpr std::uint64_t kPaletteSelYId = widget_id("palette.sel_y");
+constexpr std::uint64_t kPaletteSearchFocusId = widget_id("palette.search");
+constexpr std::uint64_t kPaletteScrollId = widget_id("palette.scroll");
 
 constexpr std::uint64_t kSidebarScrollId = widget_id("shell.sidebar.scroll");
 constexpr std::uint64_t kSidebarSearchFocusId = widget_id("shell.sidebar.search");
@@ -25,9 +40,7 @@ constexpr std::uint64_t kSidebarNewChannelFocusId = widget_id("shell.sidebar.new
 constexpr std::uint64_t kSidebarSplitterId = widget_id("shell.splitter.sidebar");
 constexpr std::uint64_t kInspectorSplitterId = widget_id("shell.splitter.inspector");
 
-constexpr std::uint64_t kMemorySearchFocusId = widget_id("view.memory.search");
 constexpr std::uint64_t kMemoryNewTitleFocusId = widget_id("view.memory.new_title");
-constexpr std::uint64_t kFilesFilterFocusId = widget_id("view.files.filter");
 constexpr std::uint64_t kTasksNewTitleFocusId = widget_id("view.tasks.new_title");
 constexpr std::uint64_t kRoutineNewTitleFocusId = widget_id("view.routines.new_title");
 
@@ -59,6 +72,26 @@ constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
     return current == NavView::files || current == NavView::memory;
   }
   return current == item;
+}
+
+[[nodiscard]] int rail_slot_for_view(NavView view) noexcept {
+  switch (view) {
+    case NavView::chat:
+      return 0;
+    case NavView::tasks:
+    case NavView::routines:
+      return 1;
+    case NavView::agents:
+      return 2;
+    case NavView::usage:
+      return 3;
+    case NavView::files:
+    case NavView::memory:
+      return 4;
+    case NavView::settings:
+      return 5;
+  }
+  return 0;
 }
 
 [[nodiscard]] std::string_view compact_sidebar_title(const ConversationSummary& conv) noexcept {
@@ -107,6 +140,18 @@ constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
   const auto found =
       std::ranges::search(haystack, needle, [](char a, char b) noexcept { return ascii_lower(a) == ascii_lower(b); });
   return !found.empty();
+}
+
+[[nodiscard]] bool istarts_with(std::string_view haystack, std::string_view prefix) noexcept {
+  if (prefix.empty()) {
+    return true;
+  }
+  if (prefix.size() > haystack.size()) {
+    return false;
+  }
+  return std::ranges::equal(haystack.substr(0U, prefix.size()), prefix, [](char a, char b) noexcept {
+    return ascii_lower(a) == ascii_lower(b);
+  });
 }
 
 [[nodiscard]] std::string trim_copy(std::string_view sv) {
@@ -195,16 +240,21 @@ void draw_circle_chrome_button(UiCtx& ctx,
   const bool pressed = hovered && ctx.mouse_down;
   const float r = std::min(rect.w, rect.h) * 0.5F;
 
-  Color fg = th.subtext;
-  if (active) {
-    const Color bg = pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft;
-    ctx.dl.rect(rect, r, bg, th.accent_line, 1.0F);
-    fg = th.accent;
-  } else if (hovered || pressed) {
-    ctx.dl.rect(rect, r, pressed ? th.panel : th.hover);
-    fg = th.text;
+  const std::uint64_t base_id = widget_id(tooltip.empty() ? "chrome.btn" : tooltip, static_cast<std::uint64_t>(icon));
+  const float hover_t = ctx.smooth(widget_id("chrome.hov", base_id), hovered ? 1.0F : 0.0F, 18.0F);
+  const float press_t = ctx.smooth(widget_id("chrome.prs", base_id), pressed ? 1.0F : 0.0F, 28.0F);
+  const float active_t = ctx.smooth(widget_id("chrome.act", base_id), active ? 1.0F : 0.0F, 18.0F);
+
+  const Color idle_bg = lerp_color(lerp_color(th.hover.with_alpha(0.0F), th.hover, hover_t), th.panel, press_t);
+  const Color active_bg = lerp_color(th.accent_soft, lerp_color(th.accent_soft, th.accent, 0.12F), press_t);
+  const Color bg = lerp_color(idle_bg, active_bg, active_t);
+  const Color border = th.accent_line.with_alpha(active_t);
+  const float border_w = active_t > 0.01F ? 1.0F : 0.0F;
+  if (bg.a > 0.005F || border_w > 0.0F) {
+    ctx.dl.rect(rect, r, bg, border, border_w);
   }
 
+  const Color fg = lerp_color(lerp_color(th.subtext, th.text, std::max(hover_t, press_t)), th.accent, active_t);
   ctx.dl.icon(icon, rect.center_x(), rect.center_y(), 14.0F, fg);
   if (hovered && !tooltip.empty()) {
     ctx.set_tooltip(rect, std::string{tooltip});
@@ -282,27 +332,81 @@ struct ChatPaneWidths {
 // ---------------------------------------------------------------------------
 
 DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
-    : bridge_(bridge), dark_mode_(cfg.dark_mode), animate_companions_(cfg.animate_companions),
-      gpu_name_(std::move(cfg.gpu_name)), view_(cfg.initial_view), inspector_visible_(cfg.inspector_visible) {
+    : bridge_(bridge), active_theme_(cfg.dark_mode ? dark_ : light_), dark_mode_(cfg.dark_mode),
+      animate_companions_(cfg.animate_companions), gpu_name_(std::move(cfg.gpu_name)), view_(cfg.initial_view),
+      inspector_visible_(cfg.inspector_visible), palette_open_(cfg.palette_open) {
   inspector_state_.active_tab = cfg.initial_inspector_tab;
   chat_state_.inspector_open = cfg.inspector_visible;
   usage_state_.range = cfg.initial_usage_range;
   usage_state_.metric = cfg.initial_usage_metric;
-  active_focus_id_ = (view_ == NavView::chat) ? kChatComposerFocusId : 0ULL;
+  active_focus_id_ = palette_open_ ? kPaletteSearchFocusId : ((view_ == NavView::chat) ? kChatComposerFocusId : 0ULL);
+
+  motion_.snap_spring(kThemeTransitionId, dark_mode_ ? 1.0F : 0.0F);
+  motion_.snap_spring(kSidebarOpenId, sidebar_visible_ ? 1.0F : 0.0F);
+  motion_.snap_spring(kInspectorOpenId, inspector_visible_ ? 1.0F : 0.0F);
+  motion_.snap_spring(kSidebarWidthId, sidebar_width_);
+  motion_.snap_spring(kInspectorWidthId, inspector_width_);
+  motion_.snap_spring(kViewEnterId, 1.0F);
+  motion_.snap_spring(kHubBodyEnterId, 1.0F);
+  motion_.snap_spring(kPaletteOpenId, palette_open_ ? 1.0F : 0.0F);
+  motion_.snap_spring(kPaletteSelYId, 0.0F);
 }
 
 void DesktopApp::set_view(NavView v) noexcept {
   if (view_ == v) {
     return;
   }
+  const int prev_slot = rail_slot_for_view(view_);
+  const int next_slot = rail_slot_for_view(v);
   view_ = v;
   active_drag_id_ = 0ULL;
   drag_started_during_press_ = false;
-  if (v == NavView::chat) {
-    active_focus_id_ = kChatComposerFocusId;
+  if (prev_slot != next_slot) {
+    motion_.snap_spring(kViewEnterId, 0.0F);
   } else {
-    active_focus_id_ = 0ULL;
+    motion_.snap_spring(kHubBodyEnterId, 0.0F);
   }
+  if (!palette_open_) {
+    active_focus_id_ = (v == NavView::chat) ? kChatComposerFocusId : 0ULL;
+  }
+}
+
+bool DesktopApp::is_window_maximized() const noexcept {
+  return query_window_maximized_ ? query_window_maximized_() : false;
+}
+
+bool DesktopApp::is_titlebar_drag_point(float x, float y) const noexcept {
+  if (palette_open_ || y < 0.0F || y >= kTitlebarHeight) {
+    return false;
+  }
+  if (last_logical_w_ > 0.0F && (x < 0.0F || x >= last_logical_w_)) {
+    return false;
+  }
+  if (!is_window_maximized()) {
+    if (y < kTitlebarResizeMargin || x < kTitlebarResizeMargin) {
+      return false;
+    }
+    if (last_logical_w_ > 0.0F && x >= last_logical_w_ - kTitlebarResizeMargin) {
+      return false;
+    }
+  }
+  if (titlebar_search_rect_.w > 0.0F && titlebar_search_rect_.contains(x, y)) {
+    return false;
+  }
+  if (titlebar_controls_rect_.w > 0.0F && titlebar_controls_rect_.contains(x, y)) {
+    return false;
+  }
+  return true;
+}
+
+void DesktopApp::set_window_callbacks(std::function<void()> on_minimize,
+                                      std::function<void()> on_toggle_maximize,
+                                      std::function<void()> on_close,
+                                      std::function<bool()> query_maximized) {
+  on_window_minimize_ = std::move(on_minimize);
+  on_window_toggle_maximize_ = std::move(on_toggle_maximize);
+  on_window_close_ = std::move(on_close);
+  query_window_maximized_ = std::move(query_maximized);
 }
 
 void DesktopApp::set_clipboard_callback(std::function<void(std::string_view)> on_set,
@@ -327,7 +431,244 @@ void DesktopApp::show_toast(std::string text, float duration_sec) {
   toast_timer_ = std::max(duration_sec, 0.5F);
 }
 
+void DesktopApp::open_command_palette() {
+  if (!palette_open_) {
+    palette_prev_focus_id_ = active_focus_id_;
+  }
+  palette_open_ = true;
+  palette_editor_.clear();
+  palette_last_query_.clear();
+  palette_selected_idx_ = 0;
+  palette_scroll_.scroll_to(0.0F, true);
+  palette_scroll_to_selected_ = false;
+  motion_.snap_spring(kPaletteSelYId, 0.0F);
+  active_focus_id_ = kPaletteSearchFocusId;
+  active_drag_id_ = 0ULL;
+  drag_started_during_press_ = false;
+}
+
+void DesktopApp::close_command_palette() noexcept {
+  if (!palette_open_) {
+    return;
+  }
+  palette_open_ = false;
+  palette_scroll_to_selected_ = false;
+  if (active_focus_id_ == kPaletteSearchFocusId) {
+    if (palette_prev_focus_id_ != 0ULL && palette_prev_focus_id_ != kPaletteSearchFocusId) {
+      active_focus_id_ = palette_prev_focus_id_;
+    } else {
+      active_focus_id_ = (view_ == NavView::chat) ? kChatComposerFocusId : 0ULL;
+    }
+  }
+}
+
+std::vector<DesktopApp::PaletteEntry> DesktopApp::build_palette_entries(const AgentSnapshot& snap,
+                                                                        std::string_view query) {
+  std::vector<PaletteEntry> raw;
+  raw.reserve(32U + snap.conversations.size() + snap.coding_threads.size());
+
+  auto push_if_match = [&raw, query](PaletteEntry entry, std::string_view extra_match = {}) {
+    if (query.empty() || icontains(entry.title, query) || icontains(entry.subtitle, query) ||
+        icontains(entry.category, query) || (!extra_match.empty() && icontains(extra_match, query))) {
+      raw.push_back(std::move(entry));
+    }
+  };
+
+  // 1. Primary & Secondary Views
+  struct ViewEntrySpec {
+    NavView view;
+    std::string_view title;
+    std::string_view subtitle;
+    IconKind icon;
+  };
+  constexpr std::array<ViewEntrySpec, 8> kViewSpecs{{
+      {.view = NavView::chat, .title = "Chats", .subtitle = "Ctrl+1", .icon = IconKind::rail_chats},
+      {.view = NavView::tasks, .title = "Tasks", .subtitle = "Ctrl+2", .icon = IconKind::rail_tasks},
+      {.view = NavView::routines, .title = "Routines", .subtitle = "Tasks · Routines", .icon = IconKind::rail_routines},
+      {.view = NavView::agents, .title = "Agents", .subtitle = "Ctrl+3", .icon = IconKind::rail_agents},
+      {.view = NavView::usage, .title = "Usage", .subtitle = "Ctrl+4", .icon = IconKind::rail_usage},
+      {.view = NavView::files, .title = "Files", .subtitle = "Ctrl+5", .icon = IconKind::rail_files},
+      {.view = NavView::memory, .title = "Memory", .subtitle = "Files · Memory", .icon = IconKind::rail_memory},
+      {.view = NavView::settings, .title = "Settings", .subtitle = "Ctrl+,", .icon = IconKind::rail_settings},
+  }};
+  for (const ViewEntrySpec& vs : kViewSpecs) {
+    push_if_match(PaletteEntry{
+        .id = std::format("view.{}", static_cast<int>(vs.view)),
+        .category = "View",
+        .title = std::string{vs.title},
+        .subtitle = std::string{vs.subtitle},
+        .icon = vs.icon,
+        .companion = std::nullopt,
+        .action = [this, next = vs.view]() { set_view(next); },
+    });
+  }
+
+  // 2. Quick Actions
+  push_if_match(
+      PaletteEntry{
+          .id = "action.theme",
+          .category = "Action",
+          .title = dark_mode_ ? "Switch to Light theme" : "Switch to Dark theme",
+          .subtitle = "Ctrl+Shift+T",
+          .icon = dark_mode_ ? IconKind::sun : IconKind::moon,
+          .companion = std::nullopt,
+          .action =
+              [this]() {
+                dark_mode_ = !dark_mode_;
+                show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+              },
+      },
+      "appearance dark light mode color");
+
+  push_if_match(
+      PaletteEntry{
+          .id = "action.inspector",
+          .category = "Action",
+          .title = "Toggle Right Inspector",
+          .subtitle = "Ctrl+I",
+          .icon = IconKind::sidebar_right,
+          .companion = std::nullopt,
+          .action =
+              [this]() {
+                if (view_ != NavView::chat) {
+                  set_view(NavView::chat);
+                  inspector_visible_ = true;
+                } else {
+                  inspector_visible_ = !inspector_visible_;
+                }
+                chat_state_.inspector_open = inspector_visible_;
+                active_drag_id_ = 0ULL;
+              },
+      },
+      "panel threads context team");
+
+  push_if_match(
+      PaletteEntry{
+          .id = "action.sidebar",
+          .category = "Action",
+          .title = "Toggle Chats Sidebar",
+          .subtitle = "Ctrl+B",
+          .icon = IconKind::rail_chats,
+          .companion = std::nullopt,
+          .action =
+              [this]() {
+                if (view_ != NavView::chat) {
+                  set_view(NavView::chat);
+                  sidebar_visible_ = true;
+                } else {
+                  sidebar_visible_ = !sidebar_visible_;
+                }
+                active_drag_id_ = 0ULL;
+              },
+      },
+      "panel conversations rooms channels");
+
+  // 3. Conversations & Companions
+  for (const ConversationSummary& conv : snap.conversations) {
+    std::string role_hint = conv.subtitle;
+    if (conv.avatar_companion.has_value()) {
+      const CompanionProfile& prof = companion_profile(*conv.avatar_companion);
+      if (role_hint.empty()) {
+        role_hint = std::string{prof.role_title};
+      }
+    }
+    const IconKind conv_icon = (conv.kind == ConversationKind::channel) ? IconKind::hash : IconKind::chat;
+    push_if_match(
+        PaletteEntry{
+            .id = "conv." + conv.id,
+            .category = (conv.kind == ConversationKind::employee_dm) ? "Agent" : "Chat",
+            .title = std::string{compact_sidebar_title(conv)},
+            .subtitle = role_hint,
+            .icon = conv_icon,
+            .companion = conv.avatar_companion,
+            .action =
+                [this, cid = conv.id]() {
+                  bridge_.select_conversation(cid);
+                  bridge_.mark_conversation_read(cid);
+                  set_view(NavView::chat);
+                  active_focus_id_ = kChatComposerFocusId;
+                },
+        },
+        conv.title);
+  }
+
+  // 4. Coding Threads
+  for (const CodingThreadView& thread : snap.coding_threads) {
+    const std::string sub = !thread.pr_tag.empty() ? thread.pr_tag : thread.model_label;
+    push_if_match(
+        PaletteEntry{
+            .id = "thread." + thread.id,
+            .category = "Thread",
+            .title = thread.title,
+            .subtitle = sub,
+            .icon = IconKind::git_branch,
+            .companion = thread.assignee,
+            .action =
+                [this, tid = thread.id]() {
+                  tasks_state_.selected_thread_id = tid;
+                  set_view(NavView::tasks);
+                },
+        },
+        thread.summary);
+  }
+
+  // 5. Workspace Files (top matching entries so the palette stays focused and fast)
+  const std::size_t max_files = query.empty() ? 5U : 12U;
+  std::size_t files_added = 0U;
+  for (const WorkspaceFileEntry& file : snap.workspace_files) {
+    if (file.is_dir) {
+      continue;
+    }
+    if (!query.empty() && !icontains(file.name, query) && !icontains(file.rel_path, query) &&
+        !icontains("File", query)) {
+      continue;
+    }
+    raw.push_back(PaletteEntry{
+        .id = "file." + file.rel_path,
+        .category = "File",
+        .title = file.name,
+        .subtitle = file.rel_path,
+        .icon = IconKind::file_code,
+        .companion = std::nullopt,
+        .action =
+            [this, rel = file.rel_path]() {
+              files_state_.selected_path = rel;
+              files_state_.cached_path.clear();
+              files_state_.preview_scroll.scroll_to(0.0F, true);
+              set_view(NavView::files);
+            },
+    });
+    ++files_added;
+    if (files_added >= max_files) {
+      break;
+    }
+  }
+
+  if (!query.empty()) {
+    auto rank_entry = [query](const PaletteEntry& e) noexcept -> int {
+      if (istarts_with(e.title, query)) {
+        return 0;
+      }
+      if (icontains(e.title, query)) {
+        return 1;
+      }
+      if (icontains(e.subtitle, query)) {
+        return 2;
+      }
+      return 3;
+    };
+    std::ranges::stable_sort(raw, [&rank_entry](const PaletteEntry& a, const PaletteEntry& b) noexcept {
+      return rank_entry(a) < rank_entry(b);
+    });
+  }
+
+  return raw;
+}
+
 TextEditor* DesktopApp::active_editor_ptr() noexcept {
+  if (palette_open_) {
+    return &palette_editor_;
+  }
   if (active_focus_id_ == 0ULL) {
     return nullptr;
   }
@@ -516,80 +857,122 @@ void DesktopApp::on_paste(std::string_view utf8) {
 void DesktopApp::on_key_down(const KeyEvent& ev) {
   shift_down_ = ev.shift;
 
-  // 1. Global Navigation & Workspace Shortcuts
-  if (ev.ctrl && !ev.alt) {
+  // 0. Global Ctrl+K Command Palette toggle and Ctrl+Shift+T theme crossfade
+  if (ev.ctrl && !ev.alt && ev.code == KeyCode::character) {
     const char c = ascii_lower(ev.ch);
-    if (!ev.shift && ev.code == KeyCode::character) {
-      switch (c) {
-        case '1':
-          set_view(NavView::chat);
-          return;
-        case '2':
-          set_view(NavView::tasks);
-          return;
-        case '3':
-          set_view(NavView::agents);
-          return;
-        case '4':
-          set_view(NavView::usage);
-          return;
-        case '5':
-          set_view(NavView::files);
-          return;
-        case '6':
-        case ',':
-          set_view(NavView::settings);
-          return;
-        case 'b':
-          if (view_ != NavView::chat) {
-            set_view(NavView::chat);
-            sidebar_visible_ = true;
-          } else {
-            sidebar_visible_ = !sidebar_visible_;
-            active_drag_id_ = 0ULL;
-          }
-          return;
-        case 'i':
-          if (view_ != NavView::chat) {
-            set_view(NavView::chat);
-            inspector_visible_ = true;
-          } else {
-            inspector_visible_ = !inspector_visible_;
-            active_drag_id_ = 0ULL;
-          }
-          chat_state_.inspector_open = inspector_visible_;
-          return;
-        case 'k':
-          if (view_ == NavView::memory) {
-            active_focus_id_ = kMemorySearchFocusId;
-          } else if (view_ == NavView::files) {
-            active_focus_id_ = kFilesFilterFocusId;
-          } else {
-            set_view(NavView::chat);
-            sidebar_visible_ = true;
-            sidebar_search_open_ = true;
-            creating_channel_ = false;
-            active_focus_id_ = kSidebarSearchFocusId;
-          }
-          return;
-        case 'f':
-          if (view_ == NavView::chat) {
-            chat_state_.search_open = true;
-            active_focus_id_ = kChatSearchFocusId;
-            return;
-          }
-          break;
-        default:
-          break;
+    if (!ev.shift && c == 'k') {
+      if (palette_open_) {
+        close_command_palette();
+      } else {
+        open_command_palette();
       }
+      return;
     }
-    if (ev.shift && ev.code == KeyCode::character) {
-      if (c == 't') {
-        dark_mode_ = !dark_mode_;
-        show_toast(dark_mode_ ? "Dark mode" : "Light mode");
-        return;
+    if (ev.shift && c == 't') {
+      dark_mode_ = !dark_mode_;
+      show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+      return;
+    }
+  }
+
+  // 0b. Modal Command Palette keyboard navigation (captures Up/Down/Tab/Enter/Esc)
+  if (palette_open_) {
+    if (ev.code == KeyCode::escape) {
+      close_command_palette();
+      return;
+    }
+    if (ev.code == KeyCode::up || ev.code == KeyCode::down || ev.code == KeyCode::enter || ev.code == KeyCode::tab) {
+      const AgentSnapshot snap = bridge_.snapshot();
+      const std::string q = trim_copy(palette_editor_.text());
+      std::vector<PaletteEntry> entries = build_palette_entries(snap, q);
+      const int n = static_cast<int>(entries.size());
+      if (n > 0) {
+        palette_selected_idx_ = std::clamp(palette_selected_idx_, 0, n - 1);
+        if (ev.code == KeyCode::up || (ev.code == KeyCode::tab && ev.shift)) {
+          palette_selected_idx_ = (palette_selected_idx_ - 1 + n) % n;
+          palette_scroll_to_selected_ = true;
+          return;
+        }
+        if (ev.code == KeyCode::down || (ev.code == KeyCode::tab && !ev.shift)) {
+          palette_selected_idx_ = (palette_selected_idx_ + 1) % n;
+          palette_scroll_to_selected_ = true;
+          return;
+        }
+        if (ev.code == KeyCode::enter) {
+          std::function<void()> act = std::move(entries[static_cast<std::size_t>(palette_selected_idx_)].action);
+          close_command_palette();
+          if (act) {
+            act();
+          }
+          return;
+        }
       }
-      if (c == 'c') {
+      return;
+    }
+    if (ev.code == KeyCode::page_up) {
+      palette_scroll_.scroll_by(-180.0F);
+      return;
+    }
+    if (ev.code == KeyCode::page_down) {
+      palette_scroll_.scroll_by(180.0F);
+      return;
+    }
+  } else {
+    // 1. Global Navigation & Workspace Shortcuts
+    if (ev.ctrl && !ev.alt) {
+      const char c = ascii_lower(ev.ch);
+      if (!ev.shift && ev.code == KeyCode::character) {
+        switch (c) {
+          case '1':
+            set_view(NavView::chat);
+            return;
+          case '2':
+            set_view(NavView::tasks);
+            return;
+          case '3':
+            set_view(NavView::agents);
+            return;
+          case '4':
+            set_view(NavView::usage);
+            return;
+          case '5':
+            set_view(NavView::files);
+            return;
+          case '6':
+          case ',':
+            set_view(NavView::settings);
+            return;
+          case 'b':
+            if (view_ != NavView::chat) {
+              set_view(NavView::chat);
+              sidebar_visible_ = true;
+            } else {
+              sidebar_visible_ = !sidebar_visible_;
+              active_drag_id_ = 0ULL;
+            }
+            return;
+          case 'i':
+            if (view_ != NavView::chat) {
+              set_view(NavView::chat);
+              inspector_visible_ = true;
+            } else {
+              inspector_visible_ = !inspector_visible_;
+              active_drag_id_ = 0ULL;
+            }
+            chat_state_.inspector_open = inspector_visible_;
+            return;
+          case 'f':
+            if (view_ == NavView::chat) {
+              chat_state_.search_open = true;
+              active_focus_id_ = kChatSearchFocusId;
+              return;
+            }
+            break;
+          default:
+            break;
+        }
+      }
+      if (ev.shift && ev.code == KeyCode::character && c == 'c') {
         if (TextEditor* ed = active_editor_ptr(); ed != nullptr && ed->has_selection()) {
           if (on_set_clipboard_) {
             on_set_clipboard_(ed->selected_text());
@@ -601,73 +984,73 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         return;
       }
     }
-  }
 
-  // 2. Escape: Layered dismissal of transient overlays / search / reply / active turn
-  if (ev.code == KeyCode::escape) {
-    if (view_ == NavView::chat) {
-      if (chat_state_.quick_prompt_menu_open) {
-        chat_state_.quick_prompt_menu_open = false;
+    // 2. Escape: Layered dismissal of transient overlays / search / reply / active turn
+    if (ev.code == KeyCode::escape) {
+      if (view_ == NavView::chat) {
+        if (chat_state_.quick_prompt_menu_open) {
+          chat_state_.quick_prompt_menu_open = false;
+          return;
+        }
+        if (chat_state_.search_open) {
+          chat_state_.search_open = false;
+          chat_state_.search_editor.clear();
+          active_focus_id_ = kChatComposerFocusId;
+          return;
+        }
+        if (creating_channel_) {
+          creating_channel_ = false;
+          new_channel_editor_.clear();
+          active_focus_id_ = kChatComposerFocusId;
+          return;
+        }
+        if (sidebar_search_open_) {
+          sidebar_search_open_ = false;
+          sidebar_search_editor_.clear();
+          active_focus_id_ = kChatComposerFocusId;
+          return;
+        }
+        if (!chat_state_.replying_to_sender.empty() || !chat_state_.replying_to_text.empty()) {
+          chat_state_.replying_to_sender.clear();
+          chat_state_.replying_to_text.clear();
+          return;
+        }
+        if (inspector_visible_ && inspector_state_.creating_routine) {
+          inspector_state_.creating_routine = false;
+          inspector_state_.new_routine_title.clear();
+          inspector_state_.new_routine_trigger.clear();
+          active_focus_id_ = kChatComposerFocusId;
+          return;
+        }
+      } else if (view_ == NavView::agents && agents_state_.editing_agent.has_value()) {
+        agents_state_.editing_agent.reset();
+        return;
+      } else if (view_ == NavView::tasks && tasks_state_.creating_task) {
+        tasks_state_.creating_task = false;
+        return;
+      } else if (view_ == NavView::memory && memory_state_.creating_note) {
+        memory_state_.creating_note = false;
+        return;
+      } else if (view_ == NavView::routines && routines_state_.creating_routine) {
+        routines_state_.creating_routine = false;
         return;
       }
-      if (chat_state_.search_open) {
-        chat_state_.search_open = false;
-        chat_state_.search_editor.clear();
-        active_focus_id_ = kChatComposerFocusId;
-        return;
+      if (bridge_.snapshot().busy) {
+        bridge_.stop_active_turn();
+        show_toast("Stopping active turn…");
       }
-      if (creating_channel_) {
-        creating_channel_ = false;
-        new_channel_editor_.clear();
-        active_focus_id_ = kChatComposerFocusId;
-        return;
-      }
-      if (sidebar_search_open_) {
-        sidebar_search_open_ = false;
-        sidebar_search_editor_.clear();
-        active_focus_id_ = kChatComposerFocusId;
-        return;
-      }
-      if (!chat_state_.replying_to_sender.empty() || !chat_state_.replying_to_text.empty()) {
-        chat_state_.replying_to_sender.clear();
-        chat_state_.replying_to_text.clear();
-        return;
-      }
-      if (inspector_visible_ && inspector_state_.creating_routine) {
-        inspector_state_.creating_routine = false;
-        inspector_state_.new_routine_title.clear();
-        inspector_state_.new_routine_trigger.clear();
-        active_focus_id_ = kChatComposerFocusId;
-        return;
-      }
-    } else if (view_ == NavView::agents && agents_state_.editing_agent.has_value()) {
-      agents_state_.editing_agent.reset();
-      return;
-    } else if (view_ == NavView::tasks && tasks_state_.creating_task) {
-      tasks_state_.creating_task = false;
-      return;
-    } else if (view_ == NavView::memory && memory_state_.creating_note) {
-      memory_state_.creating_note = false;
-      return;
-    } else if (view_ == NavView::routines && routines_state_.creating_routine) {
-      routines_state_.creating_routine = false;
       return;
     }
-    if (bridge_.snapshot().busy) {
-      bridge_.stop_active_turn();
-      show_toast("Stopping active turn…");
-    }
-    return;
-  }
 
-  // 3. Page Navigation
-  if (ev.code == KeyCode::page_up) {
-    scroll_active_view_page(1.0F);
-    return;
-  }
-  if (ev.code == KeyCode::page_down) {
-    scroll_active_view_page(-1.0F);
-    return;
+    // 3. Page Navigation
+    if (ev.code == KeyCode::page_up) {
+      scroll_active_view_page(1.0F);
+      return;
+    }
+    if (ev.code == KeyCode::page_down) {
+      scroll_active_view_page(-1.0F);
+      return;
+    }
   }
 
   // 4. Focused TextEditor Editing & Navigation
@@ -817,6 +1200,169 @@ void DesktopApp::tick(float dt_sec) {
 }
 
 // ---------------------------------------------------------------------------
+// Custom Pure-Vulkan 36px Borderless CSD Titlebar
+// ---------------------------------------------------------------------------
+
+void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
+  if (area.w <= 0.0F || area.h <= 0.0F) {
+    titlebar_search_rect_ = Rect{};
+    titlebar_controls_rect_ = Rect{};
+    return;
+  }
+
+  const Theme& th = ctx.theme;
+  ctx.dl.rect(area, 0.0F, th.rail);
+
+  // Left: compact 20x20 indigo squircle aligned over the 52px rail center + quiet Orangutan wordmark
+  constexpr float kBrandSize = 20.0F;
+  const float rail_usable_w = kShellRailWidth - 1.0F;
+  const Rect brand{area.x + std::round((rail_usable_w - kBrandSize) * 0.5F),
+                   area.y + std::round((area.h - kBrandSize) * 0.5F),
+                   kBrandSize,
+                   kBrandSize};
+  ctx.dl.rect(brand, 5.5F, th.accent);
+  ctx.dl.ring(brand.center_x(), brand.center_y(), 5.6F, 2.2F, th.on_accent);
+
+  const float wordmark_x = brand.x + brand.w + 9.0F;
+  const float wordmark_w =
+      ctx.atlas
+          .draw_text_centered_y(ctx.dl, wordmark_x, area.y, area.h, "Orangutan", 12.0F, th.muted, FontStyle::semibold);
+  const float left_end_x = wordmark_x + wordmark_w + 8.0F;
+
+  // Right: 3 flush 42x36 native-feel SDF window control buttons (Minimize, Maximize/Restore, Close)
+  constexpr float kWinBtnW = 42.0F;
+  const float win_btn_h = area.h;
+  const Rect close_rect{area.x + area.w - kWinBtnW, area.y, kWinBtnW, win_btn_h};
+  const Rect max_rect{close_rect.x - kWinBtnW, area.y, kWinBtnW, win_btn_h};
+  const Rect min_rect{max_rect.x - kWinBtnW, area.y, kWinBtnW, win_btn_h};
+  titlebar_controls_rect_ = Rect{min_rect.x, area.y, kWinBtnW * 3.0F, win_btn_h};
+
+  const bool maximized = is_window_maximized();
+
+  auto draw_win_button = [&ctx, &th](Rect rect,
+                                     IconKind icon,
+                                     float icon_size,
+                                     std::uint64_t id,
+                                     bool danger,
+                                     std::string_view tooltip,
+                                     std::function<void()> on_click) {
+    const bool hovered = ctx.is_hovered(rect);
+    const bool pressed = hovered && ctx.mouse_down;
+    const float hover_t = ctx.smooth(widget_id("titlebar.hov", id), hovered ? 1.0F : 0.0F, 20.0F);
+    const float press_t = ctx.smooth(widget_id("titlebar.prs", id), pressed ? 1.0F : 0.0F, 28.0F);
+
+    if (danger) {
+      const Color danger_fill = lerp_color(hex(0xE5484D), hex(0xCC3B40), press_t);
+      if (hover_t > 0.005F) {
+        ctx.dl.rect(rect, 0.0F, danger_fill.with_alpha(hover_t));
+      }
+      const Color fg = lerp_color(th.subtext, hex(0xFFFFFF), hover_t);
+      ctx.dl.icon(icon, rect.center_x(), rect.center_y(), icon_size, fg);
+    } else {
+      const Color fill = lerp_color(th.hover, th.panel, press_t);
+      if (hover_t > 0.005F) {
+        ctx.dl.rect(rect, 0.0F, fill.with_alpha(hover_t));
+      }
+      const Color fg = lerp_color(th.subtext, th.text, std::max(hover_t, press_t));
+      ctx.dl.icon(icon, rect.center_x(), rect.center_y(), icon_size, fg);
+    }
+
+    if (hovered && !tooltip.empty()) {
+      ctx.set_tooltip(rect, std::string{tooltip});
+    }
+    ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+  };
+
+  draw_win_button(min_rect, IconKind::window_min, 12.5F, 1ULL, false, "Minimize", [this]() {
+    if (on_window_minimize_) {
+      on_window_minimize_();
+    }
+  });
+  draw_win_button(max_rect,
+                  maximized ? IconKind::window_restore : IconKind::window_max,
+                  12.0F,
+                  2ULL,
+                  false,
+                  maximized ? "Restore" : "Maximize",
+                  [this]() {
+                    if (on_window_toggle_maximize_) {
+                      on_window_toggle_maximize_();
+                    }
+                  });
+  draw_win_button(close_rect, IconKind::close, 12.5F, 3ULL, true, "Close", [this]() {
+    if (on_window_close_) {
+      on_window_close_();
+    }
+  });
+
+  // Center: quiet clickable Quick Command / Search Pill (240x24, radius 7px)
+  const float max_pill_w = std::max(0.0F, min_rect.x - left_end_x - 24.0F);
+  const float pill_w = std::min(240.0F, max_pill_w);
+  if (pill_w >= 96.0F) {
+    constexpr float kPillH = 24.0F;
+    const float ideal_x = area.x + std::round((area.w - pill_w) * 0.5F);
+    const float pill_x = std::clamp(ideal_x, left_end_x + 12.0F, min_rect.x - 12.0F - pill_w);
+    const float pill_y = area.y + std::round((area.h - kPillH) * 0.5F);
+    const Rect pill{pill_x, pill_y, pill_w, kPillH};
+    titlebar_search_rect_ = pill;
+
+    const bool hovered = ctx.is_hovered(pill);
+    const bool pressed = hovered && ctx.mouse_down;
+    const float hover_t = ctx.smooth(widget_id("titlebar.search.hov"), hovered ? 1.0F : 0.0F, 18.0F);
+    const float press_t = ctx.smooth(widget_id("titlebar.search.prs"), pressed ? 1.0F : 0.0F, 28.0F);
+    const float active_t = std::max(hover_t, palette_open_ ? 0.65F : 0.0F);
+
+    const Color pill_bg = lerp_color(lerp_color(th.surface, th.hover, active_t), th.panel, press_t);
+    const Color pill_border = palette_open_ ? th.accent_line : lerp_color(th.line, th.line_strong, hover_t);
+    ctx.dl.rect(pill, 7.0F, pill_bg, pill_border, 1.0F);
+
+    const Color icon_col = lerp_color(th.muted, th.subtext, active_t);
+    ctx.dl.icon(IconKind::search, pill.x + 12.0F, pill.center_y(), 12.0F, icon_col);
+
+    const float hint_w = ctx.atlas.measure_text("Ctrl+K", 10.5F, FontStyle::mono);
+    const bool show_hint = pill.w >= 156.0F;
+    if (show_hint) {
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     pill.x + pill.w - 9.0F - hint_w,
+                                     pill.y,
+                                     pill.h,
+                                     "Ctrl+K",
+                                     10.5F,
+                                     th.muted,
+                                     FontStyle::mono);
+    }
+    const float label_max_w = std::max(24.0F, pill.w - 26.0F - (show_hint ? (hint_w + 16.0F) : 10.0F));
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   pill.x + 24.0F,
+                                   pill.y,
+                                   pill.h,
+                                   "Search...",
+                                   12.0F,
+                                   lerp_color(th.muted, th.subtext, hover_t * 0.6F),
+                                   FontStyle::regular,
+                                   label_max_w,
+                                   true);
+
+    if (hovered) {
+      ctx.set_tooltip(pill, "Command Palette (Ctrl+K)");
+    }
+    ctx.add_hit(pill, [this]() { open_command_palette(); }, CursorKind::pointer);
+  } else {
+    titlebar_search_rect_ = Rect{};
+  }
+
+  // Double-clicking empty titlebar area toggles maximize cleanly
+  if (pending_double_click_ && ctx.active_drag_id == 0ULL && is_titlebar_drag_point(ctx.mouse_x, ctx.mouse_y)) {
+    if (on_window_toggle_maximize_) {
+      on_window_toggle_maximize_();
+    }
+  }
+
+  // Crisp 1px bottom hairline spanning the full titlebar width
+  ctx.dl.divider(area.x, area.y + area.h - 1.0F, area.w, th.line, 1.0F);
+}
+
+// ---------------------------------------------------------------------------
 // Pane 1: Leftmost 52px Icon Rail (5 Orthogonal Destinations + Utilities)
 // ---------------------------------------------------------------------------
 
@@ -826,76 +1372,20 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
 
   const float usable_w = std::max(1.0F, area.w - 1.0F);
 
-  // Top 32x32 rounded brand squircle ("O") centered cleanly inside the 48px top zone
-  constexpr float kBrandSize = 32.0F;
-  const Rect brand{area.x + std::round((usable_w - kBrandSize) * 0.5F),
-                   area.y + (kHeaderBarHeight - kBrandSize) * 0.5F,
-                   kBrandSize,
-                   kBrandSize};
-  const bool brand_hov = ctx.is_hovered(brand);
-  ctx.dl.rect(brand, 9.0F, brand_hov ? th.accent_hover : th.accent);
-  const float o_w = ctx.atlas.measure_text("O", 16.0F, FontStyle::bold);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
-                                 brand.x + (brand.w - o_w) * 0.5F,
-                                 brand.y,
-                                 brand.h,
-                                 "O",
-                                 16.0F,
-                                 th.on_accent,
-                                 FontStyle::bold);
-  if (brand_hov) {
-    ctx.set_tooltip(brand, "Orangutan");
-  }
-  ctx.add_hit(
-      brand,
-      [this, model = snap.settings.model_name, agent_count = snap.agents.size()]() {
-        show_toast(std::format("Orangutan · {} · {} agents", model, agent_count));
-      },
-      CursorKind::pointer);
-
   std::uint32_t total_unread = 0U;
   for (const auto& conv : snap.conversations) {
     total_unread += conv.unread_count;
   }
 
-  // 5 orthogonal primary navigation icons (36x36 centered, 6px gap)
+  // 5 orthogonal primary navigation icons (36x36 centered, 6px gap) starting cleanly below the titlebar
   constexpr float kBtnSize = 36.0F;
   constexpr float kGapY = 6.0F;
   const float btn_x = area.x + std::round((usable_w - kBtnSize) * 0.5F);
-  float y = area.y + kHeaderBarHeight + 10.0F;
+  float y = area.y + 12.0F;
 
-  auto draw_active_indicator = [&ctx, &th, &area](Rect btn) {
-    ctx.dl.rect_radii(Rect{area.x, btn.y + 8.0F, 3.0F, btn.h - 16.0F}, 0.0F, 2.0F, 2.0F, 0.0F, th.accent);
-  };
-
-  for (const RailNavSpec& spec : kPrimaryRailItems) {
-    const Rect btn{btn_x, y, kBtnSize, kBtnSize};
-    const bool active = is_rail_item_active(view_, spec.view);
-    const bool hovered = ctx.is_hovered(btn);
-    const bool pressed = hovered && ctx.mouse_down;
-
-    if (active) {
-      draw_active_indicator(btn);
-      ctx.dl.rect(btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
-    } else if (hovered || pressed) {
-      ctx.dl.rect(btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
-    }
-
-    const Color icon_col = active ? th.accent : (hovered ? th.text : th.subtext);
-    ctx.dl.icon(spec.icon, btn.center_x(), btn.center_y(), 17.5F, icon_col);
-
-    if (spec.view == NavView::chat && total_unread > 0U) {
-      const float dot_x = btn.x + btn.w - 7.5F;
-      const float dot_y = btn.y + 7.5F;
-      const Color cutout = active ? th.accent_soft : (hovered ? th.sidebar_hover : th.rail);
-      ctx.dl.circle(dot_x, dot_y, 4.4F, cutout);
-      ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent);
-    }
-
-    if (hovered) {
-      ctx.set_tooltip(btn, std::string{spec.tooltip});
-    }
-    ctx.add_hit(btn, [this, next = spec.view]() { set_view(next); }, CursorKind::pointer);
+  std::array<Rect, 5> primary_rects{};
+  for (std::size_t i = 0; i < kPrimaryRailItems.size(); ++i) {
+    primary_rects[i] = Rect{btn_x, y, kBtnSize, kBtnSize};
     y += kBtnSize + kGapY;
   }
 
@@ -909,19 +1399,108 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.dl.divider(area.x + 14.0F, theme_y - 10.0F, usable_w - 28.0F, th.line_soft, 1.0F);
   }
 
-  // Theme toggle (sun in dark mode / moon in light mode)
   const Rect theme_btn{btn_x, theme_y, kBtnSize, kBtnSize};
+  const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
+
+  // Compute active rail slot center Y and spring-glide both the 3px left accent pill & active square
+  const int active_slot = rail_slot_for_view(view_);
+  const float target_active_y = (active_slot >= 0 && active_slot < 5)
+                                    ? primary_rects[static_cast<std::size_t>(active_slot)].center_y()
+                                    : settings_btn.center_y();
+  if (last_rail_slot_ == active_slot && std::abs(area.h - last_rail_height_) > 0.5F) {
+    motion_.snap_spring(kRailActiveYId, target_active_y);
+  }
+  last_rail_slot_ = active_slot;
+  last_rail_height_ = area.h;
+
+  const float active_cy = ctx.spring(kRailActiveYId, target_active_y, kSpringSnappy);
+
+  // Pass 1: Smooth hover fills behind the gliding active pill
+  std::array<float, 5> primary_hover_ts{};
+  std::array<float, 5> primary_press_ts{};
+  bool active_pressed = false;
+  for (std::size_t i = 0; i < kPrimaryRailItems.size(); ++i) {
+    const bool active = is_rail_item_active(view_, kPrimaryRailItems[i].view);
+    const bool hovered = ctx.is_hovered(primary_rects[i]);
+    const bool pressed = hovered && ctx.mouse_down;
+    if (active && pressed) {
+      active_pressed = true;
+    }
+    const float hover_t = ctx.smooth(widget_id("rail.hov", i), (!active && hovered) ? 1.0F : 0.0F, 18.0F);
+    const float press_t = ctx.smooth(widget_id("rail.prs", i), (!active && pressed) ? 1.0F : 0.0F, 28.0F);
+    primary_hover_ts[i] = hover_t;
+    primary_press_ts[i] = press_t;
+    if (hover_t > 0.005F || press_t > 0.005F) {
+      const Color bg = lerp_color(th.sidebar_hover, th.panel, press_t);
+      ctx.dl.rect(primary_rects[i], 9.0F, bg.with_alpha(std::max(hover_t, press_t)));
+    }
+  }
+
+  const bool settings_active = (view_ == NavView::settings);
+  const bool settings_hov = ctx.is_hovered(settings_btn);
+  const bool settings_prs = settings_hov && ctx.mouse_down;
+  if (settings_active && settings_prs) {
+    active_pressed = true;
+  }
+  const float settings_hover_t =
+      ctx.smooth(widget_id("rail.hov", 5ULL), (!settings_active && settings_hov) ? 1.0F : 0.0F, 18.0F);
+  const float settings_press_t =
+      ctx.smooth(widget_id("rail.prs", 5ULL), (!settings_active && settings_prs) ? 1.0F : 0.0F, 28.0F);
+  if (settings_hover_t > 0.005F || settings_press_t > 0.005F) {
+    const Color bg = lerp_color(th.sidebar_hover, th.panel, settings_press_t);
+    ctx.dl.rect(settings_btn, 9.0F, bg.with_alpha(std::max(settings_hover_t, settings_press_t)));
+  }
+
+  // Pass 2: Spring-gliding 3px left accent pill and soft active square
+  const float active_press_t = ctx.smooth(widget_id("rail.active.prs"), active_pressed ? 1.0F : 0.0F, 28.0F);
+  const Rect gliding_btn{btn_x, active_cy - kBtnSize * 0.5F, kBtnSize, kBtnSize};
+  ctx.dl.rect_radii(Rect{area.x, gliding_btn.y + 8.0F, 3.0F, gliding_btn.h - 16.0F}, 0.0F, 2.0F, 2.0F, 0.0F, th.accent);
+  ctx.dl.rect(gliding_btn,
+              9.0F,
+              lerp_color(th.accent_soft, lerp_color(th.accent_soft, th.accent, 0.12F), active_press_t));
+
+  // Pass 3: Primary navigation icons, unread dot, tooltips, and hit targets
+  for (std::size_t i = 0; i < kPrimaryRailItems.size(); ++i) {
+    const RailNavSpec& spec = kPrimaryRailItems[i];
+    const Rect& btn = primary_rects[i];
+    const bool active = is_rail_item_active(view_, spec.view);
+    const bool hovered = ctx.is_hovered(btn);
+    const float active_t = ctx.smooth(widget_id("rail.act", i), active ? 1.0F : 0.0F, 20.0F);
+    const Color idle_col = lerp_color(th.subtext, th.text, std::max(primary_hover_ts[i], primary_press_ts[i]));
+    const Color icon_col = lerp_color(idle_col, th.accent, active_t);
+
+    ctx.dl.icon(spec.icon, btn.center_x(), btn.center_y(), 17.5F, icon_col);
+
+    if (spec.view == NavView::chat && total_unread > 0U) {
+      const float dot_x = btn.x + btn.w - 7.5F;
+      const float dot_y = btn.y + 7.5F;
+      const Color cutout =
+          lerp_color(lerp_color(th.rail, th.sidebar_hover, primary_hover_ts[i]), th.accent_soft, active_t);
+      ctx.dl.circle(dot_x, dot_y, 4.4F, cutout);
+      ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent);
+    }
+
+    if (hovered) {
+      ctx.set_tooltip(btn, std::string{spec.tooltip});
+    }
+    ctx.add_hit(btn, [this, next = spec.view]() { set_view(next); }, CursorKind::pointer);
+  }
+
+  // Theme toggle (sun in dark mode / moon in light mode)
   {
     const bool hovered = ctx.is_hovered(theme_btn);
     const bool pressed = hovered && ctx.mouse_down;
-    if (hovered || pressed) {
-      ctx.dl.rect(theme_btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
+    const float hover_t = ctx.smooth(widget_id("rail.hov.theme"), hovered ? 1.0F : 0.0F, 18.0F);
+    const float press_t = ctx.smooth(widget_id("rail.prs.theme"), pressed ? 1.0F : 0.0F, 28.0F);
+    if (hover_t > 0.005F || press_t > 0.005F) {
+      const Color bg = lerp_color(th.sidebar_hover, th.panel, press_t);
+      ctx.dl.rect(theme_btn, 9.0F, bg.with_alpha(std::max(hover_t, press_t)));
     }
     ctx.dl.icon(dark_mode_ ? IconKind::sun : IconKind::moon,
                 theme_btn.center_x(),
                 theme_btn.center_y(),
                 17.0F,
-                hovered ? th.text : th.subtext);
+                lerp_color(th.subtext, th.text, std::max(hover_t, press_t)));
     if (hovered) {
       ctx.set_tooltip(theme_btn, "Theme (Ctrl+Shift+T)");
     }
@@ -935,23 +1514,15 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
   }
 
   // Settings rail icon
-  const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
   {
-    const bool active = (view_ == NavView::settings);
-    const bool hovered = ctx.is_hovered(settings_btn);
-    const bool pressed = hovered && ctx.mouse_down;
-    if (active) {
-      draw_active_indicator(settings_btn);
-      ctx.dl.rect(settings_btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
-    } else if (hovered || pressed) {
-      ctx.dl.rect(settings_btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
-    }
+    const float active_t = ctx.smooth(widget_id("rail.act", 5ULL), settings_active ? 1.0F : 0.0F, 20.0F);
+    const Color idle_col = lerp_color(th.subtext, th.text, std::max(settings_hover_t, settings_press_t));
     ctx.dl.icon(IconKind::rail_settings,
                 settings_btn.center_x(),
                 settings_btn.center_y(),
                 17.5F,
-                active ? th.accent : (hovered ? th.text : th.subtext));
-    if (hovered) {
+                lerp_color(idle_col, th.accent, active_t));
+    if (settings_hov) {
       ctx.set_tooltip(settings_btn, "Settings (Ctrl+,)");
     }
     ctx.add_hit(settings_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
@@ -960,11 +1531,12 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
   // Clean compact user avatar circle ("H")
   const Rect user_btn{area.x + std::round((usable_w - kUserSize) * 0.5F), user_y, kUserSize, kUserSize};
   const bool user_hov = ctx.is_hovered(user_btn);
+  const float user_hov_t = ctx.smooth(widget_id("rail.hov.user"), user_hov ? 1.0F : 0.0F, 18.0F);
   ctx.dl.circle(user_btn.center_x(),
                 user_btn.center_y(),
                 kUserSize * 0.5F,
-                user_hov ? th.hover : th.panel,
-                th.line,
+                lerp_color(th.panel, th.hover, user_hov_t),
+                lerp_color(th.line, th.line_strong, user_hov_t),
                 1.0F);
   const float h_w = ctx.atlas.measure_text("H", 12.0F, FontStyle::semibold);
   ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1028,7 +1600,7 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
           active_focus_id_ = kChatComposerFocusId;
         }
       },
-      "Search (Ctrl+K)",
+      "Filter chats",
       sidebar_search_open_);
 
   draw_circle_chrome_button(
@@ -1156,12 +1728,15 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
     const Rect row{list_vp.x + 8.0F, ry, std::max(40.0F, list_vp.w - 16.0F), kRowH};
     const bool is_selected = (conv.id == snap.active_conversation_id);
     const bool hovered = ctx.is_hovered(row);
-    const Color row_bg = is_selected ? th.accent_soft : (hovered ? th.hover : sidebar_bg);
+    const std::uint64_t row_id = widget_id("sidebar.conv", widget_id(conv.id));
+    const float hover_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
+    const float select_t = ctx.smooth(widget_id("sidebar.conv.sel", row_id), is_selected ? 1.0F : 0.0F, 20.0F);
+    const Color hover_bg = lerp_color(sidebar_bg, th.hover, hover_t);
+    const Color row_bg = lerp_color(hover_bg, th.accent_soft, select_t);
 
-    if (is_selected) {
-      ctx.dl.rect(row, 8.0F, th.accent_soft, selected_border, 1.0F);
-    } else if (hovered) {
-      ctx.dl.rect(row, 8.0F, th.hover);
+    if (select_t > 0.005F || hover_t > 0.005F) {
+      const Color border = selected_border.with_alpha(select_t);
+      ctx.dl.rect(row, 8.0F, row_bg, border, select_t > 0.01F ? 1.0F : 0.0F);
     }
 
     const float av_cx = row.x + 20.0F;
@@ -1318,29 +1893,43 @@ void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect
 void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
   const Theme& th = ctx.theme;
 
-  // Compute clamped pane layout & process draggable splitters BEFORE drawing for zero-lag reflow.
-  ChatPaneWidths w =
-      compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+  // Spring-driven collapse/expand factors and width reset animations
+  const float sidebar_open_t =
+      std::clamp(motion_.spring(kSidebarOpenId, sidebar_visible_ ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float inspector_open_t =
+      std::clamp(motion_.spring(kInspectorOpenId, inspector_visible_ ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
 
-  float sb_div_x = std::round(canvas.x + w.sidebar_w);
+  const bool sb_rendered = sidebar_open_t > 0.001F;
+  const bool insp_rendered = inspector_open_t > 0.001F;
+
+  float anim_sidebar_w = motion_.spring(kSidebarWidthId, sidebar_width_, kSpringCrisp);
+  float anim_inspector_w = motion_.spring(kInspectorWidthId, inspector_width_, kSpringCrisp);
+
+  ChatPaneWidths w = compute_chat_pane_widths(canvas.w, sb_rendered, insp_rendered, anim_sidebar_w, anim_inspector_w);
+  float eff_sidebar_w = std::round(w.sidebar_w * sidebar_open_t);
+  float eff_inspector_w = std::round(w.inspector_w * inspector_open_t);
+
+  float sb_div_x = std::round(canvas.x + eff_sidebar_w);
   Rect sb_gutter{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
   bool sb_dragging = sidebar_visible_ && (ctx.active_drag_id == kSidebarSplitterId);
-  bool sb_hovered = sidebar_visible_ && ctx.is_hovered(sb_gutter);
+  bool sb_hovered = sidebar_visible_ && eff_sidebar_w >= 1.0F && ctx.is_hovered(sb_gutter);
 
   if (sidebar_visible_) {
     if (pending_double_click_ && sb_hovered) {
+      // Smooth spring reset back to default sidebar width
       sidebar_width_ = kSidebarWidth;
       ctx.active_drag_id = 0ULL;
       sb_dragging = false;
-      w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
-      sb_div_x = std::round(canvas.x + w.sidebar_w);
-      sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
     } else if (sb_dragging) {
       if (ctx.mouse_down) {
         const float min_sb = std::min(kMinSidebarWidth, w.max_sidebar_w);
         sidebar_width_ = std::clamp(ctx.mouse_x - canvas.x, min_sb, w.max_sidebar_w);
-        w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
-        sb_div_x = std::round(canvas.x + w.sidebar_w);
+        motion_.snap_spring(kSidebarWidthId, sidebar_width_);
+        anim_sidebar_w = sidebar_width_;
+        w = compute_chat_pane_widths(canvas.w, sb_rendered, insp_rendered, anim_sidebar_w, anim_inspector_w);
+        eff_sidebar_w = std::round(w.sidebar_w * sidebar_open_t);
+        eff_inspector_w = std::round(w.inspector_w * inspector_open_t);
+        sb_div_x = std::round(canvas.x + eff_sidebar_w);
         sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
         ctx.desired_cursor = CursorKind::ew_resize;
       } else {
@@ -1356,25 +1945,27 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     ctx.active_drag_id = 0ULL;
   }
 
-  float insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+  float insp_div_x = std::round(canvas.x + canvas.w - eff_inspector_w);
   Rect insp_gutter{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
   bool insp_dragging = inspector_visible_ && (ctx.active_drag_id == kInspectorSplitterId);
-  bool insp_hovered = inspector_visible_ && ctx.is_hovered(insp_gutter);
+  bool insp_hovered = inspector_visible_ && eff_inspector_w >= 1.0F && ctx.is_hovered(insp_gutter);
 
   if (inspector_visible_) {
     if (pending_double_click_ && insp_hovered) {
+      // Smooth spring reset back to default inspector width
       inspector_width_ = kInspectorWidth;
       ctx.active_drag_id = 0ULL;
       insp_dragging = false;
-      w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
-      insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
-      insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
     } else if (insp_dragging) {
       if (ctx.mouse_down) {
         const float min_insp = std::min(kMinInspectorWidth, w.max_inspector_w);
         inspector_width_ = std::clamp((canvas.x + canvas.w) - ctx.mouse_x, min_insp, w.max_inspector_w);
-        w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
-        insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+        motion_.snap_spring(kInspectorWidthId, inspector_width_);
+        anim_inspector_w = inspector_width_;
+        w = compute_chat_pane_widths(canvas.w, sb_rendered, insp_rendered, anim_sidebar_w, anim_inspector_w);
+        eff_sidebar_w = std::round(w.sidebar_w * sidebar_open_t);
+        eff_inspector_w = std::round(w.inspector_w * inspector_open_t);
+        insp_div_x = std::round(canvas.x + canvas.w - eff_inspector_w);
         insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
         ctx.desired_cursor = CursorKind::ew_resize;
       } else {
@@ -1391,17 +1982,22 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
   }
 
   // Recompute final pixel-aligned rects after any drag update
-  sb_div_x = std::round(canvas.x + w.sidebar_w);
-  insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
-  const float chat_x = sidebar_visible_ ? (sb_div_x + 1.0F) : canvas.x;
-  const float chat_right = inspector_visible_ ? insp_div_x : (canvas.x + canvas.w);
-  const Rect sidebar_rect{canvas.x, canvas.y, std::max(0.0F, sb_div_x - canvas.x), canvas.h};
+  sb_div_x = std::round(canvas.x + eff_sidebar_w);
+  insp_div_x = std::round(canvas.x + canvas.w - eff_inspector_w);
+  const bool draw_sidebar = eff_sidebar_w >= 1.0F;
+  const bool draw_inspector = eff_inspector_w >= 1.0F;
+  const float chat_x = draw_sidebar ? (sb_div_x + 1.0F) : canvas.x;
+  const float chat_right = draw_inspector ? insp_div_x : (canvas.x + canvas.w);
+  const Rect sidebar_clip{canvas.x, canvas.y, std::max(0.0F, sb_div_x - canvas.x), canvas.h};
   const Rect chat_rect{chat_x, canvas.y, std::max(0.0F, chat_right - chat_x), canvas.h};
-  const Rect inspector_rect{insp_div_x, canvas.y, std::max(0.0F, (canvas.x + canvas.w) - insp_div_x), canvas.h};
+  const Rect inspector_clip{insp_div_x, canvas.y, std::max(0.0F, (canvas.x + canvas.w) - insp_div_x), canvas.h};
 
-  // Render Pane 2 (Chats Sidebar)
-  if (sidebar_visible_ && sidebar_rect.w > 0.0F) {
-    render_chat_sidebar(ctx, snap, sidebar_rect);
+  // Render Pane 2 (Chats Sidebar) clipped smoothly during spring slide
+  if (draw_sidebar && sidebar_clip.w >= 1.0F) {
+    const Rect full_sidebar{canvas.x - (w.sidebar_w - sidebar_clip.w), canvas.y, w.sidebar_w, canvas.h};
+    ctx.push_clip(sidebar_clip);
+    render_chat_sidebar(ctx, snap, full_sidebar);
+    ctx.pop_clip();
   }
 
   // Render Pane 3 (Main Conversation Stream)
@@ -1426,8 +2022,9 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }
 
-  // Render Pane 4 (Right Context Inspector)
-  if (inspector_visible_ && inspector_rect.w > 0.0F) {
+  // Render Pane 4 (Right Context Inspector) clipped smoothly during spring slide
+  if (draw_inspector && inspector_clip.w >= 1.0F) {
+    const Rect full_inspector{insp_div_x, canvas.y, w.inspector_w, canvas.h};
     InspectorCallbacks insp_cbs{
         .on_close =
             [this]() {
@@ -1451,26 +2048,34 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
         .animate_companions = animate_companions_,
     };
-    render_inspector_view(ctx, bridge_, snap, inspector_rect, inspector_state_, md_cache_, insp_cbs);
+    ctx.push_clip(inspector_clip);
+    render_inspector_view(ctx, bridge_, snap, full_inspector, inspector_state_, md_cache_, insp_cbs);
+    ctx.pop_clip();
   }
 
-  // Draw crisp 1px hairlines (or 2px indigo highlight on hover/drag) & register 6px ew_resize gutters
-  if (sidebar_visible_ && sidebar_rect.w > 0.0F) {
+  // Draw crisp 1px hairlines (smoothly highlighted in indigo on hover/drag) & register 6px ew_resize gutters
+  if (draw_sidebar && sidebar_clip.w >= 1.0F) {
     sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
-    if (sb_hovered || sb_dragging) {
-      ctx.dl.rect(Rect{sb_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent);
-    } else {
-      ctx.dl.vdivider(sb_div_x, canvas.y, canvas.h, th.line, 1.0F);
+    const float hl_t = ctx.smooth(widget_id("shell.splitter.sb.hl"), (sb_hovered || sb_dragging) ? 1.0F : 0.0F, 22.0F);
+    ctx.dl.vdivider(sb_div_x, canvas.y, canvas.h, lerp_color(th.line, th.accent, hl_t), 1.0F);
+    if (hl_t > 0.02F) {
+      ctx.dl.rect(Rect{sb_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent.with_alpha(hl_t));
     }
-    ctx.add_hit(sb_gutter, {}, CursorKind::ew_resize);
+    if (sidebar_visible_) {
+      ctx.add_hit(sb_gutter, {}, CursorKind::ew_resize);
+    }
   }
 
-  if (inspector_visible_ && inspector_rect.w > 0.0F) {
+  if (draw_inspector && inspector_clip.w >= 1.0F) {
     insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
-    if (insp_hovered || insp_dragging) {
-      ctx.dl.rect(Rect{insp_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent);
+    const float hl_t =
+        ctx.smooth(widget_id("shell.splitter.insp.hl"), (insp_hovered || insp_dragging) ? 1.0F : 0.0F, 22.0F);
+    if (hl_t > 0.02F) {
+      ctx.dl.rect(Rect{insp_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent.with_alpha(hl_t));
     }
-    ctx.add_hit(insp_gutter, {}, CursorKind::ew_resize);
+    if (inspector_visible_) {
+      ctx.add_hit(insp_gutter, {}, CursorKind::ew_resize);
+    }
   }
 }
 
@@ -1582,7 +2187,16 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
 
   ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line, 1.0F);
 
-  const Rect body{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  const Rect body_clip{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  const float body_enter_t = std::clamp(motion_.spring(kHubBodyEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float body_offset_y = (1.0F - body_enter_t) * 6.0F;
+  const Rect body = body_offset_y > 0.05F ? body_clip.translated(0.0F, body_offset_y) : body_clip;
+  const float prev_op = ctx.dl.opacity();
+  const bool animating_body = body_enter_t < 0.999F;
+  if (animating_body) {
+    ctx.push_clip(body_clip);
+    ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
+  }
   if (on_routines) {
     render_routines_view(ctx, bridge_, snap, body, routines_state_, [this](std::uint64_t fid) { set_focus(fid); });
   } else {
@@ -1601,6 +2215,10 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
           set_view(NavView::chat);
         },
         [this](std::uint64_t fid) { set_focus(fid); });
+  }
+  if (animating_body) {
+    ctx.dl.set_opacity(prev_op);
+    ctx.pop_clip();
   }
 }
 
@@ -1707,7 +2325,16 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
 
   ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line, 1.0F);
 
-  const Rect body{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  const Rect body_clip{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
+  const float body_enter_t = std::clamp(motion_.spring(kHubBodyEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float body_offset_y = (1.0F - body_enter_t) * 6.0F;
+  const Rect body = body_offset_y > 0.05F ? body_clip.translated(0.0F, body_offset_y) : body_clip;
+  const float prev_op = ctx.dl.opacity();
+  const bool animating_body = body_enter_t < 0.999F;
+  if (animating_body) {
+    ctx.push_clip(body_clip);
+    ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
+  }
   if (on_memory) {
     render_memory_view(ctx, bridge_, snap, body, memory_state_, md_cache_, [this](std::uint64_t fid) {
       set_focus(fid);
@@ -1715,6 +2342,282 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
   } else {
     render_files_view(ctx, bridge_, snap, body, files_state_, md_cache_, [this](std::uint64_t fid) { set_focus(fid); });
   }
+  if (animating_body) {
+    ctx.dl.set_opacity(prev_op);
+    ctx.pop_clip();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Spring-Animated Ctrl+K Command Palette
+// ---------------------------------------------------------------------------
+
+void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
+  const float palette_t =
+      std::clamp(motion_.spring(kPaletteOpenId, palette_open_ ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+  if (!palette_open_ && palette_t <= 0.005F) {
+    return;
+  }
+
+  const Theme& th = ctx.theme;
+  const Rect full_win{0.0F, 0.0F, ctx.logical_w, ctx.logical_h};
+
+  // Dimmed backdrop catching outside clicks to dismiss cleanly
+  ctx.dl.rect(full_win, 0.0F, Color{0.0F, 0.0F, 0.0F, 0.26F * palette_t});
+  if (palette_open_) {
+    ctx.add_hit(full_win, [this]() { close_command_palette(); }, CursorKind::arrow);
+  }
+
+  const std::string query = trim_copy(palette_editor_.text());
+  if (query != palette_last_query_) {
+    palette_last_query_ = query;
+    palette_selected_idx_ = 0;
+    palette_scroll_.scroll_to(0.0F, true);
+    motion_.snap_spring(kPaletteSelYId, 0.0F);
+  }
+
+  std::vector<PaletteEntry> entries = build_palette_entries(snap, query);
+  const int count = static_cast<int>(entries.size());
+  if (count > 0) {
+    palette_selected_idx_ = std::clamp(palette_selected_idx_, 0, count - 1);
+  } else {
+    palette_selected_idx_ = 0;
+  }
+
+  constexpr float kCardRadius = 12.0F;
+  constexpr float kHeaderH = 48.0F;
+  constexpr float kFooterH = 30.0F;
+  constexpr float kRowH = 38.0F;
+  constexpr float kRowGap = 2.0F;
+  constexpr float kListPadY = 6.0F;
+
+  const float card_w = std::min(540.0F, std::max(300.0F, ctx.logical_w - 48.0F));
+  constexpr float kVisibleRows = 8.0F;
+  constexpr float kIdealListH = kListPadY * 2.0F + kVisibleRows * kRowH + (kVisibleRows - 1.0F) * kRowGap;
+  const float max_list_h = std::max(120.0F, std::min(kIdealListH, ctx.logical_h - 84.0F - kHeaderH - kFooterH - 36.0F));
+  const float content_h = (count > 0) ? (kListPadY * 2.0F + static_cast<float>(count) * kRowH +
+                                         static_cast<float>(std::max(0, count - 1)) * kRowGap)
+                                      : 56.0F;
+  const float list_h = std::min(max_list_h, content_h);
+  const float card_h = kHeaderH + list_h + kFooterH;
+  const float card_x = std::round((ctx.logical_w - card_w) * 0.5F);
+  const float card_y = std::round(84.0F + (1.0F - palette_t) * 10.0F);
+  const Rect card{card_x, card_y, card_w, card_h};
+
+  const float prev_op = ctx.dl.opacity();
+  ctx.dl.set_opacity(prev_op * palette_t);
+
+  ctx.dl.shadow(card, kCardRadius, 22.0F, 8.0F, th.shadow_strong.with_alpha(th.dark ? 0.48F : 0.16F));
+  ctx.dl.rect(card, kCardRadius, th.surface, th.line_strong, 1.0F);
+
+  if (palette_open_) {
+    ctx.add_hit(card, {}, CursorKind::arrow);
+  }
+
+  // Header: command icon + auto-focused search input + Esc badge
+  const Rect header{card.x, card.y, card.w, kHeaderH};
+  ctx.dl.icon(IconKind::command, header.x + 22.0F, header.center_y(), 15.0F, th.accent);
+
+  const Rect esc_badge{header.x + header.w - 42.0F, header.center_y() - 10.0F, 30.0F, 20.0F};
+  const bool esc_hov = palette_open_ && ctx.is_hovered(esc_badge);
+  ctx.dl.rect(esc_badge, 5.0F, esc_hov ? th.hover : th.panel, th.line, 1.0F);
+  const float esc_w = ctx.atlas.measure_text("Esc", 10.5F, FontStyle::mono);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 esc_badge.x + (esc_badge.w - esc_w) * 0.5F,
+                                 esc_badge.y,
+                                 esc_badge.h,
+                                 "Esc",
+                                 10.5F,
+                                 th.muted,
+                                 FontStyle::mono);
+  if (palette_open_) {
+    ctx.add_hit(esc_badge, [this]() { close_command_palette(); }, CursorKind::pointer);
+  }
+
+  const Rect input_rect{header.x + 40.0F,
+                        header.y + 6.0F,
+                        std::max(80.0F, esc_badge.x - (header.x + 40.0F) - 8.0F),
+                        36.0F};
+  draw_text_box(
+      ctx,
+      input_rect,
+      palette_editor_,
+      kPaletteSearchFocusId,
+      "Jump to view, room, agent, file...",
+      palette_open_ && ctx.active_focus_id == kPaletteSearchFocusId,
+      [this]() { set_focus(kPaletteSearchFocusId); },
+      14.0F,
+      true);
+
+  ctx.dl.divider(card.x + 1.0F, header.y + header.h - 1.0F, card.w - 2.0F, th.line, 1.0F);
+
+  // Results list viewport
+  const Rect list_vp{card.x + 1.0F, header.y + header.h, card.w - 2.0F, list_h};
+  palette_scroll_.set_bounds(content_h, list_vp.h);
+  if (palette_scroll_to_selected_ && count > 0) {
+    const float item_top = kListPadY + static_cast<float>(palette_selected_idx_) * (kRowH + kRowGap);
+    const float item_bottom = item_top + kRowH;
+    if (item_top < palette_scroll_.target_y + kListPadY) {
+      palette_scroll_.scroll_to(std::max(0.0F, item_top - kListPadY), false);
+    } else if (item_bottom > palette_scroll_.target_y + list_vp.h - kListPadY) {
+      palette_scroll_.scroll_to(item_bottom - list_vp.h + kListPadY, false);
+    }
+    palette_scroll_to_selected_ = false;
+  }
+  palette_scroll_.step(ctx.dt_sec);
+
+  const bool mouse_moved =
+      std::abs(ctx.mouse_x - palette_last_mouse_x_) > 0.5F || std::abs(ctx.mouse_y - palette_last_mouse_y_) > 0.5F;
+  palette_last_mouse_x_ = ctx.mouse_x;
+  palette_last_mouse_y_ = ctx.mouse_y;
+
+  ctx.push_clip(list_vp);
+  if (count == 0) {
+    const std::string_view empty_msg = "No matching commands, chats, threads, or files";
+    const float ew = ctx.atlas.measure_text(empty_msg, 12.5F, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   list_vp.x + (list_vp.w - ew) * 0.5F,
+                                   list_vp.y,
+                                   list_vp.h,
+                                   empty_msg,
+                                   12.5F,
+                                   th.muted,
+                                   FontStyle::regular);
+  } else {
+    // Update selected row on intentional mouse hover movement before drawing highlight
+    if (palette_open_ && mouse_moved && list_vp.contains(ctx.mouse_x, ctx.mouse_y)) {
+      const float rel_y = (ctx.mouse_y - list_vp.y) + palette_scroll_.scroll_y - kListPadY;
+      const int hov_idx = static_cast<int>(std::floor(rel_y / (kRowH + kRowGap)));
+      if (hov_idx >= 0 && hov_idx < count) {
+        palette_selected_idx_ = hov_idx;
+      }
+    }
+
+    // Spring-gliding selection highlight bar in content-space Y
+    const float row_right_pad = palette_scroll_.can_scroll() ? 14.0F : 8.0F;
+    const float row_w = std::max(40.0F, list_vp.w - 8.0F - row_right_pad);
+    const float target_sel_y = static_cast<float>(palette_selected_idx_) * (kRowH + kRowGap);
+    const float anim_sel_y = ctx.spring(kPaletteSelYId, target_sel_y, kSpringSnappy);
+    const Rect sel_rect{list_vp.x + 8.0F, list_vp.y + kListPadY - palette_scroll_.scroll_y + anim_sel_y, row_w, kRowH};
+    ctx.dl.rect(sel_rect, 8.0F, th.accent_soft, th.accent_line.with_alpha(0.75F), 1.0F);
+
+    for (int i = 0; i < count; ++i) {
+      const float ry = list_vp.y + kListPadY - palette_scroll_.scroll_y + static_cast<float>(i) * (kRowH + kRowGap);
+      if (ry + kRowH < list_vp.y - 4.0F || ry > list_vp.y + list_vp.h + 4.0F) {
+        continue;
+      }
+      PaletteEntry& entry = entries[static_cast<std::size_t>(i)];
+      const Rect row{list_vp.x + 8.0F, ry, row_w, kRowH};
+      const bool selected = (i == palette_selected_idx_);
+      const bool hovered = palette_open_ && ctx.is_hovered(row);
+      const float row_hov_t =
+          ctx.smooth(widget_id("palette.row.hov", widget_id(entry.id)), (!selected && hovered) ? 1.0F : 0.0F, 20.0F);
+      if (row_hov_t > 0.005F) {
+        ctx.dl.rect(row, 8.0F, th.hover.with_alpha(row_hov_t));
+      }
+
+      // Leading icon or companion silhouette
+      const float icon_cx = row.x + 19.0F;
+      const float icon_cy = row.center_y();
+      if (entry.companion.has_value() && entry.category != "Thread") {
+        draw_avatar_companion(ctx, icon_cx, icon_cy, 22.0F, *entry.companion, CompanionMood::idle, animate_companions_);
+      } else {
+        ctx.dl.icon(entry.icon, icon_cx, icon_cy, 15.0F, selected ? th.accent : th.subtext);
+      }
+
+      // Right-aligned category chip + optional subtitle / shortcut hint
+      float right_edge = row.x + row.w - 10.0F;
+      const float cat_w = ctx.atlas.measure_text(entry.category, 10.5F, FontStyle::medium) + 12.0F;
+      const Rect cat_pill{right_edge - cat_w, row.center_y() - 9.5F, cat_w, 19.0F};
+      ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.panel, th.line_soft, 1.0F);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     cat_pill.x + 6.0F,
+                                     cat_pill.y,
+                                     cat_pill.h,
+                                     entry.category,
+                                     10.5F,
+                                     selected ? th.accent : th.muted,
+                                     FontStyle::medium);
+      right_edge = cat_pill.x - 8.0F;
+
+      const float title_x = row.x + 38.0F;
+      const float total_text_w = std::max(40.0F, right_edge - title_x);
+      float sub_w = 0.0F;
+      if (!entry.subtitle.empty() && total_text_w > 140.0F) {
+        const FontStyle sub_style = (entry.category == "View" || entry.category == "Action" || entry.category == "File")
+                                        ? FontStyle::mono
+                                        : FontStyle::regular;
+        const float max_sub_w = std::min(190.0F, total_text_w * 0.46F);
+        const float nat_sub_w = ctx.atlas.measure_text(entry.subtitle, 11.0F, sub_style);
+        sub_w = std::min(nat_sub_w, max_sub_w);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       right_edge - sub_w,
+                                       row.y,
+                                       row.h,
+                                       entry.subtitle,
+                                       11.0F,
+                                       th.muted,
+                                       sub_style,
+                                       sub_w,
+                                       true);
+      }
+
+      const float title_max_w = std::max(40.0F, total_text_w - (sub_w > 0.0F ? (sub_w + 12.0F) : 0.0F));
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     title_x,
+                                     row.y,
+                                     row.h,
+                                     entry.title,
+                                     13.0F,
+                                     selected ? th.selected_text : th.text,
+                                     selected ? FontStyle::semibold : FontStyle::medium,
+                                     title_max_w,
+                                     true);
+
+      if (palette_open_) {
+        ctx.add_hit(
+            row,
+            [this, act = std::move(entry.action)]() {
+              close_command_palette();
+              if (act) {
+                act();
+              }
+            },
+            CursorKind::pointer);
+      }
+    }
+  }
+  ctx.pop_clip();
+
+  if (palette_open_) {
+    ctx.register_scroll_region(list_vp, &palette_scroll_);
+    draw_scrollbar(ctx, list_vp, palette_scroll_, kPaletteScrollId);
+  }
+
+  // Footer hint strip
+  const Rect footer{card.x + 1.0F, list_vp.y + list_vp.h, card.w - 2.0F, kFooterH - 1.0F};
+  ctx.dl.rect_radii(footer, 0.0F, 0.0F, kCardRadius - 1.0F, kCardRadius - 1.0F, th.panel);
+  ctx.dl.divider(card.x + 1.0F, footer.y, card.w - 2.0F, th.line_soft, 1.0F);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 footer.x + 12.0F,
+                                 footer.y,
+                                 footer.h,
+                                 "↑↓ Navigate · Enter Open · Esc Close",
+                                 11.0F,
+                                 th.muted,
+                                 FontStyle::regular);
+  const std::string count_lbl = std::format("{} {}", count, count == 1 ? "result" : "results");
+  const float count_w = ctx.atlas.measure_text(count_lbl, 11.0F, FontStyle::mono);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 footer.x + footer.w - 12.0F - count_w,
+                                 footer.y,
+                                 footer.h,
+                                 count_lbl,
+                                 11.0F,
+                                 th.muted,
+                                 FontStyle::mono);
+
+  ctx.dl.set_opacity(prev_op);
 }
 
 // ---------------------------------------------------------------------------
@@ -1722,25 +2625,34 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect ca
 // ---------------------------------------------------------------------------
 
 void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr) {
+  motion_.begin_frame(dt_sec_);
+  last_logical_w_ = logical_w;
+  last_logical_h_ = logical_h;
+
+  const float theme_t =
+      std::clamp(motion_.spring(kThemeTransitionId, dark_mode_ ? 1.0F : 0.0F, kSpringGentle), 0.0F, 1.0F);
+  active_theme_ = lerp_theme(light_, dark_, theme_t);
+
   atlas.begin_frame();
   dl.clear(logical_w, logical_h, dpr);
-  dl.set_dark_surface(dark_mode_);
+  dl.set_dark_surface(active_theme_.dark);
   dl.set_cursor(mouse_x_, mouse_y_);
 
-  const Theme& th = theme();
+  const Theme& th = active_theme_;
   const AgentSnapshot snap = bridge_.snapshot();
 
   UiCtx ctx{
       .dl = dl,
       .atlas = atlas,
       .theme = th,
+      .motion = &motion_,
       .logical_w = logical_w,
       .logical_h = logical_h,
       .dpr = dpr,
       .time_sec = time_sec_,
       .dt_sec = dt_sec_,
-      .mouse_x = mouse_x_,
-      .mouse_y = mouse_y_,
+      .mouse_x = palette_open_ ? -1.0F : mouse_x_,
+      .mouse_y = palette_open_ ? -1.0F : mouse_y_,
       .mouse_down = mouse_down_,
       .mouse_pressed = pending_mouse_pressed_,
       .mouse_released = pending_mouse_released_,
@@ -1771,12 +2683,25 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
 
   dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h}, 0.0F, th.bg);
 
-  // Pane 1: Leftmost 52px Icon Rail
-  const Rect rail_rect{0.0F, 0.0F, std::min(kShellRailWidth, logical_w), logical_h};
+  // Top 36px native pure-Vulkan CSD Titlebar
+  const float titlebar_h = std::min(kTitlebarHeight, logical_h);
+  render_titlebar(ctx, Rect{0.0F, 0.0F, logical_w, titlebar_h});
+
+  // Main Shell below titlebar: Pane 1 (52px Icon Rail) + Active Workspace Canvas
+  const float shell_h = std::max(0.0F, logical_h - titlebar_h);
+  const Rect rail_rect{0.0F, titlebar_h, std::min(kShellRailWidth, logical_w), shell_h};
   render_icon_rail(ctx, snap, rail_rect);
 
-  // Remaining Canvas right of the 52px Icon Rail
-  const Rect canvas{rail_rect.w, 0.0F, std::max(0.0F, logical_w - rail_rect.w), logical_h};
+  const Rect canvas_clip{rail_rect.w, titlebar_h, std::max(0.0F, logical_w - rail_rect.w), shell_h};
+  const float view_enter_t = std::clamp(motion_.spring(kViewEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float view_offset_y = (1.0F - view_enter_t) * 8.0F;
+  const Rect canvas = view_offset_y > 0.05F ? canvas_clip.translated(0.0F, view_offset_y) : canvas_clip;
+  const float prev_view_op = dl.opacity();
+  const bool animating_view = view_enter_t < 0.999F;
+  if (animating_view) {
+    ctx.push_clip(canvas_clip);
+    dl.set_opacity(prev_view_op * std::clamp(0.45F + 0.55F * view_enter_t, 0.0F, 1.0F));
+  }
 
   switch (view_) {
     case NavView::chat:
@@ -1828,6 +2753,20 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     }
   }
 
+  if (animating_view) {
+    dl.set_opacity(prev_view_op);
+    ctx.pop_clip();
+  }
+
+  // Restore real mouse coordinates for modal Command Palette so only the palette receives hover/clicks/wheel while open
+  if (palette_open_) {
+    ctx.mouse_x = mouse_x_;
+    ctx.mouse_y = mouse_y_;
+    ctx.pending_tooltip.reset();
+    ctx.scroll_regions.clear();
+  }
+  render_command_palette(ctx, snap);
+
   // Persist focus, drag & cursor state computed during the frame
   active_focus_id_ = ctx.active_focus_id;
   active_drag_id_ = ctx.active_drag_id;
@@ -1863,6 +2802,15 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   ctx.toast_timer = toast_timer_;
   draw_tooltip_overlay(ctx);
   draw_toast_overlay(ctx);
+
+  // Crisp 1px outer frame border around unmaximized borderless windows
+  if (!is_window_maximized() && logical_w > 2.0F && logical_h > 2.0F) {
+    dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h},
+            0.0F,
+            Color{0.0F, 0.0F, 0.0F, 0.0F},
+            th.line_strong.with_alpha(0.75F),
+            1.0F);
+  }
 }
 
 }  // namespace orangutan::vkui
