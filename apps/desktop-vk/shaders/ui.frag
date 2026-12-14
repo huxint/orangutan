@@ -89,6 +89,27 @@ float smin2(float a, float b, float k) {
   return mix(b, a, h) - k * h * (1.0 - h);
 }
 
+float smax2(float a, float b, float k) {
+  return -smin2(-a, -b, k);
+}
+
+float sdHeart2(vec2 q) {
+  q.x = abs(q.x);
+  if (q.y + q.x > 1.0) {
+    return length(q - vec2(0.25, 0.75)) - 0.35355339;
+  }
+  vec2 m = q - 0.5 * max(q.x + q.y, 0.0);
+  return sqrt(min(dot(q - vec2(0.0, 1.0), q - vec2(0.0, 1.0)), dot(m, m))) * sign(q.x - q.y);
+}
+
+float sdRefreshHalf(vec2 q, float halfS) {
+  float a = sdArc(q, 7.0, -2.55, 2.25, halfS);
+  vec2 tip = vec2(6.69, -2.07);
+  float w1 = sdSegment(q, tip, vec2(7.7, -4.9)) - halfS;
+  float w2 = sdSegment(q, tip, vec2(4.0, -3.7)) - halfS;
+  return min(a, min(w1, w2));
+}
+
 mat2 rot2(float a) {
   float c = cos(a);
   float s = sin(a);
@@ -349,6 +370,329 @@ vec4 shadeMascot2D() {
 }
 
 // ============================================================================
+// Single-Pass Analytical SDF Vector Icons (kind == 10, 24x24 optical grid)
+// ============================================================================
+
+vec4 shadeIconSDF() {
+  float minDim = max(min(vSize.x, vSize.y), 1.0);
+  vec2 p = (vLocalUv - 0.5) * 24.0;
+  float halfS = (vParams.y / minDim) * 12.0;
+  float aa = (24.0 / minDim) * 0.58;
+  float dotR = max(halfS * 1.22, 1.15);
+  int id = int(vParams.z + 0.5);
+  float d = 1e5;
+
+  switch (id) {
+    case 0: {  // chat, rail_chats, thread
+      float dBox = sdRoundedBox(p - vec2(0.0, -1.0), vec2(8.0, 6.0), vec4(3.4, 3.4, 3.4, 1.4));
+      float dTail = sdTriangle(p, vec2(-6.9, 3.2), vec2(-2.2, 4.3), vec2(-7.2, 7.5)) - 0.72;
+      d = abs(smin2(dBox, dTail, 0.95)) - halfS;
+      break;
+    }
+    case 1: {  // memory, rail_memory, book
+      float dPage = abs(sdRoundedBox(p, vec2(6.6, 8.0), vec4(2.4))) - halfS;
+      float l1 = sdSegment(p, vec2(-3.2, -3.2), vec2(3.2, -3.2));
+      float l2 = sdSegment(p, vec2(-3.2, 0.0), vec2(3.2, 0.0));
+      float l3 = sdSegment(p, vec2(-3.2, 3.2), vec2(1.0, 3.2));
+      d = min(dPage, min(l1, min(l2, l3)) - halfS);
+      break;
+    }
+    case 2: {  // bell
+      float fl = smoothstep(-1.0, 4.4, p.y) * 1.6;
+      float dBody = abs(sdRoundedBox(p - vec2(0.0, -0.8), vec2(4.9 + fl, 5.4), vec4(4.9, 4.9, 1.1, 1.1))) - halfS;
+      float dClap = sdArc(p - vec2(0.0, 5.2), 2.1, 0.30, 2.54, halfS);
+      d = min(dBody, dClap);
+      break;
+    }
+    case 3: {  // sparkles (smooth 4-point concave diamond star)
+      vec2 q = abs(p);
+      vec2 tip = (q.x > q.y) ? vec2(8.2, 0.0) : vec2(0.0, 8.2);
+      float dStar = (q.x <= 8.2 && q.y <= 8.2) ? (8.2 - length(q - vec2(8.2))) : length(q - tip);
+      d = abs(dStar - 0.42) - halfS;
+      break;
+    }
+    case 4: {  // settings, rail_settings (6-lobe rounded cog)
+      vec2 pp = p.yx;
+      float sec = 1.04719755;
+      float ang = atan(pp.y, pp.x);
+      float a = ang - floor((ang + sec * 0.5) / sec) * sec;
+      vec2 q = length(pp) * vec2(cos(a), abs(sin(a)));
+      float dOuter = smin2(length(q) - 6.3, sdRoundedBox(q - vec2(6.5, 0.0), vec2(2.0, 1.75), vec4(1.05)), 1.05);
+      d = min(abs(dOuter) - halfS, abs(length(p) - 2.8) - halfS);
+      break;
+    }
+    case 5: {  // plus
+      vec2 q = abs(p);
+      d = min(sdSegment(q, vec2(0.0), vec2(6.4, 0.0)), sdSegment(q, vec2(0.0), vec2(0.0, 6.4))) - halfS;
+      break;
+    }
+    case 6:    // send, arrow_up
+    case 7: {  // arrow_down
+      vec2 q = vec2(abs(p.x), (id == 7) ? -p.y : p.y);
+      d = min(sdSegment(q, vec2(0.0, 6.6), vec2(0.0, -6.4)), sdSegment(q, vec2(0.0, -6.4), vec2(5.2, -1.2))) - halfS;
+      break;
+    }
+    case 8: {  // stop (filled soft squircle)
+      d = sdRoundedBox(p, vec2(5.4, 5.4), vec4(2.0));
+      break;
+    }
+    case 9: {  // sun
+      float a = mod(atan(p.y, p.x) + 0.39269908, 0.78539816) - 0.39269908;
+      vec2 q = length(p) * vec2(cos(a), sin(a));
+      d = min(abs(length(p) - 3.2) - halfS, sdSegment(q, vec2(6.7, 0.0), vec2(8.6, 0.0)) - halfS);
+      break;
+    }
+    case 10: {  // moon
+      vec2 mp = p - vec2(0.3, 0.0);
+      float dShape = smax2(length(mp) - 7.6, -(length(mp - vec2(3.6, -2.5)) - 6.4), 0.75);
+      d = abs(dShape) - halfS;
+      break;
+    }
+    case 11: {  // check
+      d = min(sdSegment(p, vec2(-6.2, 0.4), vec2(-1.6, 5.0)), sdSegment(p, vec2(-1.6, 5.0), vec2(6.4, -4.4))) - halfS;
+      break;
+    }
+    case 12: {  // trash
+      float dLid = sdSegment(p, vec2(-7.6, -4.6), vec2(7.6, -4.6)) - halfS;
+      float dHandle = max(abs(sdRoundedBox(p - vec2(0.0, -5.6), vec2(2.5, 2.0), vec4(1.3, 1.3, 0.0, 0.0))) - halfS,
+                          p.y + 4.6);
+      float taper = clamp((p.y + 4.6) / 12.2, 0.0, 1.0) * 1.1;
+      float dBin = max(abs(sdRoundedBox(p - vec2(0.0, 1.5), vec2(6.4 - taper, 6.1), vec4(0.0, 0.0, 2.2, 2.2))) - halfS,
+                       -(p.y + 4.6));
+      float dLines = sdSegment(vec2(abs(p.x), p.y), vec2(2.25, -1.2), vec2(2.25, 4.2)) - halfS;
+      d = min(min(dLid, dHandle), min(dBin, dLines));
+      break;
+    }
+    case 13: {  // shield
+      float dL = length(p - vec2(4.8, -2.5)) - 11.8;
+      float dR = length(p - vec2(-4.8, -2.5)) - 11.8;
+      float dTop = length(p - vec2(0.0, 4.2)) - 12.0;
+      d = abs(smax2(smax2(dL, dR, 1.4), dTop, 1.4)) - halfS;
+      break;
+    }
+    case 14: {  // rail_tasks, split_tasks (rounded square + centered check)
+      float dBox = abs(sdRoundedBox(p, vec2(7.6, 7.6), vec4(3.4))) - halfS;
+      float dChk = min(sdSegment(p, vec2(-3.4, 0.3), vec2(-0.8, 2.9)),
+                       sdSegment(p, vec2(-0.8, 2.9), vec2(3.8, -2.5))) - halfS;
+      d = min(dBox, dChk);
+      break;
+    }
+    case 15: {  // folder, rail_files (continuous smooth folder, zero cut seam)
+      float dFull = sdRoundedBox(p, vec2(8.3, 7.2), vec4(2.4));
+      float dCut = sdRoundedBox(p - vec2(4.6, -7.8), vec2(5.4, 3.4), vec4(2.0, 0.0, 0.0, 2.0));
+      d = abs(smax2(dFull, -dCut, 1.4)) - halfS;
+      break;
+    }
+    case 16: {  // rail_agents, users
+      float dHead = abs(length(p - vec2(0.0, -4.2)) - 3.2) - halfS;
+      float dShld = sdArc(p - vec2(0.0, 9.2), 7.0, -2.85, 2.56, halfS);
+      d = min(dHead, dShld);
+      break;
+    }
+    case 17: {  // rail_usage (3 sleek rounded bars + clean baseline)
+      float b0 = sdSegment(p, vec2(-4.8, 6.8), vec2(-4.8, -1.0));
+      float b1 = sdSegment(p, vec2(0.0, 6.8), vec2(0.0, -6.8));
+      float b2 = sdSegment(p, vec2(4.8, 6.8), vec2(4.8, 1.6));
+      float base = sdSegment(p, vec2(-7.6, 6.8), vec2(7.6, 6.8));
+      d = min(min(b0, b1), min(b2, base)) - halfS;
+      break;
+    }
+    case 18: {  // calendar, rail_routines
+      float dBox = abs(sdRoundedBox(p - vec2(0.0, 1.0), vec2(7.6, 6.6), vec4(2.5))) - halfS;
+      float dBar = sdSegment(p, vec2(-7.4, -1.2), vec2(7.4, -1.2)) - halfS;
+      float dPins = sdSegment(vec2(abs(p.x), p.y), vec2(3.6, -7.8), vec2(3.6, -4.8)) - halfS;
+      float dDots = length(vec2(abs(p.x) - 2.8, p.y - 3.2)) - dotR;
+      d = min(min(dBox, dBar), min(dPins, dDots));
+      break;
+    }
+    case 19: {  // search
+      float dGlass = abs(length(p - vec2(-1.5, -1.5)) - 5.2) - halfS;
+      float dHandle = sdSegment(p, vec2(2.2, 2.2), vec2(7.3, 7.3)) - halfS;
+      d = min(dGlass, dHandle);
+      break;
+    }
+    case 20: {  // sidebar_right
+      float dBox = abs(sdRoundedBox(p, vec2(8.5, 7.5), vec4(2.8))) - halfS;
+      float dDiv = sdSegment(p, vec2(3.0, -7.4), vec2(3.0, 7.4)) - halfS;
+      d = min(dBox, dDiv);
+      break;
+    }
+    case 21: {  // close
+      d = sdSegment(abs(p), vec2(0.0), vec2(5.4, 5.4)) - halfS;
+      break;
+    }
+    case 22: {  // edit (rounded diagonal pencil)
+      vec2 q = rot2(-0.78539816) * p;
+      float dBarrel = sdRoundedBox(q - vec2(1.4, 0.0), vec2(6.7, 2.95), vec4(0.0, 2.0, 2.0, 0.0));
+      float dTip = sdTriangle(q, vec2(-5.3, -2.60), vec2(-5.3, 2.60), vec2(-8.9, 0.0)) - 0.35;
+      float dCollar = sdSegment(q, vec2(3.8, -2.8), vec2(3.8, 2.8)) - halfS;
+      d = min(abs(min(dBarrel, dTip)) - halfS, dCollar);
+      break;
+    }
+    case 23: {  // copy
+      float dFrontFill = sdRoundedBox(p - vec2(2.1, 2.1), vec2(5.4, 5.8), vec4(2.0));
+      float dBackFill = sdRoundedBox(p - vec2(-2.1, -2.1), vec2(5.4, 5.8), vec4(2.0));
+      float dBack = max(abs(dBackFill) - halfS, -(dFrontFill - halfS - 0.55));
+      d = min(abs(dFrontFill) - halfS, dBack);
+      break;
+    }
+    case 24: {  // reply
+      float dHead = sdSegment(vec2(p.x, abs(p.y + 1.6)), vec2(-6.8, 0.0), vec2(-2.6, 4.2)) - halfS;
+      float dShaft = sdSegment(p, vec2(-6.4, -1.6), vec2(2.4, -1.6)) - halfS;
+      float dCurve = sdArc(p - vec2(2.4, 3.4), 5.0, -1.5707963, 1.5707963, halfS);
+      float dTail = sdSegment(p, vec2(7.4, 3.4), vec2(7.4, 6.2)) - halfS;
+      d = min(min(dHead, dShaft), min(dCurve, dTail));
+      break;
+    }
+    case 25: {  // smile
+      float dRing = abs(length(p) - 8.2) - halfS;
+      float dEyes = length(vec2(abs(p.x) - 2.9, p.y + 1.8)) - dotR;
+      float dMouth = sdArc(p - vec2(0.0, 0.2), 4.2, 0.55, 2.04, halfS);
+      d = min(dRing, min(dEyes, dMouth));
+      break;
+    }
+    case 26: {  // more_horiz
+      float rDot = max(halfS * 1.4, 1.4);
+      d = min(length(vec2(abs(p.x) - 5.8, p.y)), length(p)) - rDot;
+      break;
+    }
+    case 27:    // chevron_down
+    case 28:    // chevron_right
+    case 29:    // chevron_up
+    case 30: {  // chevron_left
+      vec2 q = (id == 27) ? p
+             : (id == 28) ? vec2(p.y, p.x)
+             : (id == 29) ? vec2(p.x, -p.y)
+                          : vec2(p.y, -p.x);
+      d = sdSegment(vec2(abs(q.x), q.y), vec2(0.0, 2.8), vec2(5.2, -2.4)) - halfS;
+      break;
+    }
+    case 31: {  // paperclip
+      vec2 q = rot2(-0.78539816) * p;
+      float l1 = sdSegment(q, vec2(-4.2, -3.8), vec2(4.8, -3.8)) - halfS;
+      float a1 = sdArc(q - vec2(4.8, 0.0), 3.8, -1.5707963, 3.14159265, halfS);
+      float l2 = sdSegment(q, vec2(4.8, 3.8), vec2(-5.2, 3.8)) - halfS;
+      float a2 = sdArc(q - vec2(-5.2, 1.4), 2.4, 1.5707963, 3.14159265, halfS);
+      float l3 = sdSegment(q, vec2(-5.2, -1.0), vec2(3.4, -1.0)) - halfS;
+      d = min(min(min(l1, a1), min(l2, a2)), l3);
+      break;
+    }
+    case 32: {  // refresh
+      d = min(sdRefreshHalf(p, halfS), sdRefreshHalf(-p, halfS));
+      break;
+    }
+    case 33: {  // git_branch
+      float c0 = length(p - vec2(-4.4, -5.6)) - 2.2;
+      float c1 = length(p - vec2(-4.4, 5.6)) - 2.2;
+      float c2 = length(p - vec2(4.4, -3.4)) - 2.2;
+      float dNodes = min(min(c0, c1), c2);
+      float dStem = sdSegment(p, vec2(-4.4, -3.4), vec2(-4.4, 3.4)) - halfS;
+      float dArcB = sdArc(p - vec2(-0.2, -1.2), 4.6, 0.0, 1.5707963, halfS);
+      float dJoin = sdSegment(p, vec2(-0.2, 3.4), vec2(-4.4, 3.4)) - halfS;
+      float dLines = max(min(dStem, min(dArcB, dJoin)), -dNodes);
+      d = min(abs(dNodes) - halfS, dLines);
+      break;
+    }
+    case 34: {  // clock
+      float dRing = abs(length(p) - 8.2) - halfS;
+      float dHands = min(sdSegment(p, vec2(0.0, -4.4), vec2(0.0, 0.0)),
+                         sdSegment(p, vec2(0.0, 0.0), vec2(3.6, 2.0))) - halfS;
+      d = min(dRing, dHands);
+      break;
+    }
+    case 35: {  // terminal
+      float dBox = abs(sdRoundedBox(p, vec2(8.2, 7.0), vec4(2.6))) - halfS;
+      float dPrompt = sdSegment(vec2(p.x, abs(p.y + 0.2)), vec2(-1.4, 0.0), vec2(-4.4, 2.8)) - halfS;
+      float dCur = sdSegment(p, vec2(0.4, 2.8), vec2(4.6, 2.8)) - halfS;
+      d = min(dBox, min(dPrompt, dCur));
+      break;
+    }
+    case 36: {  // file_code
+      float dPage = abs(sdRoundedBox(p, vec2(7.6, 8.2), vec4(2.4))) - halfS;
+      float dCode = sdSegment(abs(p), vec2(4.7, 0.0), vec2(2.1, 2.5)) - halfS * 0.88;
+      d = min(dPage, dCode);
+      break;
+    }
+    case 37: {  // filter
+      float dTop = sdTriangle(p, vec2(-7.8, -6.0), vec2(7.8, -6.0), vec2(0.0, 2.8)) - 0.7;
+      float dSpout = sdRoundedBox(p - vec2(0.0, 3.6), vec2(2.0, 3.8), vec4(0.6, 0.6, 1.0, 1.0));
+      d = abs(smin2(dTop, dSpout, 1.0)) - halfS;
+      break;
+    }
+    case 38: {  // external_link
+      float dBox = abs(sdRoundedBox(p - vec2(-0.6, 0.6), vec2(6.8, 6.8), vec4(2.2))) - halfS;
+      dBox = max(dBox, -sdRoundedBox(p - vec2(4.6, -4.6), vec2(4.4, 4.4), vec4(1.0)));
+      float dShaft = sdSegment(p, vec2(-0.6, 0.6), vec2(7.4, -7.4));
+      float dHead = min(sdSegment(p, vec2(2.6, -7.4), vec2(7.4, -7.4)),
+                        sdSegment(p, vec2(7.4, -7.4), vec2(7.4, -2.6)));
+      d = min(dBox, min(dShaft, dHead) - halfS);
+      break;
+    }
+    case 39: {  // sliders
+      float k0 = length(p - vec2(-3.0, -6.0)) - 2.05;
+      float k1 = length(p - vec2(3.2, 0.0)) - 2.05;
+      float k2 = length(p - vec2(-1.4, 6.0)) - 2.05;
+      float t0 = max(sdSegment(p, vec2(-7.8, -6.0), vec2(7.8, -6.0)) - halfS, -k0);
+      float t1 = max(sdSegment(p, vec2(-7.8, 0.0), vec2(7.8, 0.0)) - halfS, -k1);
+      float t2 = max(sdSegment(p, vec2(-7.8, 6.0), vec2(7.8, 6.0)) - halfS, -k2);
+      d = min(min(min(t0, t1), t2), abs(min(min(k0, k1), k2)) - halfS);
+      break;
+    }
+    case 40: {  // heart
+      vec2 hq = vec2(p.x, 7.2 - p.y) / 13.4;
+      d = abs(sdHeart2(hq) * 13.4) - halfS;
+      break;
+    }
+    case 41: {  // thumbs_up
+      float dCuff = abs(sdRoundedBox(p - vec2(-6.0, 2.6), vec2(2.0, 4.6), vec4(1.3, 0.4, 0.4, 1.3))) - halfS;
+      float dPalm = sdRoundedBox(p - vec2(1.4, 2.4), vec2(5.4 - clamp((p.y + 2.4) * 0.10, 0.0, 1.0), 4.8),
+                                 vec4(0.8, 2.2, 2.4, 0.8));
+      float dThumb = sdSegment(p, vec2(-2.2, -0.6), vec2(-0.6, -5.8)) - 1.75;
+      d = min(dCuff, abs(smin2(dPalm, dThumb, 1.0)) - halfS);
+      break;
+    }
+    case 42: {  // hash
+      float v1 = sdSegment(p, vec2(-2.2, -7.2), vec2(-3.6, 7.2));
+      float v2 = sdSegment(p, vec2(3.6, -7.2), vec2(2.2, 7.2));
+      float h1 = sdSegment(p, vec2(-7.2, -2.8), vec2(7.2, -2.8));
+      float h2 = sdSegment(p, vec2(-7.2, 2.8), vec2(7.2, 2.8));
+      d = min(min(v1, v2), min(h1, h2)) - halfS;
+      break;
+    }
+    case 43: {  // check_circle
+      float dRing = abs(length(p) - 8.2) - halfS;
+      float dChk = min(sdSegment(p, vec2(-3.6, 0.3), vec2(-0.9, 3.0)),
+                       sdSegment(p, vec2(-0.9, 3.0), vec2(3.9, -2.6))) - halfS;
+      d = min(dRing, dChk);
+      break;
+    }
+    case 44: {  // alert_circle
+      float dRing = abs(length(p) - 8.2) - halfS;
+      float dBar = sdSegment(p, vec2(0.0, -4.2), vec2(0.0, 0.8)) - halfS;
+      float dDot = length(p - vec2(0.0, 4.0)) - dotR;
+      d = min(dRing, min(dBar, dDot));
+      break;
+    }
+    case 45: {  // play (filled rounded triangle)
+      d = sdTriangle(p, vec2(-4.2, -5.8), vec2(5.8, 0.0), vec2(-4.2, 5.8)) - 1.5;
+      break;
+    }
+    case 46: {  // pause (filled rounded pills)
+      d = sdRoundedBox(vec2(abs(p.x) - 3.6, p.y), vec2(1.9, 6.4), vec4(1.4));
+      break;
+    }
+    default:
+      discard;
+  }
+
+  float alpha = 1.0 - smoothstep(-aa, aa, d);
+  if (alpha <= 0.001) {
+    discard;
+  }
+  return vec4(vColor.rgb, vColor.a * alpha);
+}
+
+// ============================================================================
 // Main Fragment Entry Point
 // ============================================================================
 
@@ -501,6 +845,8 @@ void main() {
       discard;
     }
     col = vec4(vColor.rgb, vColor.a * a);
+  } else if (kind == 10) {
+    col = shadeIconSDF();
   } else {
     discard;
   }

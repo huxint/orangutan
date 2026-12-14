@@ -86,6 +86,116 @@ void fill_rgba(float (&dst)[4], Color c) noexcept {
   dst[3] = c.a;
 }
 
+[[nodiscard]] constexpr int canonical_icon_id(IconKind kind) noexcept {
+  switch (kind) {
+    case IconKind::chat:
+    case IconKind::rail_chats:
+    case IconKind::thread:
+      return 0;
+    case IconKind::memory:
+    case IconKind::rail_memory:
+    case IconKind::book:
+      return 1;
+    case IconKind::bell:
+      return 2;
+    case IconKind::sparkles:
+      return 3;
+    case IconKind::settings:
+    case IconKind::rail_settings:
+      return 4;
+    case IconKind::plus:
+      return 5;
+    case IconKind::send:
+    case IconKind::arrow_up:
+      return 6;
+    case IconKind::arrow_down:
+      return 7;
+    case IconKind::stop:
+      return 8;
+    case IconKind::sun:
+      return 9;
+    case IconKind::moon:
+      return 10;
+    case IconKind::check:
+      return 11;
+    case IconKind::trash:
+      return 12;
+    case IconKind::shield:
+      return 13;
+    case IconKind::rail_tasks:
+    case IconKind::split_tasks:
+      return 14;
+    case IconKind::folder:
+    case IconKind::rail_files:
+      return 15;
+    case IconKind::rail_agents:
+    case IconKind::users:
+      return 16;
+    case IconKind::rail_usage:
+      return 17;
+    case IconKind::calendar:
+    case IconKind::rail_routines:
+      return 18;
+    case IconKind::search:
+      return 19;
+    case IconKind::sidebar_right:
+      return 20;
+    case IconKind::close:
+      return 21;
+    case IconKind::edit:
+      return 22;
+    case IconKind::copy:
+      return 23;
+    case IconKind::reply:
+      return 24;
+    case IconKind::smile:
+      return 25;
+    case IconKind::more_horiz:
+      return 26;
+    case IconKind::chevron_down:
+      return 27;
+    case IconKind::chevron_right:
+      return 28;
+    case IconKind::chevron_up:
+      return 29;
+    case IconKind::chevron_left:
+      return 30;
+    case IconKind::paperclip:
+      return 31;
+    case IconKind::refresh:
+      return 32;
+    case IconKind::git_branch:
+      return 33;
+    case IconKind::clock:
+      return 34;
+    case IconKind::terminal:
+      return 35;
+    case IconKind::file_code:
+      return 36;
+    case IconKind::filter:
+      return 37;
+    case IconKind::external_link:
+      return 38;
+    case IconKind::sliders:
+      return 39;
+    case IconKind::heart:
+      return 40;
+    case IconKind::thumbs_up:
+      return 41;
+    case IconKind::hash:
+      return 42;
+    case IconKind::check_circle:
+      return 43;
+    case IconKind::alert_circle:
+      return 44;
+    case IconKind::play:
+      return 45;
+    case IconKind::pause:
+      return 46;
+  }
+  return 0;
+}
+
 struct MascotPose2D {
   float look_x{0.0F};
   float look_y{0.0F};
@@ -541,9 +651,9 @@ void DrawList::toggle_switch(Rect r, bool enabled, Color on_track, Color off_tra
   const float ky = r.y + rad;
   shadow(Rect{kx - knob_r, ky - knob_r, knob_r * 2.0F, knob_r * 2.0F},
          knob_r,
-         3.0F,
+         2.0F,
          1.0F,
-         Color{0.08F, 0.10F, 0.16F, 0.18F});
+         Color{0.08F, 0.10F, 0.16F, 0.10F});
   circle(kx, ky, knob_r, thumb);
 }
 
@@ -565,404 +675,23 @@ void DrawList::progress_ring(float cx,
 }
 
 void DrawList::icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w) {
-  const float r = size * 0.5F;
-  const float s = stroke_w > 0.0F ? stroke_w : std::clamp(size * 0.097F, 1.35F, 2.2F);
-  const Color none{0.0F, 0.0F, 0.0F, 0.0F};
-
-  switch (kind) {
-    // ------------------------------------------------------------------------
-    // Rail & Primary Navigation Icons (uniform optical box & crisp Lucide feel)
-    // ------------------------------------------------------------------------
-    case IconKind::chat:
-    case IconKind::rail_chats:
-      rect_radii(Rect{cx - r * 0.78F, cy - r * 0.66F, r * 1.56F, r * 1.14F},
-                 r * 0.30F,
-                 r * 0.30F,
-                 r * 0.30F,
-                 r * 0.08F,
-                 none,
-                 color,
-                 s);
-      line(cx - r * 0.72F, cy + r * 0.42F, cx - r * 0.72F, cy + r * 0.76F, s, color);
-      line(cx - r * 0.72F, cy + r * 0.76F, cx - r * 0.32F, cy + r * 0.44F, s, color);
-      break;
-
-    case IconKind::rail_agents:
-      ring(cx, cy - r * 0.34F, r * 0.34F, s, color);
-      arc(cx, cy + r * 0.88F, r * 0.68F, kPi * 1.16F, kPi * 0.68F, s, color);
-      break;
-
-    case IconKind::rail_usage:
-      line(cx - r * 0.82F, cy, cx - r * 0.44F, cy, s, color);
-      line(cx - r * 0.44F, cy, cx - r * 0.18F, cy - r * 0.66F, s, color);
-      line(cx - r * 0.18F, cy - r * 0.66F, cx + r * 0.18F, cy + r * 0.66F, s, color);
-      line(cx + r * 0.18F, cy + r * 0.66F, cx + r * 0.44F, cy, s, color);
-      line(cx + r * 0.44F, cy, cx + r * 0.82F, cy, s, color);
-      break;
-
-    case IconKind::rail_tasks:
-      rect(Rect{cx - r * 0.76F, cy - r * 0.68F, r * 1.52F, r * 1.36F}, r * 0.22F, none, color, s);
-      line(cx - r * 0.24F, cy - r * 0.62F, cx - r * 0.24F, cy + r * 0.62F, s, color);
-      line(cx + r * 0.24F, cy - r * 0.62F, cx + r * 0.24F, cy + r * 0.62F, s, color);
-      break;
-
-    case IconKind::memory:
-    case IconKind::rail_memory:
-      rect(Rect{cx - r * 0.68F, cy - r * 0.78F, r * 1.36F, r * 1.56F}, r * 0.22F, none, color, s);
-      line(cx - r * 0.34F, cy - r * 0.30F, cx + r * 0.34F, cy - r * 0.30F, s, color);
-      line(cx - r * 0.34F, cy + r * 0.06F, cx + r * 0.34F, cy + r * 0.06F, s, color);
-      line(cx - r * 0.34F, cy + r * 0.40F, cx + r * 0.10F, cy + r * 0.40F, s, color);
-      break;
-
-    case IconKind::calendar:
-    case IconKind::rail_routines:
-      rect(Rect{cx - r * 0.74F, cy - r * 0.58F, r * 1.48F, r * 1.32F}, r * 0.22F, none, color, s);
-      line(cx - r * 0.70F, cy - r * 0.14F, cx + r * 0.70F, cy - r * 0.14F, s, color);
-      line(cx - r * 0.34F, cy - r * 0.78F, cx - r * 0.34F, cy - r * 0.44F, s, color);
-      line(cx + r * 0.34F, cy - r * 0.78F, cx + r * 0.34F, cy - r * 0.44F, s, color);
-      circle(cx - r * 0.28F, cy + r * 0.26F, s * 0.55F, color);
-      circle(cx + r * 0.28F, cy + r * 0.26F, s * 0.55F, color);
-      break;
-
-    case IconKind::folder:
-    case IconKind::rail_files:
-      rect_radii(Rect{cx - r * 0.78F, cy - r * 0.44F, r * 1.56F, r * 1.12F},
-                 r * 0.10F,
-                 r * 0.22F,
-                 r * 0.22F,
-                 r * 0.22F,
-                 none,
-                 color,
-                 s);
-      line(cx - r * 0.74F, cy - r * 0.44F, cx - r * 0.74F, cy - r * 0.62F, s, color);
-      line(cx - r * 0.74F, cy - r * 0.62F, cx - r * 0.18F, cy - r * 0.62F, s, color);
-      line(cx - r * 0.18F, cy - r * 0.62F, cx - r * 0.02F, cy - r * 0.44F, s, color);
-      break;
-
-    case IconKind::settings:
-    case IconKind::rail_settings:
-      ring(cx, cy, r * 0.62F, s, color);
-      for (int i = 0; i < 8; ++i) {
-        const float a = static_cast<float>(i) * (kPi / 4.0F);
-        line(cx + std::cos(a) * r * 0.56F,
-             cy + std::sin(a) * r * 0.56F,
-             cx + std::cos(a) * r * 0.74F,
-             cy + std::sin(a) * r * 0.74F,
-             s * 1.15F,
-             color);
-      }
-      break;
-
-    // ------------------------------------------------------------------------
-    // Legacy & Semantic Icons
-    // ------------------------------------------------------------------------
-    case IconKind::bell:
-      arc(cx, cy - r * 0.08F, r * 0.54F, kPi, kPi, s, color);
-      line(cx - r * 0.54F, cy - r * 0.08F, cx - r * 0.66F, cy + r * 0.42F, s, color);
-      line(cx + r * 0.54F, cy - r * 0.08F, cx + r * 0.66F, cy + r * 0.42F, s, color);
-      line(cx - r * 0.76F, cy + r * 0.42F, cx + r * 0.76F, cy + r * 0.42F, s, color);
-      arc(cx, cy + r * 0.50F, r * 0.20F, 0.15F, kPi - 0.30F, s, color);
-      break;
-
-    case IconKind::sparkles:
-      triangle(cx, cy - r * 0.84F, cx + r * 0.22F, cy, cx - r * 0.22F, cy, color, 0.4F);
-      triangle(cx, cy + r * 0.84F, cx - r * 0.22F, cy, cx + r * 0.22F, cy, color, 0.4F);
-      triangle(cx - r * 0.84F, cy, cx, cy - r * 0.22F, cx, cy + r * 0.22F, color, 0.4F);
-      triangle(cx + r * 0.84F, cy, cx, cy + r * 0.22F, cx, cy - r * 0.22F, color, 0.4F);
-      break;
-
-    case IconKind::plus:
-      line(cx - r * 0.64F, cy, cx + r * 0.64F, cy, s, color);
-      line(cx, cy - r * 0.64F, cx, cy + r * 0.64F, s, color);
-      break;
-
-    case IconKind::send:
-    case IconKind::arrow_up:
-      line(cx, cy + r * 0.66F, cx, cy - r * 0.60F, s, color);
-      line(cx - r * 0.48F, cy - r * 0.14F, cx, cy - r * 0.62F, s, color);
-      line(cx + r * 0.48F, cy - r * 0.14F, cx, cy - r * 0.62F, s, color);
-      break;
-
-    case IconKind::arrow_down:
-      line(cx, cy - r * 0.66F, cx, cy + r * 0.60F, s, color);
-      line(cx - r * 0.48F, cy + r * 0.14F, cx, cy + r * 0.62F, s, color);
-      line(cx + r * 0.48F, cy + r * 0.14F, cx, cy + r * 0.62F, s, color);
-      break;
-
-    case IconKind::stop:
-      rect(Rect{cx - r * 0.46F, cy - r * 0.46F, r * 0.92F, r * 0.92F}, r * 0.18F, color);
-      break;
-
-    case IconKind::sun:
-      ring(cx, cy, r * 0.36F, s, color);
-      for (int i = 0; i < 8; ++i) {
-        const float a = static_cast<float>(i) * (kPi / 4.0F);
-        line(cx + std::cos(a) * r * 0.56F,
-             cy + std::sin(a) * r * 0.56F,
-             cx + std::cos(a) * r * 0.80F,
-             cy + std::sin(a) * r * 0.80F,
-             s,
-             color);
-      }
-      break;
-
-    case IconKind::moon:
-      arc(cx, cy, r * 0.64F, 0.05F, kPi * 1.40F, s, color);
-      arc(cx + r * 0.38F, cy - r * 0.44F, r * 0.52F, kPi * 0.34F, kPi * 0.78F, s, color);
-      break;
-
-    case IconKind::check:
-      line(cx - r * 0.56F, cy + r * 0.04F, cx - r * 0.14F, cy + r * 0.46F, s, color);
-      line(cx - r * 0.14F, cy + r * 0.46F, cx + r * 0.62F, cy - r * 0.42F, s, color);
-      break;
-
-    case IconKind::trash:
-      line(cx - r * 0.68F, cy - r * 0.44F, cx + r * 0.68F, cy - r * 0.44F, s, color);
-      rect(Rect{cx - r * 0.48F, cy - r * 0.40F, r * 0.96F, r * 1.12F}, r * 0.16F, none, color, s);
-      line(cx - r * 0.22F, cy - r * 0.72F, cx + r * 0.22F, cy - r * 0.72F, s, color);
-      line(cx - r * 0.18F, cy - r * 0.12F, cx - r * 0.18F, cy + r * 0.42F, s * 0.9F, color);
-      line(cx + r * 0.18F, cy - r * 0.12F, cx + r * 0.18F, cy + r * 0.42F, s * 0.9F, color);
-      break;
-
-    case IconKind::shield:
-      line(cx, cy - r * 0.76F, cx - r * 0.64F, cy - r * 0.50F, s, color);
-      line(cx, cy - r * 0.76F, cx + r * 0.64F, cy - r * 0.50F, s, color);
-      line(cx - r * 0.64F, cy - r * 0.50F, cx - r * 0.56F, cy + r * 0.14F, s, color);
-      line(cx + r * 0.64F, cy - r * 0.50F, cx + r * 0.56F, cy + r * 0.14F, s, color);
-      line(cx - r * 0.56F, cy + r * 0.14F, cx, cy + r * 0.76F, s, color);
-      line(cx + r * 0.56F, cy + r * 0.14F, cx, cy + r * 0.76F, s, color);
-      break;
-
-    case IconKind::split_tasks:
-      circle(cx - r * 0.54F, cy, r * 0.20F, color);
-      circle(cx + r * 0.54F, cy - r * 0.46F, r * 0.18F, color);
-      circle(cx + r * 0.54F, cy + r * 0.46F, r * 0.18F, color);
-      line(cx - r * 0.34F, cy, cx + r * 0.36F, cy - r * 0.42F, s, color);
-      line(cx - r * 0.34F, cy, cx + r * 0.36F, cy + r * 0.42F, s, color);
-      break;
-
-    // ------------------------------------------------------------------------
-    // Chrome, Toolbar, Inspector & Controls Icons
-    // ------------------------------------------------------------------------
-    case IconKind::search:
-      ring(cx - r * 0.12F, cy - r * 0.12F, r * 0.54F, s, color);
-      line(cx + r * 0.28F, cy + r * 0.28F, cx + r * 0.74F, cy + r * 0.74F, s, color);
-      break;
-
-    case IconKind::sidebar_right:
-      rect(Rect{cx - r * 0.78F, cy - r * 0.66F, r * 1.56F, r * 1.32F}, r * 0.22F, none, color, s);
-      line(cx + r * 0.24F, cy - r * 0.60F, cx + r * 0.24F, cy + r * 0.60F, s, color);
-      break;
-
-    case IconKind::close:
-      line(cx - r * 0.54F, cy - r * 0.54F, cx + r * 0.54F, cy + r * 0.54F, s, color);
-      line(cx + r * 0.54F, cy - r * 0.54F, cx - r * 0.54F, cy + r * 0.54F, s, color);
-      break;
-
-    case IconKind::edit:
-      line(cx - r * 0.62F, cy + r * 0.64F, cx - r * 0.52F, cy + r * 0.22F, s, color);
-      line(cx - r * 0.52F, cy + r * 0.22F, cx + r * 0.34F, cy - r * 0.64F, s, color);
-      line(cx + r * 0.34F, cy - r * 0.64F, cx + r * 0.66F, cy - r * 0.32F, s, color);
-      line(cx + r * 0.66F, cy - r * 0.32F, cx - r * 0.20F, cy + r * 0.54F, s, color);
-      line(cx - r * 0.20F, cy + r * 0.54F, cx - r * 0.62F, cy + r * 0.64F, s, color);
-      break;
-
-    case IconKind::copy:
-      rect(Rect{cx - r * 0.22F, cy - r * 0.22F, r * 0.96F, r * 0.98F}, r * 0.18F, none, color, s);
-      line(cx - r * 0.68F, cy + r * 0.24F, cx - r * 0.68F, cy - r * 0.54F, s, color);
-      arc(cx - r * 0.50F, cy - r * 0.54F, r * 0.18F, kPi, kPi * 0.5F, s, color);
-      line(cx - r * 0.50F, cy - r * 0.72F, cx + r * 0.24F, cy - r * 0.72F, s, color);
-      break;
-
-    case IconKind::reply:
-      line(cx - r * 0.68F, cy - r * 0.16F, cx - r * 0.26F, cy - r * 0.56F, s, color);
-      line(cx - r * 0.68F, cy - r * 0.16F, cx - r * 0.26F, cy + r * 0.24F, s, color);
-      line(cx - r * 0.64F, cy - r * 0.16F, cx + r * 0.24F, cy - r * 0.16F, s, color);
-      arc(cx + r * 0.24F, cy + r * 0.30F, r * 0.46F, -kPi * 0.5F, kPi * 0.62F, s, color);
-      break;
-
-    case IconKind::thread:
-      rect_radii(Rect{cx - r * 0.76F, cy - r * 0.64F, r * 1.52F, r * 1.12F},
-                 r * 0.28F,
-                 r * 0.28F,
-                 r * 0.28F,
-                 r * 0.10F,
-                 none,
-                 color,
-                 s);
-      line(cx - r * 0.70F, cy + r * 0.42F, cx - r * 0.70F, cy + r * 0.74F, s, color);
-      line(cx - r * 0.70F, cy + r * 0.74F, cx - r * 0.30F, cy + r * 0.44F, s, color);
-      line(cx - r * 0.36F, cy - r * 0.22F, cx + r * 0.36F, cy - r * 0.22F, s * 0.9F, color);
-      line(cx - r * 0.36F, cy + r * 0.10F, cx + r * 0.16F, cy + r * 0.10F, s * 0.9F, color);
-      break;
-
-    case IconKind::smile:
-      ring(cx, cy, r * 0.76F, s, color);
-      circle(cx - r * 0.26F, cy - r * 0.16F, s * 0.62F, color);
-      circle(cx + r * 0.26F, cy - r * 0.16F, s * 0.62F, color);
-      arc(cx, cy + r * 0.02F, r * 0.38F, kPi * 0.20F, kPi * 0.60F, s, color);
-      break;
-
-    case IconKind::more_horiz:
-      circle(cx - r * 0.56F, cy, s * 0.72F, color);
-      circle(cx, cy, s * 0.72F, color);
-      circle(cx + r * 0.56F, cy, s * 0.72F, color);
-      break;
-
-    case IconKind::chevron_down:
-      line(cx - r * 0.52F, cy - r * 0.22F, cx, cy + r * 0.30F, s, color);
-      line(cx, cy + r * 0.30F, cx + r * 0.52F, cy - r * 0.22F, s, color);
-      break;
-
-    case IconKind::chevron_right:
-      line(cx - r * 0.22F, cy - r * 0.52F, cx + r * 0.30F, cy, s, color);
-      line(cx + r * 0.30F, cy, cx - r * 0.22F, cy + r * 0.52F, s, color);
-      break;
-
-    case IconKind::chevron_up:
-      line(cx - r * 0.52F, cy + r * 0.22F, cx, cy - r * 0.30F, s, color);
-      line(cx, cy - r * 0.30F, cx + r * 0.52F, cy + r * 0.22F, s, color);
-      break;
-
-    case IconKind::chevron_left:
-      line(cx + r * 0.22F, cy - r * 0.52F, cx - r * 0.30F, cy, s, color);
-      line(cx - r * 0.30F, cy, cx + r * 0.22F, cy + r * 0.52F, s, color);
-      break;
-
-    case IconKind::paperclip:
-      line(cx + r * 0.088F, cy - r * 0.512F, cx - r * 0.50F, cy + r * 0.076F, s, color);
-      arc(cx + r * 0.30F, cy - r * 0.30F, r * 0.30F, -kPi * 0.75F, kPi, s, color);
-      line(cx + r * 0.512F, cy - r * 0.088F, cx - r * 0.10F, cy + r * 0.524F, s, color);
-      arc(cx - r * 0.241F, cy + r * 0.383F, r * 0.20F, kPi * 0.25F, kPi, s, color);
-      line(cx - r * 0.383F, cy + r * 0.241F, cx + r * 0.18F, cy - r * 0.322F, s, color);
-      break;
-
-    case IconKind::refresh:
-      arc(cx, cy, r * 0.62F, -kPi * 0.85F, kPi * 0.78F, s, color);
-      line(cx + r * 0.60F, cy - r * 0.14F, cx + r * 0.64F, cy - r * 0.46F, s, color);
-      line(cx + r * 0.60F, cy - r * 0.14F, cx + r * 0.32F, cy - r * 0.16F, s, color);
-      arc(cx, cy, r * 0.62F, kPi * 0.15F, kPi * 0.78F, s, color);
-      line(cx - r * 0.60F, cy + r * 0.14F, cx - r * 0.64F, cy + r * 0.46F, s, color);
-      line(cx - r * 0.60F, cy + r * 0.14F, cx - r * 0.32F, cy + r * 0.16F, s, color);
-      break;
-
-    case IconKind::git_branch:
-      ring(cx - r * 0.40F, cy - r * 0.52F, r * 0.22F, s, color);
-      ring(cx - r * 0.40F, cy + r * 0.52F, r * 0.22F, s, color);
-      ring(cx + r * 0.42F, cy - r * 0.32F, r * 0.22F, s, color);
-      line(cx - r * 0.40F, cy - r * 0.30F, cx - r * 0.40F, cy + r * 0.30F, s, color);
-      arc(cx + r * 0.02F, cy - r * 0.10F, r * 0.40F, 0.0F, kPi * 0.50F, s, color);
-      line(cx - r * 0.40F, cy + r * 0.30F, cx + r * 0.02F, cy + r * 0.30F, s, color);
-      break;
-
-    case IconKind::clock:
-      ring(cx, cy, r * 0.76F, s, color);
-      line(cx, cy - r * 0.42F, cx, cy, s, color);
-      line(cx, cy, cx + r * 0.34F, cy + r * 0.20F, s, color);
-      break;
-
-    case IconKind::terminal:
-      rect(Rect{cx - r * 0.78F, cy - r * 0.66F, r * 1.56F, r * 1.32F}, r * 0.22F, none, color, s);
-      line(cx - r * 0.44F, cy - r * 0.24F, cx - r * 0.14F, cy + r * 0.02F, s, color);
-      line(cx - r * 0.14F, cy + r * 0.02F, cx - r * 0.44F, cy + r * 0.28F, s, color);
-      line(cx + r * 0.04F, cy + r * 0.28F, cx + r * 0.46F, cy + r * 0.28F, s, color);
-      break;
-
-    case IconKind::book:
-      rect(Rect{cx - r * 0.66F, cy - r * 0.76F, r * 1.32F, r * 1.52F}, r * 0.18F, none, color, s);
-      line(cx - r * 0.34F, cy - r * 0.72F, cx - r * 0.34F, cy + r * 0.72F, s, color);
-      line(cx - r * 0.06F, cy - r * 0.28F, cx + r * 0.38F, cy - r * 0.28F, s * 0.9F, color);
-      line(cx - r * 0.06F, cy + r * 0.04F, cx + r * 0.38F, cy + r * 0.04F, s * 0.9F, color);
-      break;
-
-    case IconKind::users:
-      ring(cx - r * 0.24F, cy - r * 0.32F, r * 0.28F, s, color);
-      arc(cx - r * 0.24F, cy + r * 0.80F, r * 0.58F, kPi * 1.15F, kPi * 0.70F, s, color);
-      ring(cx + r * 0.36F, cy - r * 0.24F, r * 0.22F, s, color);
-      arc(cx + r * 0.38F, cy + r * 0.76F, r * 0.46F, kPi * 1.32F, kPi * 0.50F, s, color);
-      break;
-
-    case IconKind::file_code:
-      rect(Rect{cx - r * 0.66F, cy - r * 0.78F, r * 1.32F, r * 1.56F}, r * 0.20F, none, color, s);
-      line(cx - r * 0.14F, cy - r * 0.22F, cx - r * 0.38F, cy + r * 0.04F, s * 0.95F, color);
-      line(cx - r * 0.38F, cy + r * 0.04F, cx - r * 0.14F, cy + r * 0.30F, s * 0.95F, color);
-      line(cx + r * 0.14F, cy - r * 0.22F, cx + r * 0.38F, cy + r * 0.04F, s * 0.95F, color);
-      line(cx + r * 0.38F, cy + r * 0.04F, cx + r * 0.14F, cy + r * 0.30F, s * 0.95F, color);
-      break;
-
-    case IconKind::filter:
-      line(cx - r * 0.74F, cy - r * 0.58F, cx + r * 0.74F, cy - r * 0.58F, s, color);
-      line(cx - r * 0.74F, cy - r * 0.58F, cx - r * 0.18F, cy + r * 0.10F, s, color);
-      line(cx + r * 0.74F, cy - r * 0.58F, cx + r * 0.18F, cy + r * 0.10F, s, color);
-      line(cx - r * 0.18F, cy + r * 0.10F, cx - r * 0.18F, cy + r * 0.68F, s, color);
-      line(cx + r * 0.18F, cy + r * 0.10F, cx + r * 0.18F, cy + r * 0.52F, s, color);
-      line(cx - r * 0.18F, cy + r * 0.68F, cx + r * 0.18F, cy + r * 0.52F, s, color);
-      break;
-
-    case IconKind::external_link:
-      line(cx - r * 0.06F, cy - r * 0.66F, cx - r * 0.64F, cy - r * 0.66F, s, color);
-      line(cx - r * 0.64F, cy - r * 0.66F, cx - r * 0.64F, cy + r * 0.64F, s, color);
-      line(cx - r * 0.64F, cy + r * 0.64F, cx + r * 0.64F, cy + r * 0.64F, s, color);
-      line(cx + r * 0.64F, cy + r * 0.64F, cx + r * 0.64F, cy + r * 0.08F, s, color);
-      line(cx + r * 0.18F, cy - r * 0.66F, cx + r * 0.68F, cy - r * 0.66F, s, color);
-      line(cx + r * 0.68F, cy - r * 0.66F, cx + r * 0.68F, cy - r * 0.16F, s, color);
-      line(cx - r * 0.06F, cy + r * 0.08F, cx + r * 0.64F, cy - r * 0.62F, s, color);
-      break;
-
-    case IconKind::sliders:
-      line(cx - r * 0.74F, cy - r * 0.46F, cx + r * 0.74F, cy - r * 0.46F, s, color);
-      circle(cx - r * 0.24F, cy - r * 0.46F, r * 0.18F, color);
-      line(cx - r * 0.74F, cy, cx + r * 0.74F, cy, s, color);
-      circle(cx + r * 0.30F, cy, r * 0.18F, color);
-      line(cx - r * 0.74F, cy + r * 0.46F, cx + r * 0.74F, cy + r * 0.46F, s, color);
-      circle(cx - r * 0.12F, cy + r * 0.46F, r * 0.18F, color);
-      break;
-
-    case IconKind::heart:
-      arc(cx - r * 0.34F, cy - r * 0.22F, r * 0.34F, kPi * 0.85F, kPi * 1.15F, s, color);
-      arc(cx + r * 0.34F, cy - r * 0.22F, r * 0.34F, kPi * 1.00F, kPi * 1.15F, s, color);
-      line(cx - r * 0.64F, cy - r * 0.07F, cx, cy + r * 0.66F, s, color);
-      line(cx + r * 0.64F, cy - r * 0.07F, cx, cy + r * 0.66F, s, color);
-      break;
-
-    case IconKind::thumbs_up:
-      rect(Rect{cx - r * 0.74F, cy - r * 0.10F, r * 0.36F, r * 0.76F}, r * 0.10F, none, color, s);
-      line(cx - r * 0.36F, cy - r * 0.08F, cx - r * 0.08F, cy - r * 0.66F, s, color);
-      line(cx - r * 0.08F, cy - r * 0.66F, cx + r * 0.14F, cy - r * 0.62F, s, color);
-      line(cx + r * 0.14F, cy - r * 0.62F, cx + r * 0.06F, cy - r * 0.16F, s, color);
-      line(cx + r * 0.06F, cy - r * 0.16F, cx + r * 0.62F, cy - r * 0.16F, s, color);
-      line(cx + r * 0.62F, cy - r * 0.16F, cx + r * 0.48F, cy + r * 0.60F, s, color);
-      line(cx + r * 0.48F, cy + r * 0.60F, cx - r * 0.36F, cy + r * 0.60F, s, color);
-      break;
-
-    case IconKind::hash:
-      line(cx - r * 0.22F, cy - r * 0.68F, cx - r * 0.36F, cy + r * 0.68F, s, color);
-      line(cx + r * 0.36F, cy - r * 0.68F, cx + r * 0.22F, cy + r * 0.68F, s, color);
-      line(cx - r * 0.68F, cy - r * 0.24F, cx + r * 0.68F, cy - r * 0.24F, s, color);
-      line(cx - r * 0.68F, cy + r * 0.24F, cx + r * 0.68F, cy + r * 0.24F, s, color);
-      break;
-
-    case IconKind::check_circle:
-      ring(cx, cy, r * 0.76F, s, color);
-      line(cx - r * 0.36F, cy + r * 0.02F, cx - r * 0.10F, cy + r * 0.28F, s, color);
-      line(cx - r * 0.10F, cy + r * 0.28F, cx + r * 0.38F, cy - r * 0.24F, s, color);
-      break;
-
-    case IconKind::alert_circle:
-      ring(cx, cy, r * 0.76F, s, color);
-      line(cx, cy - r * 0.36F, cx, cy + r * 0.08F, s, color);
-      circle(cx, cy + r * 0.38F, s * 0.62F, color);
-      break;
-
-    case IconKind::play:
-      triangle(cx - r * 0.40F, cy - r * 0.56F, cx + r * 0.62F, cy, cx - r * 0.40F, cy + r * 0.56F, color, r * 0.12F);
-      break;
-
-    case IconKind::pause:
-      rect(Rect{cx - r * 0.48F, cy - r * 0.58F, r * 0.34F, r * 1.16F}, r * 0.12F, color);
-      rect(Rect{cx + r * 0.14F, cy - r * 0.58F, r * 0.34F, r * 1.16F}, r * 0.12F, color);
-      break;
+  if (size <= 0.0F || color.a <= 0.001F) {
+    return;
   }
+  const float s = (stroke_w > 0.0F) ? stroke_w : std::clamp(size * (1.75F / 24.0F), 1.35F, 2.2F);
+  const float half = size * 0.5F;
+
+  UiInstance inst{};
+  inst.rect[0] = (cx - half) * dpr_;
+  inst.rect[1] = (cy - half) * dpr_;
+  inst.rect[2] = size * dpr_;
+  inst.rect[3] = size * dpr_;
+  fill_rgba(inst.color, color);
+  inst.params[0] = 10.0F;
+  inst.params[1] = s * dpr_;
+  inst.params[2] = static_cast<float>(canonical_icon_id(kind));
+  inst.params[3] = 1.0F;
+  emit(inst);
 }
 
 void DrawList::companion(CompanionId id,
