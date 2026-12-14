@@ -2,91 +2,356 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
-#include <ctime>
+#include <cstddef>
+#include <cstdint>
 #include <format>
+#include <ranges>
+#include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kSidebarW = 252.0F;
+constexpr std::uint64_t kSidebarScrollId = widget_id("shell.sidebar.scroll");
+constexpr std::uint64_t kSidebarSearchFocusId = widget_id("shell.sidebar.search");
+constexpr std::uint64_t kSidebarNewChannelFocusId = widget_id("shell.sidebar.new_channel");
+constexpr std::uint64_t kSidebarSplitterId = widget_id("shell.splitter.sidebar");
+constexpr std::uint64_t kInspectorSplitterId = widget_id("shell.splitter.inspector");
 
-void pop_utf8_char(std::string& s) {
-  if (s.empty()) {
-    return;
+constexpr std::uint64_t kMemorySearchFocusId = widget_id("view.memory.search");
+constexpr std::uint64_t kFilesFilterFocusId = widget_id("view.files.filter");
+
+constexpr float kMinSidebarWidth = 190.0F;
+constexpr float kMaxSidebarWidth = 380.0F;
+constexpr float kMinInspectorWidth = 248.0F;
+constexpr float kMaxInspectorWidth = 440.0F;
+constexpr float kMinChatWidth = 340.0F;
+
+struct RailNavSpec {
+  NavView view;
+  IconKind icon;
+  std::string_view tooltip;
+};
+
+constexpr std::array<RailNavSpec, 7> kPrimaryRailItems{{
+    {.view = NavView::chat, .icon = IconKind::rail_chats, .tooltip = "Chats (Ctrl+1)"},
+    {.view = NavView::agents, .icon = IconKind::rail_agents, .tooltip = "Agents (Ctrl+2)"},
+    {.view = NavView::usage, .icon = IconKind::rail_usage, .tooltip = "Token Usage (Ctrl+3)"},
+    {.view = NavView::tasks, .icon = IconKind::rail_tasks, .tooltip = "Tasks (Ctrl+4)"},
+    {.view = NavView::memory, .icon = IconKind::rail_memory, .tooltip = "Memory (Ctrl+5)"},
+    {.view = NavView::routines, .icon = IconKind::rail_routines, .tooltip = "Routines (Ctrl+6)"},
+    {.view = NavView::files, .icon = IconKind::rail_files, .tooltip = "Files (Ctrl+7)"},
+}};
+
+[[nodiscard]] char ascii_lower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+[[nodiscard]] bool icontains(std::string_view haystack, std::string_view needle) noexcept {
+  if (needle.empty()) {
+    return true;
   }
-  while (!s.empty()) {
-    const auto b = static_cast<std::uint8_t>(s.back());
-    s.pop_back();
-    if ((b & 0xC0U) != 0x80U) {
-      break;
+  if (needle.size() > haystack.size()) {
+    return false;
+  }
+  const auto found =
+      std::ranges::search(haystack, needle, [](char a, char b) noexcept { return ascii_lower(a) == ascii_lower(b); });
+  return !found.empty();
+}
+
+[[nodiscard]] std::string trim_copy(std::string_view sv) {
+  std::size_t start = 0U;
+  while (start < sv.size() && (sv[start] == ' ' || sv[start] == '\t' || sv[start] == '\r' || sv[start] == '\n')) {
+    ++start;
+  }
+  std::size_t end = sv.size();
+  while (end > start && (sv[end - 1U] == ' ' || sv[end - 1U] == '\t' || sv[end - 1U] == '\r' || sv[end - 1U] == '\n')) {
+    --end;
+  }
+  return std::string{sv.substr(start, end - start)};
+}
+
+[[nodiscard]] std::size_t companion_slot(CompanionId id) noexcept {
+  const auto idx = static_cast<std::size_t>(id);
+  return idx < 6U ? idx : 0U;
+}
+
+[[nodiscard]] AgentOnlineStatus status_for_companion(const AgentSnapshot& snap, CompanionId id) noexcept {
+  for (const auto& agent : snap.agents) {
+    if (agent.id == id) {
+      return agent.status;
     }
   }
+  return AgentOnlineStatus::online;
 }
 
-[[nodiscard]] std::int64_t now_ms() noexcept {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
-
-[[nodiscard]] std::string format_due_label(std::int64_t due_ms) {
-  const std::time_t t = static_cast<std::time_t>(due_ms / 1000);
-  std::tm tm_val{};
-  localtime_r(&t, &tm_val);
-  return std::format("{:02d}/{:02d} {:02d}:{:02d}", tm_val.tm_mon + 1, tm_val.tm_mday, tm_val.tm_hour, tm_val.tm_min);
-}
-
-[[nodiscard]] std::string_view subtask_status_zh(std::string_view s) noexcept {
-  if (s == "done") {
-    return "已完成";
+[[nodiscard]] CompanionMood mood_for_status(AgentOnlineStatus status) noexcept {
+  switch (status) {
+    case AgentOnlineStatus::working:
+      return CompanionMood::working;
+    case AgentOnlineStatus::waiting:
+      return CompanionMood::guarding;
+    case AgentOnlineStatus::online:
+    case AgentOnlineStatus::idle:
+      return CompanionMood::idle;
   }
-  if (s == "waiting") {
-    return "待确认";
+  return CompanionMood::idle;
+}
+
+void draw_circle_chrome_button(UiCtx& ctx,
+                               Rect rect,
+                               IconKind icon,
+                               std::function<void()> on_click,
+                               std::string_view tooltip,
+                               bool active) {
+  const Theme& th = ctx.theme;
+  const bool hovered = ctx.is_hovered(rect);
+  const bool pressed = hovered && ctx.mouse_down;
+  const float r = std::min(rect.w, rect.h) * 0.5F;
+
+  Color bg = th.surface;
+  Color border = th.line;
+  Color fg = th.subtext;
+  if (active) {
+    bg = pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft;
+    border = th.accent_line;
+    fg = th.accent;
+  } else if (hovered || pressed) {
+    bg = pressed ? th.panel : th.hover;
+    border = th.line_strong;
+    fg = th.text;
   }
-  return "推进中";
+
+  ctx.dl.rect(rect, r, bg, border, 1.0F);
+  ctx.dl.icon(icon, rect.center_x(), rect.center_y(), 13.5F, fg);
+  if (hovered && !tooltip.empty()) {
+    ctx.set_tooltip(rect, std::string{tooltip});
+  }
+  ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+}
+
+struct ChatPaneWidths {
+  float sidebar_w{0.0F};
+  float chat_w{0.0F};
+  float inspector_w{0.0F};
+  float max_sidebar_w{kMaxSidebarWidth};
+  float max_inspector_w{kMaxInspectorWidth};
+};
+
+[[nodiscard]] ChatPaneWidths compute_chat_pane_widths(float canvas_w,
+                                                      bool show_sidebar,
+                                                      bool show_inspector,
+                                                      float pref_sidebar_w,
+                                                      float pref_inspector_w) noexcept {
+  ChatPaneWidths out{};
+  if (canvas_w <= 0.0F) {
+    return out;
+  }
+
+  const float avail_sides = std::max(0.0F, canvas_w - kMinChatWidth);
+
+  if (show_sidebar && show_inspector) {
+    const float desired_sb = std::clamp(pref_sidebar_w, kMinSidebarWidth, kMaxSidebarWidth);
+    const float desired_insp = std::clamp(pref_inspector_w, kMinInspectorWidth, kMaxInspectorWidth);
+
+    if (avail_sides <= 0.0F) {
+      out.sidebar_w = std::floor(canvas_w * 0.25F);
+      out.inspector_w = std::floor(canvas_w * 0.30F);
+    } else if (avail_sides < kMinSidebarWidth + kMinInspectorWidth) {
+      const float ratio = kMinSidebarWidth / (kMinSidebarWidth + kMinInspectorWidth);
+      out.sidebar_w = std::floor(avail_sides * ratio);
+      out.inspector_w = std::floor(avail_sides - out.sidebar_w);
+    } else if (desired_sb + desired_insp > avail_sides) {
+      const float excess = (desired_sb + desired_insp) - avail_sides;
+      const float sb_slack = std::max(0.0F, desired_sb - kMinSidebarWidth);
+      const float insp_slack = std::max(0.0F, desired_insp - kMinInspectorWidth);
+      const float total_slack = sb_slack + insp_slack;
+      if (total_slack > 0.5F) {
+        out.sidebar_w = std::round(desired_sb - excess * (sb_slack / total_slack));
+        out.inspector_w = std::round(desired_insp - excess * (insp_slack / total_slack));
+      } else {
+        out.sidebar_w = kMinSidebarWidth;
+        out.inspector_w = kMinInspectorWidth;
+      }
+    } else {
+      out.sidebar_w = std::round(desired_sb);
+      out.inspector_w = std::round(desired_insp);
+    }
+
+    out.max_sidebar_w = std::clamp(avail_sides - out.inspector_w, kMinSidebarWidth, kMaxSidebarWidth);
+    out.max_inspector_w = std::clamp(avail_sides - out.sidebar_w, kMinInspectorWidth, kMaxInspectorWidth);
+  } else if (show_sidebar) {
+    out.max_sidebar_w = std::clamp(avail_sides, kMinSidebarWidth, kMaxSidebarWidth);
+    out.sidebar_w = std::round(std::clamp(pref_sidebar_w, std::min(kMinSidebarWidth, avail_sides), out.max_sidebar_w));
+  } else if (show_inspector) {
+    out.max_inspector_w = std::clamp(avail_sides, kMinInspectorWidth, kMaxInspectorWidth);
+    out.inspector_w =
+        std::round(std::clamp(pref_inspector_w, std::min(kMinInspectorWidth, avail_sides), out.max_inspector_w));
+  }
+
+  out.chat_w = std::max(0.0F, canvas_w - out.sidebar_w - out.inspector_w);
+  return out;
 }
 
 }  // namespace
 
-DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
-    : bridge_{bridge},
-      dark_mode_{cfg.dark_mode},
-      animate_companions_{cfg.animate_companions},
-      gpu_name_{std::move(cfg.gpu_name)},
-      view_{cfg.initial_view} {}
+// ---------------------------------------------------------------------------
+// Lifecycle & Configuration
+// ---------------------------------------------------------------------------
 
-std::string* DesktopApp::active_input_buffer() {
-  switch (focused_) {
-    case InputField::chat_composer:
-      return &composer_text_;
-    case InputField::memory_title:
-      return &mem_title_input_;
-    case InputField::memory_body:
-      return &mem_body_input_;
-    case InputField::reminder_title:
-      return &rem_title_input_;
-    case InputField::none:
+DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
+    : bridge_(bridge), dark_mode_(cfg.dark_mode), animate_companions_(cfg.animate_companions),
+      gpu_name_(std::move(cfg.gpu_name)), view_(cfg.initial_view), inspector_visible_(cfg.inspector_visible) {
+  inspector_state_.active_tab = cfg.initial_inspector_tab;
+  chat_state_.inspector_open = cfg.inspector_visible;
+  usage_state_.range = cfg.initial_usage_range;
+  usage_state_.metric = cfg.initial_usage_metric;
+  active_focus_id_ = (view_ == NavView::chat) ? kChatComposerFocusId : 0ULL;
+}
+
+void DesktopApp::set_view(NavView v) noexcept {
+  if (view_ == v) {
+    return;
+  }
+  view_ = v;
+  active_drag_id_ = 0ULL;
+  drag_started_during_press_ = false;
+  if (v == NavView::chat) {
+    active_focus_id_ = kChatComposerFocusId;
+  } else {
+    active_focus_id_ = 0ULL;
+  }
+}
+
+void DesktopApp::set_clipboard_callback(std::function<void(std::string_view)> on_set,
+                                        std::function<std::string()> on_get) {
+  on_set_clipboard_ = std::move(on_set);
+  on_get_clipboard_ = std::move(on_get);
+}
+
+void DesktopApp::set_open_url_callback(std::function<void(std::string_view)> on_open_url) {
+  on_open_url_ = std::move(on_open_url);
+}
+
+void DesktopApp::set_focus(std::uint64_t focus_id) noexcept {
+  active_focus_id_ = focus_id;
+}
+
+void DesktopApp::show_toast(std::string text, float duration_sec) {
+  if (text.empty()) {
+    return;
+  }
+  toast_text_ = std::move(text);
+  toast_timer_ = std::max(duration_sec, 0.5F);
+}
+
+TextEditor* DesktopApp::active_editor_ptr() noexcept {
+  if (active_focus_id_ == 0ULL) {
+    return nullptr;
+  }
+  switch (view_) {
+    case NavView::chat:
+      if (sidebar_visible_) {
+        if (sidebar_search_open_ && active_focus_id_ == kSidebarSearchFocusId) {
+          return &sidebar_search_editor_;
+        }
+        if (creating_channel_ && active_focus_id_ == kSidebarNewChannelFocusId) {
+          return &new_channel_editor_;
+        }
+      }
+      if (TextEditor* ed = active_editor(chat_state_, active_focus_id_)) {
+        return ed;
+      }
+      if (inspector_visible_) {
+        return active_editor(inspector_state_, active_focus_id_);
+      }
+      return nullptr;
+    case NavView::agents:
+      return active_editor(agents_state_, active_focus_id_);
+    case NavView::tasks:
+      return active_editor(tasks_state_, active_focus_id_);
+    case NavView::memory:
+      return active_editor(memory_state_, active_focus_id_);
+    case NavView::routines:
+      return active_editor(routines_state_, active_focus_id_);
+    case NavView::files:
+      return active_editor(files_state_, active_focus_id_);
+    case NavView::usage:
+    case NavView::settings:
       return nullptr;
   }
   return nullptr;
 }
 
-void DesktopApp::register_hit(Rect r, std::function<void()> fn) {
-  hits_.push_back(HitAction{r, std::move(fn)});
+void DesktopApp::submit_new_channel() {
+  std::string title = trim_copy(new_channel_editor_.text());
+  if (title.empty()) {
+    return;
+  }
+  if (!title.starts_with('#')) {
+    title.insert(title.begin(), '#');
+  }
+  const std::string created_id =
+      bridge_.create_channel(title, {CompanionId::oran, CompanionId::scout, CompanionId::fern});
+  if (!created_id.empty()) {
+    bridge_.select_conversation(created_id);
+    bridge_.mark_conversation_read(created_id);
+  }
+  new_channel_editor_.clear();
+  creating_channel_ = false;
+  active_focus_id_ = kChatComposerFocusId;
+  show_toast(std::format("Created channel {}", title));
 }
 
-void DesktopApp::trigger_pet_bounce(CompanionId id) {
-  const auto idx = static_cast<std::size_t>(id);
-  if (idx < 6U) {
-    pet_bounces_[idx] = 1.0F;
-    const auto& p = companion_profile(id);
-    pet_toast_ = std::format("{}：{}", p.nickname, p.greeting);
-    pet_toast_timer_ = 4.5F;
+void DesktopApp::copy_latest_assistant_message() {
+  const AgentSnapshot snap = bridge_.snapshot();
+  for (const auto& msg : std::views::reverse(snap.messages)) {
+    if (!msg.is_user && !msg.text.empty()) {
+      if (on_set_clipboard_) {
+        on_set_clipboard_(msg.text);
+      }
+      show_toast("Copied latest response");
+      return;
+    }
   }
 }
+
+void DesktopApp::scroll_active_view_page(float pages) {
+  const float delta_px = -pages * 320.0F;
+  switch (view_) {
+    case NavView::chat:
+      chat_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::agents:
+      agents_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::usage:
+      usage_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::tasks:
+      tasks_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::memory:
+      memory_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::routines:
+      routines_state_.scroll.scroll_by(delta_px);
+      break;
+    case NavView::files:
+      files_state_.preview_scroll.scroll_by(delta_px);
+      break;
+    case NavView::settings:
+      settings_state_.scroll.scroll_by(delta_px);
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Input Events
+// ---------------------------------------------------------------------------
 
 void DesktopApp::on_mouse_move(float x, float y) {
   mouse_x_ = x;
@@ -97,867 +362,1199 @@ void DesktopApp::on_mouse_down(float x, float y) {
   mouse_x_ = x;
   mouse_y_ = y;
   mouse_down_ = true;
+  pending_mouse_pressed_ = true;
+  drag_started_during_press_ = false;
+
+  const float dt_click = time_sec_ - last_click_time_sec_;
+  const float dist = std::hypot(x - last_click_x_, y - last_click_y_);
+  if (dt_click >= 0.0F && dt_click <= 0.35F && dist <= 6.0F) {
+    pending_double_click_ = true;
+    last_click_time_sec_ = -10.0F;
+  } else {
+    pending_double_click_ = false;
+    last_click_time_sec_ = time_sec_;
+    last_click_x_ = x;
+    last_click_y_ = y;
+  }
 }
 
 void DesktopApp::on_mouse_up(float x, float y) {
   mouse_x_ = x;
   mouse_y_ = y;
-  if (!mouse_down_) {
-    return;
-  }
   mouse_down_ = false;
-  // Walk top-most hits first.
-  for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
-    if (it->rect.contains(x, y)) {
-      if (it->on_click) {
-        it->on_click();
-      }
-      return;
-    }
-  }
+  pending_mouse_released_ = true;
+  mouse_release_x_ = x;
+  mouse_release_y_ = y;
 }
 
 void DesktopApp::on_mouse_wheel(float dy) {
-  scroll_y_ = std::clamp(scroll_y_ - dy * 42.0F, 0.0F, max_scroll_y_);
+  pending_wheel_dy_ += dy;
+}
+
+void DesktopApp::on_modifiers_changed(bool shift_down) noexcept {
+  shift_down_ = shift_down;
 }
 
 void DesktopApp::on_text_input(std::string_view utf8) {
-  ime_composition_.clear();
-  if (auto* buf = active_input_buffer()) {
-    buf->append(utf8);
+  if (utf8.empty()) {
+    return;
+  }
+  TextEditor* ed = active_editor_ptr();
+  if (ed == nullptr && view_ == NavView::chat) {
+    active_focus_id_ = kChatComposerFocusId;
+    ed = &chat_state_.composer;
+  }
+  if (ed != nullptr) {
+    ed->insert_text(utf8);
   }
 }
 
 void DesktopApp::on_text_editing(std::string_view composition) {
-  ime_composition_ = std::string{composition};
-}
-
-void DesktopApp::on_backspace() {
-  if (!ime_composition_.empty()) {
-    return;
+  TextEditor* ed = active_editor_ptr();
+  if (ed == nullptr && view_ == NavView::chat && !composition.empty()) {
+    active_focus_id_ = kChatComposerFocusId;
+    ed = &chat_state_.composer;
   }
-  if (auto* buf = active_input_buffer()) {
-    pop_utf8_char(*buf);
+  if (ed != nullptr) {
+    ed->set_composition(composition);
   }
 }
 
 void DesktopApp::on_paste(std::string_view utf8) {
-  if (auto* buf = active_input_buffer()) {
-    buf->append(utf8);
+  if (utf8.empty()) {
+    return;
+  }
+  TextEditor* ed = active_editor_ptr();
+  if (ed == nullptr && view_ == NavView::chat) {
+    active_focus_id_ = kChatComposerFocusId;
+    ed = &chat_state_.composer;
+  }
+  if (ed != nullptr) {
+    ed->paste(utf8);
   }
 }
 
-void DesktopApp::on_enter(bool shift_held) {
-  if (focused_ == InputField::chat_composer) {
-    if (shift_held) {
-      composer_text_.push_back('\n');
+void DesktopApp::on_key_down(const KeyEvent& ev) {
+  shift_down_ = ev.shift;
+
+  // 1. Global Navigation & Workspace Shortcuts
+  if (ev.ctrl && !ev.alt) {
+    const char c = ascii_lower(ev.ch);
+    if (!ev.shift && ev.code == KeyCode::character) {
+      switch (c) {
+        case '1':
+          set_view(NavView::chat);
+          return;
+        case '2':
+          set_view(NavView::agents);
+          return;
+        case '3':
+          set_view(NavView::usage);
+          return;
+        case '4':
+          set_view(NavView::tasks);
+          return;
+        case '5':
+          set_view(NavView::memory);
+          return;
+        case '6':
+          set_view(NavView::routines);
+          return;
+        case '7':
+          set_view(NavView::files);
+          return;
+        case '8':
+          set_view(NavView::settings);
+          return;
+        case 'b':
+          if (view_ != NavView::chat) {
+            set_view(NavView::chat);
+            sidebar_visible_ = true;
+          } else {
+            sidebar_visible_ = !sidebar_visible_;
+            active_drag_id_ = 0ULL;
+          }
+          return;
+        case 'i':
+          if (view_ != NavView::chat) {
+            set_view(NavView::chat);
+            inspector_visible_ = true;
+          } else {
+            inspector_visible_ = !inspector_visible_;
+            active_drag_id_ = 0ULL;
+          }
+          chat_state_.inspector_open = inspector_visible_;
+          return;
+        case 'k':
+          if (view_ == NavView::memory) {
+            active_focus_id_ = kMemorySearchFocusId;
+          } else if (view_ == NavView::files) {
+            active_focus_id_ = kFilesFilterFocusId;
+          } else {
+            set_view(NavView::chat);
+            sidebar_visible_ = true;
+            sidebar_search_open_ = true;
+            creating_channel_ = false;
+            active_focus_id_ = kSidebarSearchFocusId;
+          }
+          return;
+        case 'f':
+          if (view_ == NavView::chat) {
+            chat_state_.search_open = true;
+            active_focus_id_ = kChatSearchFocusId;
+            return;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+    if (ev.shift && ev.code == KeyCode::character) {
+      if (c == 't') {
+        dark_mode_ = !dark_mode_;
+        show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+        return;
+      }
+      if (c == 'c') {
+        if (TextEditor* ed = active_editor_ptr(); ed != nullptr && ed->has_selection()) {
+          if (on_set_clipboard_) {
+            on_set_clipboard_(ed->selected_text());
+          }
+          show_toast("Copied selection");
+        } else {
+          copy_latest_assistant_message();
+        }
+        return;
+      }
+    }
+  }
+
+  // 2. Escape: Layered dismissal of transient overlays / search / reply / active turn
+  if (ev.code == KeyCode::escape) {
+    if (view_ == NavView::chat) {
+      if (chat_state_.quick_prompt_menu_open) {
+        chat_state_.quick_prompt_menu_open = false;
+        return;
+      }
+      if (chat_state_.search_open) {
+        chat_state_.search_open = false;
+        chat_state_.search_editor.clear();
+        active_focus_id_ = kChatComposerFocusId;
+        return;
+      }
+      if (creating_channel_) {
+        creating_channel_ = false;
+        new_channel_editor_.clear();
+        active_focus_id_ = kChatComposerFocusId;
+        return;
+      }
+      if (sidebar_search_open_) {
+        sidebar_search_open_ = false;
+        sidebar_search_editor_.clear();
+        active_focus_id_ = kChatComposerFocusId;
+        return;
+      }
+      if (!chat_state_.replying_to_sender.empty() || !chat_state_.replying_to_text.empty()) {
+        chat_state_.replying_to_sender.clear();
+        chat_state_.replying_to_text.clear();
+        return;
+      }
+      if (inspector_visible_ && inspector_state_.creating_routine) {
+        inspector_state_.creating_routine = false;
+        inspector_state_.new_routine_title.clear();
+        inspector_state_.new_routine_trigger.clear();
+        active_focus_id_ = kChatComposerFocusId;
+        return;
+      }
+    } else if (view_ == NavView::agents && agents_state_.editing_agent.has_value()) {
+      agents_state_.editing_agent.reset();
+      return;
+    } else if (view_ == NavView::tasks && tasks_state_.creating_task) {
+      tasks_state_.creating_task = false;
+      return;
+    } else if (view_ == NavView::memory && memory_state_.creating_note) {
+      memory_state_.creating_note = false;
+      return;
+    } else if (view_ == NavView::routines && routines_state_.creating_routine) {
+      routines_state_.creating_routine = false;
       return;
     }
-    if (!composer_text_.empty()) {
-      auto text = std::move(composer_text_);
-      composer_text_.clear();
-      bridge_.send_message(std::move(text));
+    if (bridge_.snapshot().busy) {
+      bridge_.stop_active_turn();
+      show_toast("Stopping active turn…");
     }
-  } else if (focused_ == InputField::memory_title) {
-    focused_ = InputField::memory_body;
-  } else if (focused_ == InputField::memory_body) {
-    if (!mem_title_input_.empty() && !mem_body_input_.empty()) {
-      bridge_.add_memory_note(mem_title_input_, mem_body_input_, "personal");
-      mem_title_input_.clear();
-      mem_body_input_.clear();
+    return;
+  }
+
+  // 3. Page Navigation
+  if (ev.code == KeyCode::page_up) {
+    scroll_active_view_page(1.0F);
+    return;
+  }
+  if (ev.code == KeyCode::page_down) {
+    scroll_active_view_page(-1.0F);
+    return;
+  }
+
+  // 4. Focused TextEditor Editing & Navigation
+  TextEditor* ed = active_editor_ptr();
+  if (ed == nullptr) {
+    return;
+  }
+
+  if (ev.ctrl && !ev.alt && ev.code == KeyCode::character) {
+    const char c = ascii_lower(ev.ch);
+    if (c == 'a' && !ev.shift) {
+      ed->select_all();
+      return;
     }
-  } else if (focused_ == InputField::reminder_title) {
-    if (!rem_title_input_.empty()) {
-      constexpr std::array<std::int64_t, 3> kOffsetsMs{30LL * 60 * 1000, 120LL * 60 * 1000, 24LL * 3600 * 1000};
-      bridge_.add_reminder(rem_title_input_, now_ms() + kOffsetsMs[static_cast<std::size_t>(rem_delay_index_)]);
-      rem_title_input_.clear();
+    if (c == 'c' && !ev.shift) {
+      if (ed->has_selection() && on_set_clipboard_) {
+        on_set_clipboard_(ed->selected_text());
+      }
+      return;
     }
+    if (c == 'x' && !ev.shift) {
+      if (ed->has_selection()) {
+        if (on_set_clipboard_) {
+          on_set_clipboard_(ed->selected_text());
+        }
+        ed->delete_selection();
+      }
+      return;
+    }
+    if (c == 'v' && !ev.shift) {
+      if (on_get_clipboard_) {
+        const std::string clip = on_get_clipboard_();
+        if (!clip.empty()) {
+          ed->paste(clip);
+        }
+      }
+      return;
+    }
+    if (c == 'z') {
+      if (ev.shift) {
+        ed->redo();
+      } else {
+        ed->undo();
+      }
+      return;
+    }
+    if (c == 'y' && !ev.shift) {
+      ed->redo();
+      return;
+    }
+  }
+
+  switch (ev.code) {
+    case KeyCode::left:
+      if (ev.ctrl) {
+        ed->move_word_left(ev.shift);
+      } else {
+        ed->move_left(ev.shift);
+      }
+      break;
+    case KeyCode::right:
+      if (ev.ctrl) {
+        ed->move_word_right(ev.shift);
+      } else {
+        ed->move_right(ev.shift);
+      }
+      break;
+    case KeyCode::up:
+      ed->move_up(ev.shift);
+      break;
+    case KeyCode::down:
+      ed->move_down(ev.shift);
+      break;
+    case KeyCode::home:
+      if (ev.ctrl) {
+        ed->move_doc_start(ev.shift);
+      } else {
+        ed->move_home(ev.shift);
+      }
+      break;
+    case KeyCode::end:
+      if (ev.ctrl) {
+        ed->move_doc_end(ev.shift);
+      } else {
+        ed->move_end(ev.shift);
+      }
+      break;
+    case KeyCode::backspace:
+      if (ev.ctrl) {
+        ed->delete_word_left();
+      } else {
+        ed->backspace();
+      }
+      break;
+    case KeyCode::del:
+      if (ev.ctrl) {
+        ed->delete_word_right();
+      } else {
+        ed->delete_forward();
+      }
+      break;
+    case KeyCode::tab:
+      if (active_focus_id_ == kInspectorRoutineTitleFocusId) {
+        active_focus_id_ = kInspectorRoutineTriggerFocusId;
+      } else if (active_focus_id_ == kInspectorRoutineTriggerFocusId) {
+        active_focus_id_ = kInspectorRoutineTitleFocusId;
+      } else if (!ed->is_single_line()) {
+        ed->insert_text("  ");
+      }
+      break;
+    case KeyCode::enter:
+      if (active_focus_id_ == kChatComposerFocusId) {
+        if (ev.shift) {
+          ed->insert_newline();
+        } else {
+          submit_chat_composer(bridge_, chat_state_);
+        }
+      } else if (active_focus_id_ == kSidebarNewChannelFocusId) {
+        submit_new_channel();
+      } else if (!ed->is_single_line()) {
+        ed->insert_newline();
+      }
+      break;
+    case KeyCode::none:
+    case KeyCode::page_up:
+    case KeyCode::page_down:
+    case KeyCode::escape:
+    case KeyCode::character:
+      break;
   }
 }
 
 void DesktopApp::tick(float dt_sec) {
-  time_sec_ += dt_sec;
-  for (float& b : pet_bounces_) {
-    if (b > 0.0F) {
-      b = std::max(0.0F, b - dt_sec * 2.1F);
+  dt_sec_ = std::clamp(dt_sec, 0.0001F, 0.05F);
+  time_sec_ += dt_sec_;
+  if (toast_timer_ > 0.0F) {
+    toast_timer_ = std::max(0.0F, toast_timer_ - dt_sec_);
+    if (toast_timer_ <= 0.0F) {
+      toast_text_.clear();
     }
   }
-  if (pet_toast_timer_ > 0.0F) {
-    pet_toast_timer_ = std::max(0.0F, pet_toast_timer_ - dt_sec);
-    if (pet_toast_timer_ <= 0.0F) {
-      pet_toast_.clear();
+  for (float& bounce : sidebar_pet_bounces_) {
+    if (bounce > 0.0F) {
+      bounce = std::max(0.0F, bounce - dt_sec_ * 2.6F);
     }
   }
 }
 
-void DesktopApp::draw_button(DrawList& dl, FontAtlas& atlas, Rect r, std::string_view label, bool primary,
-                             std::function<void()> on_click, IconKind* icon) {
-  const auto& th = theme();
-  const bool hov = r.contains(mouse_x_, mouse_y_);
-  const Color bg = primary ? (hov ? th.accent_hover : th.accent) : (hov ? th.hover : th.raised);
-  const Color border = primary ? Color{0, 0, 0, 0} : (hov ? th.line_strong : th.line);
-  const Color fg = primary ? th.on_accent : th.text;
+// ---------------------------------------------------------------------------
+// Pane 1: Leftmost 56px Icon Rail
+// ---------------------------------------------------------------------------
 
-  if (primary) {
-    dl.shadow(r, 10.0F, 8.0F, 2.0F, th.accent.with_alpha(dark_mode_ ? 0.25F : 0.20F));
+void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect area) {
+  const Theme& th = ctx.theme;
+  ctx.dl.rect(area, 0.0F, th.rail);
+
+  // Top 34x34 rounded indigo brand mark ("O") — flat, crisp, zero shadow
+  const Rect brand{area.x + (area.w - 34.0F) * 0.5F, area.y + 13.0F, 34.0F, 34.0F};
+  const bool brand_hov = ctx.is_hovered(brand);
+  ctx.dl.rect(brand, 9.0F, brand_hov ? th.accent_hover : hex(0x5B68DF));
+  const float o_w = ctx.atlas.measure_text("O", 16.5F, FontStyle::bold);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 brand.x + (brand.w - o_w) * 0.5F,
+                                 brand.y,
+                                 brand.h,
+                                 "O",
+                                 16.5F,
+                                 hex(0xFFFFFF),
+                                 FontStyle::bold);
+  if (brand_hov) {
+    ctx.set_tooltip(brand, "Orangutan Desktop");
   }
-  dl.rect(r, 10.0F, bg, border, primary ? 0.0F : 1.0F);
+  ctx.add_hit(
+      brand,
+      [this, model = snap.settings.model_name, agent_count = snap.agents.size()]() {
+        show_toast(std::format("Orangutan · {} · {} agents", model, agent_count));
+      },
+      CursorKind::pointer);
 
-  const float font_pt = 13.5F;
-  const float tw = atlas.measure_line(label, FontRole::ui_bold, font_pt);
-  const float icon_space = icon != nullptr ? 20.0F : 0.0F;
-  const float total_w = tw + icon_space;
-  float x = r.x + (r.w - total_w) * 0.5F;
-  const float cy = r.y + r.h * 0.5F;
-
-  if (icon != nullptr) {
-    dl.icon(*icon, x + 6.0F, cy, 13.5F, fg);
-    x += 20.0F;
+  // Sum unread count across conversations for the Chats indicator dot
+  std::uint32_t total_unread = 0U;
+  for (const auto& conv : snap.conversations) {
+    total_unread += conv.unread_count;
   }
-  atlas.draw_line(dl, x, cy - font_pt * 0.68F, label, FontRole::ui_bold, font_pt, fg);
-  register_hit(r, std::move(on_click));
+
+  // 7 primary navigation icons (40x36 centered, 4px gap)
+  constexpr float kBtnW = 40.0F;
+  constexpr float kBtnH = 36.0F;
+  constexpr float kGapY = 4.0F;
+  const float btn_x = area.x + (area.w - kBtnW) * 0.5F;
+  float y = area.y + 60.0F;
+
+  for (const RailNavSpec& spec : kPrimaryRailItems) {
+    const Rect btn{btn_x, y, kBtnW, kBtnH};
+    const bool active = (view_ == spec.view);
+    const bool hovered = ctx.is_hovered(btn);
+    const bool pressed = hovered && ctx.mouse_down;
+
+    if (active) {
+      ctx.dl.rect(btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
+    } else if (hovered || pressed) {
+      ctx.dl.rect(btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
+    }
+
+    const Color icon_col = active ? th.accent : (hovered ? th.text : th.subtext);
+    ctx.dl.icon(spec.icon, btn.center_x(), btn.center_y(), 17.0F, icon_col);
+
+    if (spec.view == NavView::chat && total_unread > 0U) {
+      const float dot_x = btn.x + btn.w - 9.5F;
+      const float dot_y = btn.y + 8.5F;
+      ctx.dl.circle(dot_x, dot_y, 4.5F, active ? th.accent_soft : th.rail);
+      ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent);
+    }
+
+    if (hovered) {
+      ctx.set_tooltip(btn, std::string{spec.tooltip});
+    }
+    ctx.add_hit(btn, [this, next = spec.view]() { set_view(next); }, CursorKind::pointer);
+    y += kBtnH + kGapY;
+  }
+
+  // Bottom utility controls: theme toggle, settings, user avatar circle
+  constexpr float kUserSize = 28.0F;
+  const float user_y = std::max(y + 88.0F, area.y + area.h - 14.0F - kUserSize);
+  const float settings_y = user_y - 10.0F - kBtnH;
+  const float theme_y = settings_y - kGapY - kBtnH;
+
+  if (theme_y > y + 8.0F) {
+    ctx.dl.divider(area.x + 16.0F, theme_y - 10.0F, area.w - 32.0F, th.line_soft, 1.0F);
+  }
+
+  // Theme toggle (sun in dark mode / moon in light mode)
+  const Rect theme_btn{btn_x, theme_y, kBtnW, kBtnH};
+  {
+    const bool hovered = ctx.is_hovered(theme_btn);
+    const bool pressed = hovered && ctx.mouse_down;
+    if (hovered || pressed) {
+      ctx.dl.rect(theme_btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
+    }
+    ctx.dl.icon(dark_mode_ ? IconKind::sun : IconKind::moon,
+                theme_btn.center_x(),
+                theme_btn.center_y(),
+                16.5F,
+                hovered ? th.text : th.subtext);
+    if (hovered) {
+      ctx.set_tooltip(theme_btn, "Toggle theme (Ctrl+Shift+T)");
+    }
+    ctx.add_hit(
+        theme_btn,
+        [this]() {
+          dark_mode_ = !dark_mode_;
+          show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+        },
+        CursorKind::pointer);
+  }
+
+  // Settings rail icon
+  const Rect settings_btn{btn_x, settings_y, kBtnW, kBtnH};
+  {
+    const bool active = (view_ == NavView::settings);
+    const bool hovered = ctx.is_hovered(settings_btn);
+    const bool pressed = hovered && ctx.mouse_down;
+    if (active) {
+      ctx.dl.rect(settings_btn, 9.0F, pressed ? lerp_color(th.accent_soft, th.accent, 0.12F) : th.accent_soft);
+    } else if (hovered || pressed) {
+      ctx.dl.rect(settings_btn, 9.0F, pressed ? th.panel : th.sidebar_hover);
+    }
+    ctx.dl.icon(IconKind::rail_settings,
+                settings_btn.center_x(),
+                settings_btn.center_y(),
+                17.0F,
+                active ? th.accent : (hovered ? th.text : th.subtext));
+    if (hovered) {
+      ctx.set_tooltip(settings_btn, "Settings (Ctrl+8)");
+    }
+    ctx.add_hit(settings_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
+  }
+
+  // Neutral compact user circle ("H")
+  const Rect user_btn{area.x + (area.w - kUserSize) * 0.5F, user_y, kUserSize, kUserSize};
+  const bool user_hov = ctx.is_hovered(user_btn);
+  ctx.dl.circle(user_btn.center_x(),
+                user_btn.center_y(),
+                kUserSize * 0.5F,
+                user_hov ? th.hover : th.panel,
+                th.line,
+                1.0F);
+  const float h_w = ctx.atlas.measure_text("H", 12.0F, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 user_btn.x + (user_btn.w - h_w) * 0.5F,
+                                 user_btn.y,
+                                 user_btn.h,
+                                 "H",
+                                 12.0F,
+                                 th.text,
+                                 FontStyle::semibold);
+  if (user_hov) {
+    ctx.set_tooltip(user_btn, "Workspace Owner");
+  }
+  ctx.add_hit(user_btn, [this]() { set_view(NavView::settings); }, CursorKind::pointer);
+
+  // Right edge crisp 1px hairline separating rail from canvas
+  ctx.dl.vdivider(area.x + area.w - 1.0F, area.y, area.h, th.line, 1.0F);
 }
 
-void DesktopApp::draw_text_input(DrawList& dl, FontAtlas& atlas, Rect r, InputField field, const std::string& text,
-                                 std::string_view placeholder, float font_size) {
-  const auto& th = theme();
-  const bool active = focused_ == field;
-  const bool hov = r.contains(mouse_x_, mouse_y_);
-  const Color border = active ? th.accent_line : (hov ? th.line_strong : th.line);
+// ---------------------------------------------------------------------------
+// Pane 2: Chats / Agents / Channels Sidebar
+// ---------------------------------------------------------------------------
 
-  if (active) {
-    dl.rect(r.inset(-2.0F, -2.0F), 12.0F, th.accent.with_alpha(0.11F));
+void DesktopApp::render_chat_sidebar(UiCtx& ctx, const AgentSnapshot& snap, Rect area) {
+  if (area.w <= 48.0F || area.h <= 64.0F) {
+    return;
   }
-  dl.rect(r, 10.0F, th.raised, border, active ? 1.5F : 1.0F);
 
-  const std::string display = active ? (text + ime_composition_) : text;
-  const float tx = r.x + 14.0F;
-  const float ty = r.y + (r.h - font_size * 1.35F) * 0.5F;
+  const Theme& th = ctx.theme;
+  const Color sidebar_bg = th.dark ? hex(0x11141C) : th.bg;
+  ctx.dl.rect(area, 0.0F, sidebar_bg);
 
-  dl.push_clip(r.inset(10.0F, 4.0F));
-  if (display.empty()) {
-    atlas.draw_line(dl, tx, ty, placeholder, FontRole::ui, font_size, th.muted);
+  // 52px flat header: bold "Chats" + circular Search & New Channel buttons
+  const Rect header{area.x, area.y, area.w, kTopBarHeight};
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 header.x + 16.0F,
+                                 header.y,
+                                 header.h,
+                                 "Chats",
+                                 15.5F,
+                                 th.text,
+                                 FontStyle::bold,
+                                 std::max(40.0F, header.w - 94.0F),
+                                 true);
+
+  const float btn_y = header.y + (header.h - 28.0F) * 0.5F;
+  const Rect plus_btn{header.x + header.w - 12.0F - 28.0F, btn_y, 28.0F, 28.0F};
+  const Rect search_btn{plus_btn.x - 6.0F - 28.0F, btn_y, 28.0F, 28.0F};
+
+  draw_circle_chrome_button(
+      ctx,
+      search_btn,
+      IconKind::search,
+      [this]() {
+        sidebar_search_open_ = !sidebar_search_open_;
+        if (sidebar_search_open_) {
+          creating_channel_ = false;
+          active_focus_id_ = kSidebarSearchFocusId;
+        } else {
+          sidebar_search_editor_.clear();
+          active_focus_id_ = kChatComposerFocusId;
+        }
+      },
+      "Filter chats (Ctrl+K)",
+      sidebar_search_open_);
+
+  draw_circle_chrome_button(
+      ctx,
+      plus_btn,
+      IconKind::plus,
+      [this]() {
+        creating_channel_ = !creating_channel_;
+        if (creating_channel_) {
+          sidebar_search_open_ = false;
+          new_channel_editor_.clear();
+          active_focus_id_ = kSidebarNewChannelFocusId;
+        } else {
+          active_focus_id_ = kChatComposerFocusId;
+        }
+      },
+      "New channel",
+      creating_channel_);
+
+  float top_y = header.y + header.h;
+
+  // Optional inline search input
+  if (sidebar_search_open_) {
+    const Rect search_rect{area.x + 10.0F, top_y, std::max(40.0F, area.w - 20.0F), 32.0F};
+    draw_search_input(ctx,
+                      search_rect,
+                      sidebar_search_editor_,
+                      kSidebarSearchFocusId,
+                      "Filter chats…",
+                      ctx.active_focus_id == kSidebarSearchFocusId,
+                      [this]() { set_focus(kSidebarSearchFocusId); });
+    top_y += 40.0F;
+  }
+
+  // Optional inline new-channel creator (flat 1px border, zero shadow)
+  if (creating_channel_) {
+    const Rect form{area.x + 10.0F, top_y, std::max(40.0F, area.w - 20.0F), 98.0F};
+    ctx.dl.rect(form, 10.0F, th.panel, th.line, 1.0F);
+    ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", 11.5F, th.subtext, FontStyle::semibold);
+
+    const Rect input_r{form.x + 8.0F, form.y + 26.0F, std::max(24.0F, form.w - 16.0F), 30.0F};
+    draw_text_box(
+        ctx,
+        input_r,
+        new_channel_editor_,
+        kSidebarNewChannelFocusId,
+        "#channel-name",
+        ctx.active_focus_id == kSidebarNewChannelFocusId,
+        [this]() { set_focus(kSidebarNewChannelFocusId); },
+        12.5F,
+        false);
+
+    const float act_y = form.y + 62.0F;
+    const float btn_w = std::max(40.0F, (form.w - 22.0F) * 0.5F);
+    draw_button(ctx, Rect{form.x + 8.0F, act_y, btn_w, 26.0F}, "Cancel", ButtonVariant::ghost, [this]() {
+      creating_channel_ = false;
+      new_channel_editor_.clear();
+      active_focus_id_ = kChatComposerFocusId;
+    });
+    const bool can_create = !trim_copy(new_channel_editor_.text()).empty();
+    draw_button(
+        ctx,
+        Rect{form.x + 14.0F + btn_w, act_y, btn_w, 26.0F},
+        "Create",
+        ButtonVariant::primary,
+        [this]() { submit_new_channel(); },
+        std::nullopt,
+        can_create);
+    top_y += form.h + 8.0F;
+  }
+
+  if (sidebar_scroll_.scroll_y > 2.0F || sidebar_search_open_ || creating_channel_) {
+    ctx.dl.divider(area.x, top_y, area.w, th.line_soft, 1.0F);
+  }
+
+  // Partition conversations into Pinned, Employees (DMs), and Channels
+  const std::string filter_q = sidebar_search_open_ ? trim_copy(sidebar_search_editor_.text()) : std::string{};
+  std::vector<const ConversationSummary*> pinned;
+  std::vector<const ConversationSummary*> employees;
+  std::vector<const ConversationSummary*> channels;
+  pinned.reserve(snap.conversations.size());
+  employees.reserve(snap.conversations.size());
+  channels.reserve(snap.conversations.size());
+
+  for (const auto& conv : snap.conversations) {
+    if (!filter_q.empty() && !icontains(conv.title, filter_q) && !icontains(conv.subtitle, filter_q) &&
+        !icontains(conv.preview_text, filter_q)) {
+      continue;
+    }
+    switch (conv.kind) {
+      case ConversationKind::pinned:
+        pinned.push_back(&conv);
+        break;
+      case ConversationKind::employee_dm:
+        employees.push_back(&conv);
+        break;
+      case ConversationKind::channel:
+        channels.push_back(&conv);
+        break;
+    }
+  }
+
+  const Rect list_vp{area.x, top_y, std::max(20.0F, area.w - 3.0F), std::max(0.0F, area.y + area.h - top_y)};
+  if (list_vp.h <= 12.0F) {
+    return;
+  }
+
+  sidebar_scroll_.step(ctx.dt_sec);
+  ctx.push_clip(list_vp);
+
+  float y = list_vp.y + 4.0F - sidebar_scroll_.scroll_y;
+  const float start_y = y;
+
+  constexpr float kRowH = 54.0F;
+  constexpr float kRowGap = 2.0F;
+  constexpr float kSectionH = 26.0F;
+
+  auto draw_conv_row = [this, &ctx, &snap, &th, &list_vp](const ConversationSummary& conv, float ry) {
+    if (ry + kRowH < list_vp.y - 8.0F || ry > list_vp.y + list_vp.h + 8.0F) {
+      return;
+    }
+
+    const Rect row{list_vp.x + 8.0F, ry, std::max(40.0F, list_vp.w - 16.0F), kRowH};
+    const bool is_selected = (conv.id == snap.active_conversation_id);
+    const bool hovered = ctx.is_hovered(row);
+
+    // Cumora signature flat selected pill: soft indigo tint + crisp 1.5px indigo border, zero shadow
+    if (is_selected) {
+      ctx.dl.rect(row, 12.0F, th.accent_soft, th.accent, 1.5F);
+    } else if (hovered) {
+      ctx.dl.rect(row, 10.0F, th.hover);
+    }
+
+    const float av_cx = row.x + 21.0F;
+    const float av_cy = row.center_y();
+    if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value()) {
+      const CompanionId cid = *conv.avatar_companion;
+      const AgentOnlineStatus st = status_for_companion(snap, cid);
+      draw_avatar_companion(ctx,
+                            av_cx,
+                            av_cy,
+                            28.0F,
+                            cid,
+                            mood_for_status(st),
+                            animate_companions_,
+                            sidebar_pet_bounces_[companion_slot(cid)],
+                            true,
+                            st);
+    } else if (conv.kind == ConversationKind::pinned && conv.avatar_companion.has_value()) {
+      const CompanionId cid = *conv.avatar_companion;
+      draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, cid, CompanionMood::idle, animate_companions_, 0.0F, false);
+    } else {
+      draw_avatar_channel(ctx, av_cx, av_cy, 28.0F, is_selected);
+    }
+
+    const float tx = row.x + 41.0F;
+    const float right_edge = row.x + row.w - 8.0F;
+    const float avail_w = std::max(24.0F, right_edge - tx);
+
+    // Line 1: title (left) + muted time label (right)
+    float time_w = 0.0F;
+    if (!conv.time_label.empty()) {
+      time_w = ctx.atlas.measure_text(conv.time_label, 10.5F, FontStyle::regular);
+      if (time_w + 28.0F < avail_w) {
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       right_edge - time_w,
+                                       row.y + 8.0F,
+                                       18.0F,
+                                       conv.time_label,
+                                       10.5F,
+                                       th.muted,
+                                       FontStyle::regular);
+      } else {
+        time_w = 0.0F;
+      }
+    }
+    const float title_max_w = std::max(20.0F, avail_w - (time_w > 0.0F ? time_w + 5.0F : 0.0F));
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   tx,
+                                   row.y + 8.0F,
+                                   18.0F,
+                                   conv.title,
+                                   13.0F,
+                                   th.text,
+                                   is_selected ? FontStyle::semibold : FontStyle::medium,
+                                   title_max_w,
+                                   true);
+
+    // Line 2: ellipsis preview (left) + optional indigo unread pill (right)
+    float unread_w = 0.0F;
+    if (conv.unread_count > 0U) {
+      unread_w = draw_unread_pill(ctx, right_edge, row.y + 37.0F, static_cast<int>(conv.unread_count));
+    }
+    const std::string_view preview =
+        conv.preview_text.empty() ? std::string_view{conv.subtitle} : std::string_view{conv.preview_text};
+    const float preview_max_w = std::max(20.0F, avail_w - (unread_w > 0.0F ? unread_w + 8.0F : 0.0F));
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   tx,
+                                   row.y + 28.0F,
+                                   18.0F,
+                                   preview,
+                                   11.8F,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   preview_max_w,
+                                   true);
+
+    ctx.add_hit(
+        row,
+        [this, cid = conv.id, avatar = conv.avatar_companion, kind = conv.kind]() {
+          bridge_.select_conversation(cid);
+          bridge_.mark_conversation_read(cid);
+          if (kind == ConversationKind::employee_dm && avatar.has_value()) {
+            sidebar_pet_bounces_[companion_slot(*avatar)] = 0.75F;
+          }
+          if (active_focus_id_ != kSidebarSearchFocusId) {
+            active_focus_id_ = kChatComposerFocusId;
+          }
+        },
+        CursorKind::pointer);
+  };
+
+  if (pinned.empty() && employees.empty() && channels.empty()) {
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 list_vp.x + 16.0F,
+                                 y + 12.0F,
+                                 std::max(40.0F, list_vp.w - 32.0F),
+                                 filter_q.empty() ? "No conversations yet" : "No matching chats",
+                                 12.5F,
+                                 th.muted);
+    y += 40.0F;
   } else {
-    const float w = atlas.draw_line(dl, tx, ty, display, FontRole::ui, font_size, th.text);
-    if (active && std::fmod(time_sec_, 1.0F) < 0.55F) {
-      dl.rect(Rect{tx + w + 1.5F, ty + 2.0F, 1.8F, font_size * 1.15F}, 1.0F, th.accent);
+    // 1. Pinned Rooms
+    for (const ConversationSummary* cp : pinned) {
+      draw_conv_row(*cp, y);
+      y += kRowH + kRowGap;
+    }
+
+    // 2. Collapsible Employees (Agents) section
+    if (!employees.empty()) {
+      if (!pinned.empty()) {
+        y += 8.0F;
+      }
+      const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 20.0F), kSectionH};
+      draw_section_header(ctx, sec_hdr, "Employees", true, employees_expanded_, [this]() {
+        employees_expanded_ = !employees_expanded_;
+      });
+      y += kSectionH + 2.0F;
+      if (employees_expanded_ || !filter_q.empty()) {
+        for (const ConversationSummary* cp : employees) {
+          draw_conv_row(*cp, y);
+          y += kRowH + kRowGap;
+        }
+      }
+    }
+
+    // 3. Collapsible Channels section
+    if (!channels.empty()) {
+      y += 8.0F;
+      const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 20.0F), kSectionH};
+      draw_section_header(ctx, sec_hdr, "Channels", true, channels_expanded_, [this]() {
+        channels_expanded_ = !channels_expanded_;
+      });
+      y += kSectionH + 2.0F;
+      if (channels_expanded_ || !filter_q.empty()) {
+        for (const ConversationSummary* cp : channels) {
+          draw_conv_row(*cp, y);
+          y += kRowH + kRowGap;
+        }
+      }
     }
   }
-  dl.pop_clip();
 
-  register_hit(r, [this, field]() { focused_ = field; });
+  ctx.pop_clip();
+
+  sidebar_scroll_.set_bounds(y - start_y + 14.0F, list_vp.h);
+  ctx.register_scroll_region(list_vp, &sidebar_scroll_);
+  draw_scrollbar(ctx, list_vp, sidebar_scroll_, kSidebarScrollId);
 }
+
+// ---------------------------------------------------------------------------
+// Pane 2 + Pane 3 + Pane 4 with Smooth Draggable Splitters
+// ---------------------------------------------------------------------------
+
+void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+  const Theme& th = ctx.theme;
+
+  // Compute clamped pane layout & process draggable splitters BEFORE drawing for zero-lag reflow.
+  ChatPaneWidths w =
+      compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+
+  float sb_div_x = std::round(canvas.x + w.sidebar_w);
+  Rect sb_gutter{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+  bool sb_dragging = sidebar_visible_ && (ctx.active_drag_id == kSidebarSplitterId);
+  bool sb_hovered = sidebar_visible_ && ctx.is_hovered(sb_gutter);
+
+  if (sidebar_visible_) {
+    if (pending_double_click_ && sb_hovered) {
+      sidebar_width_ = kSidebarWidth;
+      ctx.active_drag_id = 0ULL;
+      sb_dragging = false;
+      w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+      sb_div_x = std::round(canvas.x + w.sidebar_w);
+      sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+    } else if (sb_dragging) {
+      if (ctx.mouse_down) {
+        const float min_sb = std::min(kMinSidebarWidth, w.max_sidebar_w);
+        sidebar_width_ = std::clamp(ctx.mouse_x - canvas.x, min_sb, w.max_sidebar_w);
+        w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+        sb_div_x = std::round(canvas.x + w.sidebar_w);
+        sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+        ctx.desired_cursor = CursorKind::ew_resize;
+      } else {
+        ctx.active_drag_id = 0ULL;
+        sb_dragging = false;
+      }
+    } else if (ctx.mouse_pressed && sb_hovered && ctx.active_drag_id == 0ULL) {
+      ctx.active_drag_id = kSidebarSplitterId;
+      sb_dragging = true;
+      ctx.desired_cursor = CursorKind::ew_resize;
+    }
+  } else if (ctx.active_drag_id == kSidebarSplitterId) {
+    ctx.active_drag_id = 0ULL;
+  }
+
+  float insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+  Rect insp_gutter{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+  bool insp_dragging = inspector_visible_ && (ctx.active_drag_id == kInspectorSplitterId);
+  bool insp_hovered = inspector_visible_ && ctx.is_hovered(insp_gutter);
+
+  if (inspector_visible_) {
+    if (pending_double_click_ && insp_hovered) {
+      inspector_width_ = kInspectorWidth;
+      ctx.active_drag_id = 0ULL;
+      insp_dragging = false;
+      w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+      insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+      insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+    } else if (insp_dragging) {
+      if (ctx.mouse_down) {
+        const float min_insp = std::min(kMinInspectorWidth, w.max_inspector_w);
+        inspector_width_ = std::clamp((canvas.x + canvas.w) - ctx.mouse_x, min_insp, w.max_inspector_w);
+        w = compute_chat_pane_widths(canvas.w, sidebar_visible_, inspector_visible_, sidebar_width_, inspector_width_);
+        insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+        insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+        ctx.desired_cursor = CursorKind::ew_resize;
+      } else {
+        ctx.active_drag_id = 0ULL;
+        insp_dragging = false;
+      }
+    } else if (ctx.mouse_pressed && insp_hovered && ctx.active_drag_id == 0ULL) {
+      ctx.active_drag_id = kInspectorSplitterId;
+      insp_dragging = true;
+      ctx.desired_cursor = CursorKind::ew_resize;
+    }
+  } else if (ctx.active_drag_id == kInspectorSplitterId) {
+    ctx.active_drag_id = 0ULL;
+  }
+
+  // Recompute final pixel-aligned rects after any drag update
+  sb_div_x = std::round(canvas.x + w.sidebar_w);
+  insp_div_x = std::round(canvas.x + canvas.w - w.inspector_w);
+  const float chat_x = sidebar_visible_ ? (sb_div_x + 1.0F) : canvas.x;
+  const float chat_right = inspector_visible_ ? insp_div_x : (canvas.x + canvas.w);
+  const Rect sidebar_rect{canvas.x, canvas.y, std::max(0.0F, sb_div_x - canvas.x), canvas.h};
+  const Rect chat_rect{chat_x, canvas.y, std::max(0.0F, chat_right - chat_x), canvas.h};
+  const Rect inspector_rect{insp_div_x, canvas.y, std::max(0.0F, (canvas.x + canvas.w) - insp_div_x), canvas.h};
+
+  // Render Pane 2 (Chats Sidebar)
+  if (sidebar_visible_ && sidebar_rect.w > 0.0F) {
+    render_chat_sidebar(ctx, snap, sidebar_rect);
+  }
+
+  // Render Pane 3 (Main Conversation Stream)
+  chat_state_.inspector_open = inspector_visible_;
+  if (chat_rect.w > 0.0F) {
+    ChatCallbacks chat_cbs{
+        .on_toggle_inspector =
+            [this]() {
+              inspector_visible_ = !inspector_visible_;
+              chat_state_.inspector_open = inspector_visible_;
+              active_drag_id_ = 0ULL;
+            },
+        .on_open_agent =
+            [this](CompanionId cid) {
+              bridge_.select_agent_dm(cid);
+              active_focus_id_ = kChatComposerFocusId;
+            },
+        .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+        .inspector_open = inspector_visible_,
+        .animate_companions = animate_companions_,
+    };
+    render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
+  }
+
+  // Render Pane 4 (Right Context Inspector)
+  if (inspector_visible_ && inspector_rect.w > 0.0F) {
+    InspectorCallbacks insp_cbs{
+        .on_close =
+            [this]() {
+              inspector_visible_ = false;
+              chat_state_.inspector_open = false;
+              active_drag_id_ = 0ULL;
+            },
+        .on_select_agent_dm =
+            [this](CompanionId cid) {
+              bridge_.select_agent_dm(cid);
+              active_focus_id_ = kChatComposerFocusId;
+            },
+        .on_open_routines_view = [this]() { set_view(NavView::routines); },
+        .on_open_file =
+            [this](const std::string& rel_path) {
+              files_state_.selected_path = rel_path;
+              files_state_.cached_path.clear();
+              files_state_.preview_scroll.scroll_to(0.0F, true);
+              set_view(NavView::files);
+            },
+        .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+        .animate_companions = animate_companions_,
+    };
+    render_inspector_view(ctx, bridge_, snap, inspector_rect, inspector_state_, md_cache_, insp_cbs);
+  }
+
+  // Draw crisp 1px hairlines (or 2px indigo highlight on hover/drag) & register 6px ew_resize gutters
+  if (sidebar_visible_ && sidebar_rect.w > 0.0F) {
+    sb_gutter = Rect{sb_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+    if (sb_hovered || sb_dragging) {
+      ctx.dl.rect(Rect{sb_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent);
+    } else {
+      ctx.dl.vdivider(sb_div_x, canvas.y, canvas.h, th.line, 1.0F);
+    }
+    ctx.add_hit(sb_gutter, {}, CursorKind::ew_resize);
+  }
+
+  if (inspector_visible_ && inspector_rect.w > 0.0F) {
+    insp_gutter = Rect{insp_div_x - 3.0F, canvas.y, 6.0F, canvas.h};
+    if (insp_hovered || insp_dragging) {
+      ctx.dl.rect(Rect{insp_div_x - 1.0F, canvas.y, 2.0F, canvas.h}, 1.0F, th.accent);
+    }
+    ctx.add_hit(insp_gutter, {}, CursorKind::ew_resize);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Top-Level Frame Rendering
+// ---------------------------------------------------------------------------
 
 void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr) {
-  hits_.clear();
+  atlas.begin_frame();
   dl.clear(logical_w, logical_h, dpr);
   dl.set_dark_surface(dark_mode_);
   dl.set_cursor(mouse_x_, mouse_y_);
 
-  const auto snap = bridge_.snapshot();
-  render_sidebar(dl, atlas, snap, logical_h);
+  const Theme& th = theme();
+  const AgentSnapshot snap = bridge_.snapshot();
 
-  const Rect main_area{kSidebarW, 0.0F, std::max(logical_w - kSidebarW, 320.0F), logical_h};
+  UiCtx ctx{
+      .dl = dl,
+      .atlas = atlas,
+      .theme = th,
+      .logical_w = logical_w,
+      .logical_h = logical_h,
+      .dpr = dpr,
+      .time_sec = time_sec_,
+      .dt_sec = dt_sec_,
+      .mouse_x = mouse_x_,
+      .mouse_y = mouse_y_,
+      .mouse_down = mouse_down_,
+      .mouse_pressed = pending_mouse_pressed_,
+      .mouse_released = pending_mouse_released_,
+      .shift_down = shift_down_,
+      .wheel_dy = pending_wheel_dy_,
+      .active_focus_id = active_focus_id_,
+      .active_drag_id = active_drag_id_,
+      .drag_anchor_y = drag_anchor_y_,
+      .drag_initial_scroll = drag_initial_scroll_,
+      .desired_cursor = CursorKind::arrow,
+      .pending_tooltip = std::nullopt,
+      .toast_text = toast_text_,
+      .toast_timer = toast_timer_,
+      .on_copy_text =
+          [this](std::string_view text) {
+            if (on_set_clipboard_) {
+              on_set_clipboard_(text);
+            }
+          },
+      .on_open_url =
+          [this](std::string_view url) {
+            if (on_open_url_) {
+              on_open_url_(url);
+            }
+          },
+      .on_show_toast = [this](std::string msg) { show_toast(std::move(msg)); },
+  };
+
+  dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h}, 0.0F, th.bg);
+
+  // Pane 1: Leftmost 56px Icon Rail
+  const Rect rail_rect{0.0F, 0.0F, std::min(kRailWidth, logical_w), logical_h};
+  render_icon_rail(ctx, snap, rail_rect);
+
+  // Remaining Canvas right of the 56px Icon Rail
+  const Rect canvas{rail_rect.w, 0.0F, std::max(0.0F, logical_w - rail_rect.w), logical_h};
+
   switch (view_) {
     case NavView::chat:
-      render_chat_view(dl, atlas, snap, main_area);
+      render_chat_workspace(ctx, snap, canvas);
       break;
-    case NavView::companions:
-      render_companions_view(dl, atlas, snap, main_area);
+    case NavView::agents:
+      render_agents_view(
+          ctx,
+          bridge_,
+          snap,
+          canvas,
+          agents_state_,
+          [this](CompanionId cid) {
+            bridge_.select_agent_dm(cid);
+            set_view(NavView::chat);
+          },
+          [this](std::uint64_t fid) { set_focus(fid); });
+      break;
+    case NavView::usage:
+      render_usage_view(ctx, bridge_, snap, canvas, usage_state_, [this](CompanionId cid) {
+        bridge_.select_agent_dm(cid);
+        set_view(NavView::chat);
+      });
+      break;
+    case NavView::tasks:
+      render_tasks_view(
+          ctx,
+          bridge_,
+          snap,
+          canvas,
+          tasks_state_,
+          md_cache_,
+          [this](const std::string& conv_id) {
+            if (!conv_id.empty()) {
+              bridge_.select_conversation(conv_id);
+              bridge_.mark_conversation_read(conv_id);
+            }
+            set_view(NavView::chat);
+          },
+          [this](std::uint64_t fid) { set_focus(fid); });
       break;
     case NavView::memory:
-      render_memory_view(dl, atlas, snap, main_area);
+      render_memory_view(ctx, bridge_, snap, canvas, memory_state_, md_cache_, [this](std::uint64_t fid) {
+        set_focus(fid);
+      });
       break;
-    case NavView::reminders:
-      render_reminders_view(dl, atlas, snap, main_area);
+    case NavView::routines:
+      render_routines_view(ctx, bridge_, snap, canvas, routines_state_, [this](std::uint64_t fid) { set_focus(fid); });
       break;
-    case NavView::settings:
-      render_settings_view(dl, atlas, snap, main_area);
+    case NavView::files:
+      render_files_view(ctx, bridge_, snap, canvas, files_state_, md_cache_, [this](std::uint64_t fid) {
+        set_focus(fid);
+      });
       break;
-  }
-
-  // Gentle floating companion toast if user petted/greeted a companion
-  if (!pet_toast_.empty() && pet_toast_timer_ > 0.0F) {
-    const auto& th = theme();
-    const float tw = std::min(atlas.measure_line(pet_toast_, FontRole::ui, 13.0F) + 32.0F, main_area.w - 48.0F);
-    const Rect toast{main_area.x + (main_area.w - tw) * 0.5F, 18.0F, tw, 36.0F};
-    dl.shadow(toast, 18.0F, 14.0F, 4.0F, th.shadow);
-    dl.rect(toast, 18.0F, th.raised, th.accent_line, 1.0F);
-    atlas.draw_line(dl, toast.x + 16.0F, toast.y + 9.0F, pet_toast_, FontRole::ui, 13.0F, th.text, tw - 32.0F, true);
-  }
-}
-
-void DesktopApp::render_sidebar(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, float h) {
-  const auto& th = theme();
-  dl.rect(Rect{0.0F, 0.0F, kSidebarW, h}, 0.0F, th.sidebar);
-  dl.rect(Rect{kSidebarW - 1.0F, 0.0F, 1.0F, h}, 0.0F, th.line);
-
-  // Top brand header
-  const float lead_bounce = pet_bounces_[static_cast<std::size_t>(snap.lead_companion)];
-  dl.companion(snap.lead_companion, 34.0F, 34.0F, 17.0F, snap.active_mood, time_sec_, animate_companions_, lead_bounce);
-  register_hit(Rect{14.0F, 14.0F, 40.0F, 40.0F}, [this, id = snap.lead_companion]() { trigger_pet_bounce(id); });
-
-  atlas.draw_line(dl, 60.0F, 19.0F, "Orangutan", FontRole::display, 18.5F, th.text);
-  const std::string_view badge = snap.demo_mode ? "本地引擎 · Demo" : "本地引擎 · Live";
-  atlas.draw_line(dl, 60.0F, 41.0F, badge, FontRole::ui, 11.0F, th.muted);
-
-  // "+ 新对话" primary action
-  IconKind plus_icon = IconKind::plus;
-  draw_button(
-      dl, atlas, Rect{16.0F, 68.0F, kSidebarW - 32.0F, 38.0F}, "新建对话", true,
-      [this]() {
-        bridge_.new_conversation();
-        view_ = NavView::chat;
-        focused_ = InputField::chat_composer;
-        scroll_y_ = 0.0F;
-      },
-      &plus_icon);
-
-  // Primary navigation items
-  struct NavDef {
-    NavView id;
-    IconKind icon;
-    std::string_view label;
-    std::size_t count;
-  };
-  const std::array<NavDef, 5> navs{{
-      {NavView::chat, IconKind::chat, "对话协作", 0},
-      {NavView::companions, IconKind::sparkles, "伙伴小队", 6},
-      {NavView::memory, IconKind::memory, "长期记忆", snap.notes.size()},
-      {NavView::reminders, IconKind::bell, "轻量提醒", snap.reminders.size()},
-      {NavView::settings, IconKind::settings, "偏好设置", 0},
-  }};
-
-  float y = 120.0F;
-  for (const auto& item : navs) {
-    const Rect row{12.0F, y, kSidebarW - 24.0F, 36.0F};
-    const bool selected = view_ == item.id;
-    const bool hov = row.contains(mouse_x_, mouse_y_);
-    if (selected) {
-      dl.rect(row, 9.0F, th.selected);
-    } else if (hov) {
-      dl.rect(row, 9.0F, th.sidebar_hover);
-    }
-    const Color fg = selected ? th.selected_text : th.subtext;
-    dl.icon(item.icon, row.x + 19.0F, row.y + row.h * 0.5F, 14.5F, selected ? th.accent : th.muted);
-    atlas.draw_line(dl, row.x + 36.0F, row.y + 9.0F, item.label, selected ? FontRole::ui_bold : FontRole::ui, 13.5F, fg);
-    if (item.count > 0) {
-      const auto badge_str = std::to_string(item.count);
-      const float bw = std::max(22.0F, atlas.measure_line(badge_str, FontRole::ui_bold, 11.0F) + 12.0F);
-      const Rect pill{row.x + row.w - bw - 8.0F, row.y + 8.0F, bw, 20.0F};
-      dl.rect(pill, 10.0F, selected ? th.accent.with_alpha(0.16F) : th.panel);
-      const float tw = atlas.measure_line(badge_str, FontRole::ui_bold, 11.0F);
-      atlas.draw_line(dl, pill.x + (pill.w - tw) * 0.5F, pill.y + 3.5F, badge_str, FontRole::ui_bold, 11.0F,
-                      selected ? th.selected_text : th.muted);
-    }
-    register_hit(row, [this, target = item.id]() {
-      view_ = target;
-      scroll_y_ = 0.0F;
-      if (target == NavView::chat) {
-        focused_ = InputField::chat_composer;
-      }
-    });
-    y += 40.0F;
-  }
-
-  // Recent conversations list
-  y += 10.0F;
-  dl.rect(Rect{16.0F, y, kSidebarW - 32.0F, 1.0F}, 0.0F, th.line_soft);
-  y += 14.0F;
-  atlas.draw_line(dl, 20.0F, y, "最近对话", FontRole::ui_bold, 11.5F, th.muted);
-  y += 24.0F;
-
-  const float bottom_card_h = 90.0F;
-  const float conv_bottom = h - bottom_card_h - 16.0F;
-  dl.push_clip(Rect{8.0F, y, kSidebarW - 16.0F, std::max(0.0F, conv_bottom - y)});
-  for (const auto& conv : snap.conversations) {
-    if (y + 32.0F > conv_bottom) {
-      break;
-    }
-    const Rect r{12.0F, y, kSidebarW - 24.0F, 32.0F};
-    const bool active = view_ == NavView::chat && conv.id == snap.active_conversation_id;
-    const bool hov = r.contains(mouse_x_, mouse_y_);
-    if (active) {
-      dl.rect(r, 8.0F, th.raised, th.line_soft, 1.0F);
-    } else if (hov) {
-      dl.rect(r, 8.0F, th.sidebar_hover);
-    }
-    atlas.draw_line(dl, r.x + 12.0F, r.y + 7.5F, conv.title, active ? FontRole::ui_bold : FontRole::ui, 12.5F,
-                    active ? th.text : th.subtext, r.w - 22.0F, true);
-    register_hit(r, [this, cid = conv.id]() {
-      bridge_.select_conversation(cid);
-      view_ = NavView::chat;
-      scroll_y_ = 0.0F;
-    });
-    y += 36.0F;
-  }
-  dl.pop_clip();
-
-  // Bottom Active Companion Card + Light/Dark Theme Switch
-  const Rect card{12.0F, h - bottom_card_h - 12.0F, kSidebarW - 24.0F, bottom_card_h};
-  dl.shadow(card, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.6F));
-  dl.rect(card, 14.0F, th.surface, th.line, 1.0F);
-
-  const auto& lead_prof = companion_profile(snap.lead_companion);
-  dl.companion(snap.lead_companion, card.x + 32.0F, card.y + 36.0F, 20.0F, snap.active_mood, time_sec_,
-               animate_companions_, lead_bounce);
-  register_hit(Rect{card.x + 8.0F, card.y + 10.0F, 48.0F, 52.0F},
-               [this, id = snap.lead_companion]() { trigger_pet_bounce(id); });
-
-  const auto title = std::format("{} · {}", lead_prof.name, lead_prof.nickname);
-  atlas.draw_line(dl, card.x + 60.0F, card.y + 16.0F, title, FontRole::ui_bold, 13.0F, th.text, card.w - 102.0F, true);
-  atlas.draw_line(dl, card.x + 60.0F, card.y + 36.0F, lead_prof.role_title, FontRole::ui, 11.5F, lead_prof.accent,
-                  card.w - 102.0F, true);
-  atlas.draw_line(dl, card.x + 14.0F, card.y + 64.0F, snap.status_line, FontRole::ui, 11.5F, th.muted, card.w - 28.0F,
-                  true);
-
-  // Light / Dark theme toggle icon button
-  const Rect theme_btn{card.x + card.w - 36.0F, card.y + 14.0F, 26.0F, 26.0F};
-  const bool th_hov = theme_btn.contains(mouse_x_, mouse_y_);
-  dl.rect(theme_btn, 8.0F, th_hov ? th.hover : th.panel);
-  dl.icon(dark_mode_ ? IconKind::sun : IconKind::moon, theme_btn.x + 13.0F, theme_btn.y + 13.0F, 13.0F, th.subtext);
-  register_hit(theme_btn, [this]() { dark_mode_ = !dark_mode_; });
-}
-
-void DesktopApp::render_chat_view(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, Rect area) {
-  const auto& th = theme();
-  const float col_w = std::min(780.0F, area.w - 64.0F);
-  const float col_x = area.x + (area.w - col_w) * 0.5F;
-
-  // Subtle top bar
-  const float top_h = 54.0F;
-  dl.rect(Rect{area.x, area.y, area.w, top_h}, 0.0F, th.bg);
-  dl.rect(Rect{area.x, area.y + top_h - 1.0F, area.w, 1.0F}, 0.0F, th.line_soft);
-
-  std::string conv_title = "对话协作";
-  for (const auto& c : snap.conversations) {
-    if (c.id == snap.active_conversation_id) {
-      conv_title = c.title;
+    case NavView::settings: {
+      SettingsCallbacks settings_cbs{
+          .on_set_dark_mode = [this](bool dark) { dark_mode_ = dark; },
+          .on_set_animate = [this](bool anim) { animate_companions_ = anim; },
+          .on_set_inspector_visible =
+              [this](bool visible) {
+                inspector_visible_ = visible;
+                chat_state_.inspector_open = visible;
+              },
+          .dark_mode = dark_mode_,
+          .animate_companions = animate_companions_,
+          .inspector_visible = inspector_visible_,
+          .gpu_name = gpu_name_,
+      };
+      render_settings_view(ctx, bridge_, snap, canvas, settings_state_, settings_cbs);
       break;
     }
   }
-  atlas.draw_line(dl, col_x, area.y + 16.0F, conv_title, FontRole::ui_bold, 15.0F, th.text, col_w - 190.0F, true);
 
-  // Model + Vulkan pill on top right
-  const std::string pill_text = snap.demo_mode ? "Vulkan · 本地 Demo" : snap.model_name;
-  const float pw = atlas.measure_line(pill_text, FontRole::ui, 11.5F) + 22.0F;
-  const Rect model_pill{col_x + col_w - pw, area.y + 14.0F, pw, 26.0F};
-  dl.rect(model_pill, 13.0F, th.surface, th.line, 1.0F);
-  dl.circle(model_pill.x + 10.0F, model_pill.y + 13.0F, 3.5F, snap.busy ? th.accent : th.green);
-  atlas.draw_line(dl, model_pill.x + 18.0F, model_pill.y + 5.5F, pill_text, FontRole::ui, 11.5F, th.subtext);
+  // Persist focus, drag & cursor state computed during the frame
+  active_focus_id_ = ctx.active_focus_id;
+  active_drag_id_ = ctx.active_drag_id;
+  drag_anchor_y_ = ctx.drag_anchor_y;
+  drag_initial_scroll_ = ctx.drag_initial_scroll;
+  desired_cursor_ = ctx.desired_cursor;
 
-  // Composer dock geometry at bottom
-  const float composer_h = 64.0F;
-  const float footer_h = composer_h + 44.0F;
-  const Rect scroll_area{area.x, area.y + top_h, area.w, std::max(120.0F, area.h - top_h - footer_h)};
+  if (active_drag_id_ != 0ULL) {
+    drag_started_during_press_ = true;
+  }
 
-  dl.push_clip(scroll_area);
+  // Dispatch buffered scroll wheel to the topmost clipped scroll region
+  if (std::abs(pending_wheel_dy_) > 1e-4F) {
+    ctx.dispatch_wheel(mouse_x_, mouse_y_, pending_wheel_dy_, 48.0F);
+    pending_wheel_dy_ = 0.0F;
+  }
 
-  if (snap.messages.empty()) {
-    max_scroll_y_ = 0.0F;
-    scroll_y_ = 0.0F;
-    const auto& lead = companion_profile(snap.lead_companion);
-    const float bounce = pet_bounces_[static_cast<std::size_t>(snap.lead_companion)];
-    const float hero_top = scroll_area.y + std::max(28.0F, (scroll_area.h - 400.0F) * 0.42F);
-    const float center_x = col_x + col_w * 0.5F;
-
-    // Large welcoming freestanding 3D figurine standing cleanly directly on canvas (zero background!)
-    const Rect hero_hit{center_x - 66.0F, hero_top - 14.0F, 132.0F, 132.0F};
-    const float hero_hov = hero_hit.contains(mouse_x_, mouse_y_) ? 1.0F : 0.0F;
-    dl.companion(snap.lead_companion, center_x, hero_top + 48.0F, 58.0F, snap.active_mood, time_sec_,
-                 animate_companions_, bounce, hero_hov);
-    register_hit(hero_hit, [this, id = snap.lead_companion]() { trigger_pet_bounce(id); });
-
-    const std::string greeting = std::format("你好，我是 {}（{}）", lead.name, lead.nickname);
-    const float gw = atlas.measure_line(greeting, FontRole::display, 30.0F);
-    atlas.draw_line(dl, center_x - gw * 0.5F, hero_top + 116.0F, greeting, FontRole::display, 30.0F, th.text);
-
-    const std::string_view sub = "你的本地 Personal Agent —— 陪你自然对话，把复杂目标拆给伙伴小队并行推进";
-    const float sw = atlas.measure_line(sub, FontRole::ui, 14.0F);
-    atlas.draw_line(dl, center_x - sw * 0.5F, hero_top + 160.0F, sub, FontRole::ui, 14.0F, th.subtext);
-
-    // 2x2 Quick-start task cards
-    struct Starter {
-      CompanionId who;
-      std::string_view title;
-      std::string_view desc;
-      std::string_view prompt;
-    };
-    const std::array<Starter, 4> starters{{
-        {CompanionId::oran, "把一个目标拆给小队推进", "调研现状、起草计划并安排跟进提醒",
-         "帮我把本周发布准备拆给小队推进：先浏览工作区现状，起草清单，并记下偏好"},
-        {CompanionId::scout, "摸清当前工作区结构", "快速浏览目录与关键文件脉络", "列出当前工作区文件"},
-        {CompanionId::moss, "记下我的个人偏好", "沉淀到本机 SQLite 跨会话生效", "记住：以后用中文先给我结论，再展开理由"},
-        {CompanionId::pip, "安排一个轻量提醒", "写进本地 personal.db 到点轻声提醒",
-         "帮我记一个今晚 20:00 复查待办清单的提醒"},
-    }};
-
-    const float gap = 14.0F;
-    const float card_w = (col_w - gap) * 0.5F;
-    const float card_h = 84.0F;
-    const float grid_y = hero_top + 196.0F;
-    for (std::size_t i = 0; i < starters.size(); ++i) {
-      const float cx = col_x + static_cast<float>(i % 2U) * (card_w + gap);
-      const float cy = grid_y + static_cast<float>(i / 2U) * (card_h + gap);
-      const Rect cr{cx, cy, card_w, card_h};
-      const bool hov = cr.contains(mouse_x_, mouse_y_);
-      dl.shadow(cr, 14.0F, hov ? 14.0F : 8.0F, hov ? 4.0F : 2.0F, th.shadow);
-      dl.rect(cr, 14.0F, th.raised, hov ? th.accent_line : th.line, 1.0F);
-
-      dl.companion(starters[i].who, cr.x + 30.0F, cr.y + 42.0F, 16.0F, CompanionMood::idle, time_sec_,
-                   animate_companions_);
-      atlas.draw_line(dl, cr.x + 56.0F, cr.y + 19.0F, starters[i].title, FontRole::ui_bold, 13.5F, th.text,
-                      cr.w - 72.0F, true);
-      atlas.draw_line(dl, cr.x + 56.0F, cr.y + 44.0F, starters[i].desc, FontRole::ui, 12.0F, th.muted, cr.w - 72.0F,
-                      true);
-      register_hit(cr, [this, p = std::string{starters[i].prompt}]() { bridge_.send_message(p); });
+  // Dispatch click on mouse release only when the gesture was not consumed by a drag
+  if (pending_mouse_released_) {
+    if (!drag_started_during_press_ && active_drag_id_ == 0ULL) {
+      ctx.dispatch_click(mouse_release_x_, mouse_release_y_);
     }
-  } else {
-    float y = scroll_area.y + 24.0F - scroll_y_;
-
-    for (const auto& msg : snap.messages) {
-      if (msg.is_user) {
-        const float max_bw = col_w * 0.72F;
-        const auto m = atlas.measure_wrapped(msg.text, FontRole::ui, 14.5F, max_bw - 32.0F);
-        const float bw = std::clamp(m.width + 32.0F, 64.0F, max_bw);
-        const float bh = m.height + 24.0F;
-        const Rect bubble{col_x + col_w - bw, y, bw, bh};
-        dl.rect(bubble, 16.0F, th.sidebar, th.line_soft, 1.0F);
-        atlas.draw_wrapped(dl, bubble.x + 16.0F, bubble.y + 12.0F, msg.text, FontRole::ui, 14.5F, th.text, bw - 32.0F);
-        y += bh + 22.0F;
-      } else {
-        const auto& prof = companion_profile(msg.speaker);
-        dl.companion(msg.speaker, col_x + 18.0F, y + 18.0F, 16.0F,
-                     msg.streaming ? CompanionMood::working : CompanionMood::idle, time_sec_, animate_companions_);
-        const auto speaker_label = std::format("{} · {}", prof.name, prof.nickname);
-        atlas.draw_line(dl, col_x + 44.0F, y + 4.0F, speaker_label, FontRole::ui_bold, 13.0F, th.text);
-        atlas.draw_line(dl, col_x + 44.0F + atlas.measure_line(speaker_label, FontRole::ui_bold, 13.0F) + 10.0F,
-                        y + 5.0F, prof.role_title, FontRole::ui, 11.5F, th.muted);
-
-        const float body_x = col_x + 44.0F;
-        const float body_w = col_w - 52.0F;
-        const std::string shown = msg.text.empty() && msg.streaming ? "正在思考并拆解任务…" : msg.text;
-        const auto bm = atlas.draw_wrapped(dl, body_x, y + 28.0F, shown, FontRole::ui, 14.5F,
-                                           msg.text.empty() ? th.muted : th.text, body_w);
-        if (msg.streaming && std::fmod(time_sec_, 0.9F) < 0.5F) {
-          dl.rect(Rect{body_x, y + 28.0F + bm.height + 4.0F, 8.0F, 15.0F}, 2.0F, th.accent);
-        }
-        y += 28.0F + bm.height + 24.0F;
-      }
-    }
-
-    // Team Sub-Task Split Card (splitting tasks across teammates, NOT tools!)
-    if (!snap.subtasks.empty()) {
-      const std::size_t rows = (snap.subtasks.size() + 1U) / 2U;
-      const float card_inner_h = 46.0F + static_cast<float>(rows) * 68.0F + 10.0F;
-      const Rect board{col_x + 44.0F, y, col_w - 44.0F, card_inner_h};
-      dl.shadow(board, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.65F));
-      dl.rect(board, 14.0F, th.surface, th.line, 1.0F);
-
-      dl.icon(IconKind::split_tasks, board.x + 22.0F, board.y + 24.0F, 15.0F, th.accent);
-      atlas.draw_line(dl, board.x + 38.0F, board.y + 15.0F, "伙伴小队任务分工", FontRole::ui_bold, 13.0F, th.text);
-      atlas.draw_line(dl, board.x + 154.0F, board.y + 16.5F, "按子任务并行协作", FontRole::ui, 11.5F, th.muted);
-
-      const float pad = 14.0F;
-      const float gap = 10.0F;
-      const float cell_w = (board.w - pad * 2.0F - gap) * 0.5F;
-      const float cell_h = 58.0F;
-      for (std::size_t i = 0; i < snap.subtasks.size(); ++i) {
-        const auto& st = snap.subtasks[i];
-        const auto& who = companion_profile(st.assignee);
-        const float cx = board.x + pad + static_cast<float>(i % 2U) * (cell_w + gap);
-        const float cy = board.y + 44.0F + static_cast<float>(i / 2U) * (cell_h + gap);
-        const Rect cell{cx, cy, cell_w, cell_h};
-        dl.rect(cell, 11.0F, th.raised, th.line_soft, 1.0F);
-
-        const CompanionMood st_mood =
-            st.status == "running" ? CompanionMood::working
-                                   : (st.status == "waiting" ? CompanionMood::guarding : CompanionMood::idle);
-        dl.companion(st.assignee, cell.x + 24.0F, cell.y + 29.0F, 14.0F, st_mood, time_sec_, animate_companions_);
-
-        // Status pill
-        const auto status_label = subtask_status_zh(st.status);
-        const Color pill_bg = st.status == "done" ? th.green_soft
-                                                  : (st.status == "waiting" ? th.amber_soft : th.accent_soft);
-        const Color pill_fg = st.status == "done" ? th.green : (st.status == "waiting" ? th.amber : th.accent);
-        const float sw = atlas.measure_line(status_label, FontRole::ui_bold, 10.5F) + 14.0F;
-        const Rect sp{cell.x + cell.w - sw - 10.0F, cell.y + 10.0F, sw, 20.0F};
-        dl.rect(sp, 10.0F, pill_bg);
-        atlas.draw_line(dl, sp.x + 7.0F, sp.y + 3.5F, status_label, FontRole::ui_bold, 10.5F, pill_fg);
-
-        const auto head = std::format("{} · {}", who.nickname, st.title);
-        atlas.draw_line(dl, cell.x + 46.0F, cell.y + 11.0F, head, FontRole::ui_bold, 12.5F, th.text,
-                        cell.w - sw - 64.0F, true);
-        atlas.draw_line(dl, cell.x + 46.0F, cell.y + 33.0F, st.detail, FontRole::ui, 11.5F, th.muted, cell.w - 58.0F,
-                        true);
-      }
-      y += card_inner_h + 18.0F;
-    }
-
-    // Interactive Permission Approval Card (Pebble guardian)
-    if (snap.pending_approval.has_value()) {
-      const auto& ap = *snap.pending_approval;
-      const Rect card{col_x + 44.0F, y, col_w - 44.0F, 104.0F};
-      dl.shadow(card, 14.0F, 12.0F, 3.0F, th.shadow);
-      dl.rect(card, 14.0F, th.amber_soft, th.amber.with_alpha(0.45F), 1.2F);
-
-      dl.companion(CompanionId::pebble, card.x + 34.0F, card.y + 44.0F, 20.0F, CompanionMood::guarding, time_sec_,
-                   animate_companions_);
-      atlas.draw_line(dl, card.x + 66.0F, card.y + 15.0F,
-                      std::format("石墩请求确认：{} ({})", ap.action_name, ap.target), FontRole::ui_bold, 13.5F,
-                      th.text, card.w - 84.0F, true);
-      atlas.draw_line(dl, card.x + 66.0F, card.y + 38.0F, ap.reason, FontRole::ui, 12.5F, th.subtext, card.w - 84.0F,
-                      true);
-
-      draw_button(dl, atlas, Rect{card.x + 66.0F, card.y + 64.0F, 98.0F, 30.0F}, "允许执行", true,
-                  [this, id = ap.id]() { bridge_.resolve_approval(id, true); });
-      draw_button(dl, atlas, Rect{card.x + 174.0F, card.y + 64.0F, 82.0F, 30.0F}, "拒绝", false,
-                  [this, id = ap.id]() { bridge_.resolve_approval(id, false); });
-      y += 120.0F;
-    }
-
-    const float total_content_h = (y + scroll_y_) - scroll_area.y + 16.0F;
-    max_scroll_y_ = std::max(0.0F, total_content_h - scroll_area.h);
-    scroll_y_ = std::clamp(scroll_y_, 0.0F, max_scroll_y_);
+    active_drag_id_ = 0ULL;
+    drag_started_during_press_ = false;
+    pending_mouse_released_ = false;
   }
 
-  dl.pop_clip();
+  pending_mouse_pressed_ = false;
+  pending_double_click_ = false;
 
-  // Floating elevated Composer
-  const Rect comp{col_x, area.y + area.h - footer_h + 10.0F, col_w, composer_h};
-  const bool comp_active = focused_ == InputField::chat_composer;
-  dl.shadow(comp, 18.0F, 18.0F, 5.0F, th.shadow);
-  if (comp_active) {
-    dl.rect(comp.inset(-2.0F, -2.0F), 20.0F, th.accent.with_alpha(0.11F));
-  }
-  dl.rect(comp, 18.0F, th.raised, comp_active ? th.accent_line : th.line, comp_active ? 1.5F : 1.0F);
-
-  // Text inside composer
-  const Rect text_rect{comp.x + 18.0F, comp.y + 10.0F, comp.w - 78.0F, comp.h - 20.0F};
-  dl.push_clip(text_rect);
-  const std::string shown_input = comp_active ? (composer_text_ + ime_composition_) : composer_text_;
-  const float ty = comp.y + 20.0F;
-  if (shown_input.empty()) {
-    atlas.draw_line(dl, text_rect.x, ty, "告诉伙伴小队你想推进什么任务…（回车发送）", FontRole::ui, 14.5F,
-                    th.muted);
-  } else {
-    const float tw = atlas.draw_line(dl, text_rect.x, ty, shown_input, FontRole::ui, 14.5F, th.text);
-    if (comp_active && std::fmod(time_sec_, 1.0F) < 0.55F) {
-      dl.rect(Rect{text_rect.x + tw + 1.5F, ty + 2.0F, 2.0F, 18.0F}, 1.0F, th.accent);
-    }
-  }
-  dl.pop_clip();
-  register_hit(text_rect, [this]() { focused_ = InputField::chat_composer; });
-
-  // Send / Stop circular action button
-  const Rect send_btn{comp.x + comp.w - 50.0F, comp.y + 13.0F, 38.0F, 38.0F};
-  const bool can_send = !composer_text_.empty();
-  const bool send_hov = send_btn.contains(mouse_x_, mouse_y_);
-  if (snap.busy) {
-    dl.rect(send_btn, 19.0F, send_hov ? th.red : th.text);
-    dl.icon(IconKind::stop, send_btn.x + 19.0F, send_btn.y + 19.0F, 14.0F, th.on_accent);
-    register_hit(send_btn, [this]() { bridge_.stop_active_turn(); });
-  } else {
-    const Color bg = can_send ? (send_hov ? th.accent_hover : th.accent) : th.panel;
-    const Color fg = can_send ? th.on_accent : th.muted;
-    dl.rect(send_btn, 19.0F, bg);
-    dl.icon(IconKind::send, send_btn.x + 19.0F, send_btn.y + 19.0F, 15.0F, fg);
-    register_hit(send_btn, [this]() {
-      if (!composer_text_.empty()) {
-        auto text = std::move(composer_text_);
-        composer_text_.clear();
-        bridge_.send_message(std::move(text));
-      }
-    });
-  }
-
-  // Subtle footer hint
-  const std::string_view hint = "Orangutan 纯 Vulkan 原生端 · C++26 本地运行时 · 你的数据仅保留在本机";
-  const float hw = atlas.measure_line(hint, FontRole::ui, 11.0F);
-  atlas.draw_line(dl, col_x + (col_w - hw) * 0.5F, comp.y + comp.h + 10.0F, hint, FontRole::ui, 11.0F, th.muted);
-}
-
-void DesktopApp::render_companions_view(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, Rect area) {
-  const auto& th = theme();
-  const float col_w = std::min(920.0F, area.w - 64.0F);
-  const float col_x = area.x + (area.w - col_w) * 0.5F;
-  float y = area.y + 34.0F;
-
-  atlas.draw_line(dl, col_x, y, "伙伴小队", FontRole::display, 28.0F, th.text);
-  y += 40.0F;
-  atlas.draw_line(dl, col_x, y, "选择你喜欢的伙伴作为主桌宠，点击头像可以互动打招呼 —— 面对复杂目标时，小队会按子任务协作而不是切碎工具。",
-                  FontRole::ui, 13.5F, th.subtext, col_w, true);
-  y += 38.0F;
-
-  const float gap = 18.0F;
-  const float card_w = (col_w - gap * 2.0F) / 3.0F;
-  const float card_h = 304.0F;
-
-  for (std::size_t i = 0; i < 6U; ++i) {
-    const auto id = static_cast<CompanionId>(i);
-    const auto& p = companion_profile(id);
-    const bool is_lead = snap.lead_companion == id;
-    const float cx = col_x + static_cast<float>(i % 3U) * (card_w + gap);
-    const float cy = y + static_cast<float>(i / 3U) * (card_h + gap);
-    const Rect card{cx, cy, card_w, card_h};
-    const bool hov = card.contains(mouse_x_, mouse_y_);
-
-    dl.shadow(card, 18.0F, hov ? 18.0F : 10.0F, hov ? 5.0F : 2.0F, th.shadow);
-    dl.rect(card, 18.0F, th.raised, is_lead ? th.accent : (hov ? th.line_strong : th.line), is_lead ? 1.8F : 1.0F);
-
-    // Backgroundless freestanding 3D figurine standing cleanly on open card surface (no box/circle backdrop!)
-    const Rect stage{card.x + 12.0F, card.y + 8.0F, card.w - 24.0F, 144.0F};
-    const float avatar_cx = stage.x + stage.w * 0.5F;
-    const float avatar_cy = stage.y + stage.h * 0.52F;
-    dl.companion(id, avatar_cx, avatar_cy, 58.0F, is_lead ? snap.active_mood : CompanionMood::idle, time_sec_,
-                 animate_companions_, pet_bounces_[i], hov ? 1.0F : 0.0F);
-    register_hit(stage, [this, id]() { trigger_pet_bounce(id); });
-
-    if (is_lead) {
-      const Rect tag{card.x + card.w - 86.0F, card.y + 18.0F, 70.0F, 22.0F};
-      dl.rect(tag, 11.0F, th.accent);
-      atlas.draw_line(dl, tag.x + 10.0F, tag.y + 4.0F, "当前伙伴", FontRole::ui_bold, 10.5F, th.on_accent);
-    }
-
-    const auto title = std::format("{} · {}", p.name, p.nickname);
-    atlas.draw_line(dl, card.x + 18.0F, card.y + 156.0F, title, FontRole::ui_bold, 15.5F, th.text);
-
-    // Role pill next to title
-    const float rw = atlas.measure_line(p.role_title, FontRole::ui_bold, 10.5F) + 16.0F;
-    const Rect rpill{card.x + card.w - rw - 16.0F, card.y + 157.0F, rw, 21.0F};
-    dl.rect(rpill, 10.5F, dark_mode_ ? p.accent.with_alpha(0.22F) : p.soft);
-    atlas.draw_line(dl, rpill.x + 8.0F, rpill.y + 3.5F, p.role_title, FontRole::ui_bold, 10.5F,
-                    dark_mode_ ? th.text : p.accent);
-
-    atlas.draw_wrapped(dl, card.x + 18.0F, card.y + 188.0F, p.task_focus, FontRole::ui, 12.4F, th.subtext,
-                       card.w - 36.0F);
-
-    // Action footer buttons
-    const Rect select_btn{card.x + 16.0F, card.y + card.h - 44.0F, card.w - 96.0F, 30.0F};
-    draw_button(dl, atlas, select_btn, is_lead ? "正在陪伴" : "设为伙伴", is_lead, [this, id]() {
-      bridge_.set_lead_companion(id);
-      trigger_pet_bounce(id);
-    });
-    const Rect pet_btn{card.x + card.w - 72.0F, card.y + card.h - 44.0F, 56.0F, 30.0F};
-    draw_button(dl, atlas, pet_btn, "抚摸", false, [this, id]() { trigger_pet_bounce(id); });
-  }
-}
-
-void DesktopApp::render_memory_view(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, Rect area) {
-  const auto& th = theme();
-  const float col_w = std::min(880.0F, area.w - 64.0F);
-  const float col_x = area.x + (area.w - col_w) * 0.5F;
-  float y = area.y + 34.0F;
-
-  dl.companion(CompanionId::moss, col_x + 24.0F, y + 22.0F, 22.0F, CompanionMood::idle, time_sec_, animate_companions_,
-               pet_bounces_[static_cast<std::size_t>(CompanionId::moss)]);
-  atlas.draw_line(dl, col_x + 60.0F, y + 2.0F, "长期记忆", FontRole::display, 26.0F, th.text);
-  atlas.draw_line(dl, col_x + 60.0F, y + 34.0F, "小苔帮你沉淀在本机 SQLite FTS5，跨会话自动记住你的偏好与工作脉络",
-                  FontRole::ui, 13.0F, th.subtext);
-  y += 66.0F;
-
-  // Quick-add memory card
-  const Rect add_card{col_x, y, col_w, 72.0F};
-  dl.shadow(add_card, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.6F));
-  dl.rect(add_card, 14.0F, th.surface, th.line, 1.0F);
-  draw_text_input(dl, atlas, Rect{add_card.x + 14.0F, add_card.y + 16.0F, 200.0F, 40.0F}, InputField::memory_title,
-                  mem_title_input_, "记忆标题（如：回复偏好）", 13.5F);
-  draw_text_input(dl, atlas, Rect{add_card.x + 224.0F, add_card.y + 16.0F, add_card.w - 344.0F, 40.0F},
-                  InputField::memory_body, mem_body_input_, "输入要记住的内容，回车保存…", 13.5F);
-  draw_button(dl, atlas, Rect{add_card.x + add_card.w - 108.0F, add_card.y + 16.0F, 94.0F, 40.0F}, "保存记忆", true,
-              [this]() {
-                if (!mem_title_input_.empty() && !mem_body_input_.empty()) {
-                  bridge_.add_memory_note(mem_title_input_, mem_body_input_, "personal");
-                  mem_title_input_.clear();
-                  mem_body_input_.clear();
-                }
-              });
-  y += 92.0F;
-
-  if (snap.notes.empty()) {
-    const Rect empty{col_x, y, col_w, 120.0F};
-    dl.rect(empty, 14.0F, th.surface, th.line_soft, 1.0F);
-    const std::string_view msg = "还没有保存长期记忆，在上方新增一条，或在对话中直接说「记住：…」";
-    const float mw = atlas.measure_line(msg, FontRole::ui, 13.5F);
-    atlas.draw_line(dl, empty.x + (empty.w - mw) * 0.5F, empty.y + 50.0F, msg, FontRole::ui, 13.5F, th.muted);
-    return;
-  }
-
-  const float gap = 16.0F;
-  const float cw = (col_w - gap) * 0.5F;
-  const float ch = 128.0F;
-  for (std::size_t i = 0; i < snap.notes.size(); ++i) {
-    const auto& note = snap.notes[i];
-    const float cx = col_x + static_cast<float>(i % 2U) * (cw + gap);
-    const float cy = y + static_cast<float>(i / 2U) * (ch + gap);
-    const Rect card{cx, cy, cw, ch};
-    dl.shadow(card, 14.0F, 8.0F, 2.0F, th.shadow.with_alpha(0.65F));
-    dl.rect(card, 14.0F, th.raised, th.line, 1.0F);
-
-    const bool is_shared = note.scope == "shared";
-    const Rect pill{card.x + 16.0F, card.y + 14.0F, 56.0F, 22.0F};
-    dl.rect(pill, 11.0F, is_shared ? th.blue_soft : th.green_soft);
-    atlas.draw_line(dl, pill.x + 12.0F, pill.y + 4.0F, is_shared ? "工作区" : "个人", FontRole::ui_bold, 11.0F,
-                    is_shared ? th.blue : th.green);
-
-    atlas.draw_line(dl, card.x + 82.0F, card.y + 16.0F, note.title, FontRole::ui_bold, 14.0F, th.text, cw - 126.0F,
-                    true);
-
-    const Rect del{card.x + card.w - 36.0F, card.y + 12.0F, 24.0F, 24.0F};
-    if (del.contains(mouse_x_, mouse_y_)) {
-      dl.rect(del, 6.0F, th.red_soft);
-    }
-    dl.icon(IconKind::trash, del.x + 12.0F, del.y + 12.0F, 12.5F, th.muted);
-    register_hit(del, [this, id = note.id, sc = note.scope]() { bridge_.delete_memory_note(id, sc); });
-
-    dl.push_clip(Rect{card.x + 16.0F, card.y + 46.0F, card.w - 32.0F, card.h - 58.0F});
-    atlas.draw_wrapped(dl, card.x + 16.0F, card.y + 46.0F, note.body, FontRole::ui, 13.0F, th.subtext, card.w - 32.0F);
-    dl.pop_clip();
-  }
-}
-
-void DesktopApp::render_reminders_view(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, Rect area) {
-  const auto& th = theme();
-  const float col_w = std::min(780.0F, area.w - 64.0F);
-  const float col_x = area.x + (area.w - col_w) * 0.5F;
-  float y = area.y + 34.0F;
-
-  dl.companion(CompanionId::pip, col_x + 24.0F, y + 22.0F, 22.0F, CompanionMood::idle, time_sec_, animate_companions_,
-               pet_bounces_[static_cast<std::size_t>(CompanionId::pip)]);
-  atlas.draw_line(dl, col_x + 60.0F, y + 2.0F, "轻量提醒", FontRole::display, 26.0F, th.text);
-  atlas.draw_line(dl, col_x + 60.0F, y + 34.0F, "啾啾帮你守着每个时间节点，数据持久化在本机 personal.db",
-                  FontRole::ui, 13.0F, th.subtext);
-  y += 66.0F;
-
-  // Quick-add reminder bar
-  const Rect add_card{col_x, y, col_w, 72.0F};
-  dl.shadow(add_card, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.6F));
-  dl.rect(add_card, 14.0F, th.surface, th.line, 1.0F);
-
-  draw_text_input(dl, atlas, Rect{add_card.x + 14.0F, add_card.y + 16.0F, add_card.w - 324.0F, 40.0F},
-                  InputField::reminder_title, rem_title_input_, "添加一条提醒事项…", 13.5F);
-
-  const std::array<std::string_view, 3> presets{"30分后", "2小时", "明天"};
-  float px = add_card.x + add_card.w - 298.0F;
-  for (int i = 0; i < 3; ++i) {
-    const Rect pr{px, add_card.y + 20.0F, 58.0F, 32.0F};
-    const bool sel = rem_delay_index_ == i;
-    dl.rect(pr, 8.0F, sel ? th.selected : th.raised, sel ? th.accent_line : th.line, 1.0F);
-    const float lw = atlas.measure_line(presets[static_cast<std::size_t>(i)], FontRole::ui_bold, 11.5F);
-    atlas.draw_line(dl, pr.x + (pr.w - lw) * 0.5F, pr.y + 8.0F, presets[static_cast<std::size_t>(i)], FontRole::ui_bold,
-                    11.5F, sel ? th.selected_text : th.subtext);
-    register_hit(pr, [this, i]() { rem_delay_index_ = i; });
-    px += 64.0F;
-  }
-
-  draw_button(dl, atlas, Rect{add_card.x + add_card.w - 98.0F, add_card.y + 16.0F, 84.0F, 40.0F}, "添加", true,
-              [this]() {
-                if (!rem_title_input_.empty()) {
-                  constexpr std::array<std::int64_t, 3> kOffsetsMs{30LL * 60 * 1000, 120LL * 60 * 1000,
-                                                                   24LL * 3600 * 1000};
-                  bridge_.add_reminder(rem_title_input_,
-                                       now_ms() + kOffsetsMs[static_cast<std::size_t>(rem_delay_index_)]);
-                  rem_title_input_.clear();
-                }
-              });
-  y += 92.0F;
-
-  if (snap.reminders.empty()) {
-    const Rect empty{col_x, y, col_w, 120.0F};
-    dl.rect(empty, 14.0F, th.surface, th.line_soft, 1.0F);
-    const std::string_view msg = "暂时没有待办提醒，享受轻松的专注时光吧";
-    const float mw = atlas.measure_line(msg, FontRole::ui, 13.5F);
-    atlas.draw_line(dl, empty.x + (empty.w - mw) * 0.5F, empty.y + 50.0F, msg, FontRole::ui, 13.5F, th.muted);
-    return;
-  }
-
-  for (const auto& rem : snap.reminders) {
-    const Rect row{col_x, y, col_w, 60.0F};
-    dl.shadow(row, 13.0F, 8.0F, 2.0F, th.shadow.with_alpha(0.55F));
-    dl.rect(row, 13.0F, th.raised, th.line, 1.0F);
-
-    const Rect chk{row.x + 18.0F, row.y + 19.0F, 22.0F, 22.0F};
-    dl.rect(chk, 7.0F, rem.completed ? th.green : th.surface, rem.completed ? th.green : th.line_strong, 1.5F);
-    if (rem.completed) {
-      dl.icon(IconKind::check, chk.x + 11.0F, chk.y + 11.0F, 12.0F, th.on_accent);
-    }
-    register_hit(chk, [this, id = rem.id, done = !rem.completed]() { bridge_.toggle_reminder(id, done); });
-
-    atlas.draw_line(dl, row.x + 54.0F, row.y + 12.0F, rem.title, FontRole::ui_bold, 14.0F,
-                    rem.completed ? th.muted : th.text, row.w - 190.0F, true);
-    atlas.draw_line(dl, row.x + 54.0F, row.y + 35.0F, format_due_label(rem.due_at_ms), FontRole::ui, 11.5F, th.muted);
-
-    const Rect del{row.x + row.w - 40.0F, row.y + 18.0F, 24.0F, 24.0F};
-    if (del.contains(mouse_x_, mouse_y_)) {
-      dl.rect(del, 6.0F, th.red_soft);
-    }
-    dl.icon(IconKind::trash, del.x + 12.0F, del.y + 12.0F, 12.5F, th.muted);
-    register_hit(del, [this, id = rem.id]() { bridge_.delete_reminder(id); });
-
-    y += 72.0F;
-  }
-}
-
-void DesktopApp::render_settings_view(DrawList& dl, FontAtlas& atlas, const AgentSnapshot& snap, Rect area) {
-  const auto& th = theme();
-  const float col_w = std::min(760.0F, area.w - 64.0F);
-  const float col_x = area.x + (area.w - col_w) * 0.5F;
-  float y = area.y + 34.0F;
-
-  atlas.draw_line(dl, col_x, y, "偏好设置", FontRole::display, 26.0F, th.text);
-  y += 52.0F;
-
-  // Card 1: Appearance & Companion Motion
-  const Rect c1{col_x, y, col_w, 148.0F};
-  dl.shadow(c1, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.55F));
-  dl.rect(c1, 14.0F, th.raised, th.line, 1.0F);
-  atlas.draw_line(dl, c1.x + 22.0F, c1.y + 18.0F, "外观与伙伴动画", FontRole::ui_bold, 15.0F, th.text);
-  atlas.draw_line(dl, c1.x + 22.0F, c1.y + 58.0F, "界面主题", FontRole::ui, 13.5F, th.subtext);
-  draw_button(dl, atlas, Rect{c1.x + c1.w - 208.0F, c1.y + 48.0F, 88.0F, 32.0F}, "暖纸浅色", !dark_mode_,
-              [this]() { dark_mode_ = false; });
-  draw_button(dl, atlas, Rect{c1.x + c1.w - 110.0F, c1.y + 48.0F, 88.0F, 32.0F}, "松木深色", dark_mode_,
-              [this]() { dark_mode_ = true; });
-
-  dl.rect(Rect{c1.x + 22.0F, c1.y + 92.0F, c1.w - 44.0F, 1.0F}, 0.0F, th.line_soft);
-  atlas.draw_line(dl, c1.x + 22.0F, c1.y + 108.0F, "伙伴呼吸与眨眼微动效", FontRole::ui, 13.5F, th.subtext);
-  draw_button(dl, atlas, Rect{c1.x + c1.w - 110.0F, c1.y + 100.0F, 88.0F, 32.0F},
-              animate_companions_ ? "已开启" : "已关闭", animate_companions_,
-              [this]() { animate_companions_ = !animate_companions_; });
-  y += 168.0F;
-
-  // Card 2: Permission policy
-  const Rect c2{col_x, y, col_w, 118.0F};
-  dl.shadow(c2, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.55F));
-  dl.rect(c2, 14.0F, th.raised, th.line, 1.0F);
-  atlas.draw_line(dl, c2.x + 22.0F, c2.y + 18.0F, "安全与操作确认边界", FontRole::ui_bold, 15.0F, th.text);
-  atlas.draw_line(dl, c2.x + 22.0F, c2.y + 44.0F, "写入文件或执行命令时，石墩按此策略决定是否拦截确认", FontRole::ui,
-                  12.5F, th.muted);
-  draw_button(dl, atlas, Rect{c2.x + 22.0F, c2.y + 72.0F, 128.0F, 32.0F}, "每次确认（推荐）",
-              snap.permission_policy == "ask", [this]() { bridge_.set_permission_policy("ask"); });
-  draw_button(dl, atlas, Rect{c2.x + 162.0F, c2.y + 72.0F, 106.0F, 32.0F}, "自动允许",
-              snap.permission_policy == "allow", [this]() { bridge_.set_permission_policy("allow"); });
-  draw_button(dl, atlas, Rect{c2.x + 280.0F, c2.y + 72.0F, 106.0F, 32.0F}, "严格只读",
-              snap.permission_policy == "deny", [this]() { bridge_.set_permission_policy("deny"); });
-  y += 138.0F;
-
-  // Card 3: Native Runtime Info
-  const Rect c3{col_x, y, col_w, 168.0F};
-  dl.shadow(c3, 14.0F, 10.0F, 2.0F, th.shadow.with_alpha(0.55F));
-  dl.rect(c3, 14.0F, th.raised, th.line, 1.0F);
-  atlas.draw_line(dl, c3.x + 22.0F, c3.y + 18.0F, "本地运行环境", FontRole::ui_bold, 15.0F, th.text);
-
-  const std::array<std::pair<std::string_view, std::string>, 4> rows{{
-      {"图形引擎", std::format("Pure Vulkan 1.0 SDF ({})", gpu_name_)},
-      {"模型配置", snap.model_name},
-      {"当前工作区", snap.workspace_path},
-      {"本地状态库", snap.state_dir},
-  }};
-  float ry = c3.y + 52.0F;
-  for (const auto& [k, v] : rows) {
-    atlas.draw_line(dl, c3.x + 22.0F, ry, k, FontRole::ui_bold, 12.5F, th.muted);
-    atlas.draw_line(dl, c3.x + 124.0F, ry, v, FontRole::mono, 12.0F, th.text, c3.w - 146.0F, true);
-    ry += 27.0F;
-  }
+  // Render floating tooltip & toast overlays on top of all panes
+  ctx.toast_text = toast_text_;
+  ctx.toast_timer = toast_timer_;
+  draw_tooltip_overlay(ctx);
+  draw_toast_overlay(ctx);
 }
 
 }  // namespace orangutan::vkui

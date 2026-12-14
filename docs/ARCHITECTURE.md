@@ -65,9 +65,11 @@ with durable SQLite reminders (`personal.db`) and interactive terminal
 
 The opt-in pure-Vulkan native desktop application (`orangutan-desktop`) under
 `apps/desktop-vk/` hosts `oran-bootstrap` directly in-process with zero web or
-browser runtime, rendering the UI and all six real-time 3D PBR Forest Companions
-through a single GLSL 450 Vulkan shader. [Desktop UI](design-docs/desktop-ui.md)
-owns its renderer layout, in-process bridge and companion squad contract.
+browser runtime, rendering a modular flat-minimalist 4-pane workspace, GFM
+Markdown, analytics charts, and all six animated 2D vector Forest Companions
+through a single GLSL 450 analytical 2D SDF Vulkan shader.
+[Desktop UI](design-docs/desktop-ui.md) owns its renderer layout, in-process
+bridge, and multi-view workspace contract.
 
 The opt-in `oran-telegram` application in `apps/telegram/` composes authenticated
 polling, one allowed private user's persistent session and a private delivery

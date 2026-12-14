@@ -838,7 +838,7 @@ void render_tasks_view(UiCtx& ctx,
       state.split_ratio = body_rect.w > 1.0F ? (left_w / body_rect.w) : 0.48F;
       splitter_x = std::round(body_rect.x + left_w);
       gutter = Rect{splitter_x - 3.0F, body_rect.y, 6.0F, body_rect.h};
-      ctx.desired_cursor = CursorKind::pointer;
+      ctx.desired_cursor = CursorKind::ew_resize;
     } else {
       ctx.active_drag_id = 0ULL;
       splitter_dragging = false;
@@ -846,7 +846,7 @@ void render_tasks_view(UiCtx& ctx,
   } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
     ctx.active_drag_id = kTasksSplitterId;
     splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::pointer;
+    ctx.desired_cursor = CursorKind::ew_resize;
   }
 
   const Rect left_vp{body_rect.x, body_rect.y, std::max(40.0F, left_w - 3.0F), body_rect.h};
@@ -1310,7 +1310,7 @@ void render_tasks_view(UiCtx& ctx,
   } else {
     ctx.dl.vdivider(splitter_x, body_rect.y, body_rect.h, th.line, 1.0F);
   }
-  ctx.add_hit(gutter, {}, CursorKind::pointer);
+  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
 }
 
 }  // namespace orangutan::vkui

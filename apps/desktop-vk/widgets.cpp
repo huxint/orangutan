@@ -325,16 +325,12 @@ void draw_button(UiCtx& ctx,
   Color fg = th.text;
   float border_w = 0.0F;
   FontStyle style = FontStyle::medium;
-  bool emit_shadow = false;
-  Color shadow_col = th.shadow;
 
   switch (variant) {
     case ButtonVariant::primary:
       bg = pressed ? lerp_color(th.accent_hover, th.text, 0.10F) : (hovered ? th.accent_hover : th.accent);
       fg = th.on_accent;
       style = FontStyle::semibold;
-      emit_shadow = enabled;
-      shadow_col = th.accent.with_alpha(th.dark ? 0.24F : 0.18F);
       break;
 
     case ButtonVariant::secondary:
@@ -343,8 +339,6 @@ void draw_button(UiCtx& ctx,
       border_w = 1.0F;
       fg = th.text;
       style = FontStyle::medium;
-      emit_shadow = enabled && !th.dark;
-      shadow_col = th.shadow.with_alpha(0.55F);
       break;
 
     case ButtonVariant::ghost:
@@ -379,9 +373,6 @@ void draw_button(UiCtx& ctx,
     ctx.dl.set_opacity(prev_opacity * 0.45F);
   }
 
-  if (emit_shadow) {
-    ctx.dl.shadow(rect, radius, 8.0F, 1.5F, shadow_col);
-  }
   if (bg.a > 0.0F || border_w > 0.0F) {
     ctx.dl.rect(rect, radius, bg, border, border_w);
   }
@@ -491,7 +482,7 @@ void draw_segmented_control(UiCtx& ctx,
     const bool hovered = ctx.is_hovered(seg_rect);
 
     if (is_active) {
-      ctx.dl.shadow(seg_rect, seg_r, 5.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.45F : 0.65F));
+      ctx.dl.shadow(seg_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.20F : 0.04F));
       ctx.dl.rect(seg_rect, seg_r, th.surface, th.line_soft, 1.0F);
     } else if (hovered) {
       ctx.dl.rect(seg_rect, seg_r, th.hover.with_alpha(0.65F));
@@ -869,9 +860,6 @@ void draw_card(UiCtx& ctx, Rect rect, float radius, bool elevated) {
     return;
   }
   const Theme& th = ctx.theme;
-  if (elevated) {
-    ctx.dl.shadow(rect, radius, 14.0F, 3.0F, th.shadow);
-  }
   ctx.dl.rect(rect, radius, elevated ? th.raised : th.surface, th.line, 1.0F);
 }
 
@@ -927,7 +915,7 @@ void draw_tooltip_overlay(UiCtx& ctx) {
   const Color border = th.dark ? th.line_strong : hex(0xFFFFFF, 0.10F);
   const Color fg = th.dark ? th.text : hex(0xFFFFFF);
 
-  ctx.dl.shadow(box, 7.0F, 12.0F, 3.0F, th.shadow_strong);
+  ctx.dl.shadow(box, 7.0F, 8.0F, 2.0F, th.shadow.with_alpha(th.dark ? 0.28F : 0.05F));
   ctx.dl.rect(box, 7.0F, bg, border, 1.0F);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  box.x + kPadX,
@@ -959,7 +947,7 @@ void draw_toast_overlay(UiCtx& ctx) {
   const Rect box{(ctx.logical_w - w) * 0.5F, 18.0F, w, kHeight};
 
   const Theme& th = ctx.theme;
-  ctx.dl.shadow(box, 18.0F, 16.0F, 4.0F, th.shadow_strong);
+  ctx.dl.shadow(box, 18.0F, 8.0F, 2.0F, th.shadow.with_alpha(th.dark ? 0.30F : 0.05F));
   ctx.dl.rect(box, 18.0F, th.raised, th.accent_line, 1.0F);
   ctx.dl.circle(box.x + 15.0F, box.center_y(), 3.5F, th.accent);
   ctx.atlas.draw_text_centered_y(ctx.dl,

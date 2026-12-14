@@ -21,6 +21,7 @@ enum class CursorKind : std::uint8_t {
   arrow = 0,
   pointer,
   ibeam,
+  ew_resize,
 };
 
 /// Visual hierarchy variants for reusable push buttons.
@@ -266,7 +267,7 @@ void draw_avatar_companion(UiCtx& ctx,
 /// Draw a crisp circular `#` channel avatar badge.
 void draw_avatar_channel(UiCtx& ctx, float cx, float cy, float size, bool highlighted = false);
 
-/// Draw a clean Cumora card surface with hairline border and optional whisper-soft elevation shadow.
+/// Draw a clean flat surface panel with a crisp 1px hairline border (zero drop shadow).
 void draw_card(UiCtx& ctx, Rect rect, float radius = 12.0F, bool elevated = false);
 
 /// Draw a subtle collapsible or static section header row.

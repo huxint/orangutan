@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include "primitives.hpp"
 #include "ui_app.hpp"
 #include "vk_renderer.hpp"
+#include "widgets.hpp"
 
 namespace {
 
@@ -22,17 +24,16 @@ using namespace orangutan::vkui;
 
 struct LaunchOptions {
   std::string workspace_path{"."};
-  std::string state_dir;
-  std::string config_path;
-  std::string screenshot_path;
+  std::string state_dir{};
+  std::string config_path{};
+  std::string screenshot_path{};
   NavView initial_view{NavView::chat};
-  std::string initial_view_name{"chat"};
   InspectorTab inspector_tab{InspectorTab::coding};
   bool show_inspector{true};
   UsageRange usage_range{UsageRange::d7};
   UsageMetric usage_metric{UsageMetric::tokens};
-  std::uint32_t width{1400U};
-  std::uint32_t height{880U};
+  std::uint32_t width{1440U};
+  std::uint32_t height{900U};
   bool dark_mode{false};
   bool demo_mode{true};
   bool showcase{false};
@@ -57,14 +58,14 @@ void print_help() {
       "  --dark                  Start in dark theme\n"
       "  --theme light|dark      Initial theme\n"
       "  --view <name>           Initial view: "
-      "chat|agents|companions|usage|tasks|memory|routines|reminders|files|settings\n"
+      "chat|agents|usage|tasks|memory|routines|files|settings\n"
       "  --inspector-tab <tab>   Initial right inspector tab: coding|handbook|computer|members|files|routines\n"
       "  --no-inspector          Start with the right inspector collapsed\n"
       "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
       "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
-      "  --width <px>            Window/offscreen width (default: 1400)\n"
-      "  --height <px>           Window/offscreen height (default: 880)\n"
-      "  --screenshot <out.png>  Render one offscreen Vulkan frame directly to PNG and exit\n"
+      "  --width <px>            Window/offscreen width (default: 1440)\n"
+      "  --height <px>           Window/offscreen height (default: 900)\n"
+      "  --screenshot <out.png>  Render an offscreen Vulkan frame directly to PNG and exit\n"
       "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
       "  --showcase              Populate realistic multi-agent workspace showcase state\n"
       "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
@@ -83,20 +84,32 @@ template <typename T>
   return value;
 }
 
-[[nodiscard]] NavView parse_view(std::string_view v) noexcept {
-  if (v == "companions" || v == "agents") {
-    return NavView::companions;
+[[nodiscard]] std::optional<NavView> parse_view(std::string_view v) noexcept {
+  if (v == "chat" || v == "chats") {
+    return NavView::chat;
+  }
+  if (v == "agents" || v == "companions") {
+    return NavView::agents;
+  }
+  if (v == "usage") {
+    return NavView::usage;
+  }
+  if (v == "tasks") {
+    return NavView::tasks;
   }
   if (v == "memory" || v == "handbook") {
     return NavView::memory;
   }
-  if (v == "reminders" || v == "routines") {
-    return NavView::reminders;
+  if (v == "routines" || v == "reminders") {
+    return NavView::routines;
+  }
+  if (v == "files") {
+    return NavView::files;
   }
   if (v == "settings") {
     return NavView::settings;
   }
-  return NavView::chat;
+  return std::nullopt;
 }
 
 [[nodiscard]] std::optional<InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
@@ -176,11 +189,17 @@ template <typename T>
         std::println(stderr, "Invalid --theme '{}': expected light|dark", val);
         return false;
       }
-      opts.dark_mode = val == "dark";
+      opts.dark_mode = (val == "dark");
     } else if (a == "--view" && i + 1 < argc) {
       const std::string_view val = argv[++i];
-      opts.initial_view_name = std::string{val};
-      opts.initial_view = parse_view(val);
+      const auto parsed = parse_view(val);
+      if (!parsed) {
+        std::println(stderr,
+                     "Invalid --view '{}': expected chat|agents|usage|tasks|memory|routines|files|settings",
+                     val);
+        return false;
+      }
+      opts.initial_view = *parsed;
     } else if (a == "--inspector-tab" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_inspector_tab(val);
@@ -238,14 +257,17 @@ template <typename T>
   return true;
 }
 
-void copy_latest_assistant_message(const AgentBridge& bridge) {
-  const auto snap = bridge.snapshot();
-  for (auto it = snap.messages.rbegin(); it != snap.messages.rend(); ++it) {
-    if (!it->is_user && !it->text.empty()) {
-      static_cast<void>(SDL_SetClipboardText(it->text.c_str()));
-      return;
-    }
-  }
+[[nodiscard]] UiConfig build_ui_config(const LaunchOptions& opts, bool animate, std::string gpu_name) {
+  return UiConfig{
+      .dark_mode = opts.dark_mode,
+      .animate_companions = animate,
+      .initial_view = opts.initial_view,
+      .inspector_visible = opts.show_inspector,
+      .initial_inspector_tab = opts.inspector_tab,
+      .initial_usage_range = opts.usage_range,
+      .initial_usage_metric = opts.usage_metric,
+      .gpu_name = std::move(gpu_name),
+  };
 }
 
 [[nodiscard]] float query_window_dpr(SDL_Window* window) noexcept {
@@ -261,6 +283,103 @@ void copy_latest_assistant_message(const AgentBridge& bridge) {
   const float scale = SDL_GetWindowDisplayScale(window);
   return scale > 0.5F ? scale : 1.0F;
 }
+
+[[nodiscard]] KeyEvent translate_sdl_key(const SDL_KeyboardEvent& kev) noexcept {
+  KeyEvent out{};
+  out.ctrl = ((kev.mod & SDL_KMOD_CTRL) != 0) || ((kev.mod & SDL_KMOD_GUI) != 0);
+  out.shift = (kev.mod & SDL_KMOD_SHIFT) != 0;
+  out.alt = (kev.mod & SDL_KMOD_ALT) != 0;
+
+  switch (kev.key) {
+    case SDLK_LEFT:
+      out.code = KeyCode::left;
+      return out;
+    case SDLK_RIGHT:
+      out.code = KeyCode::right;
+      return out;
+    case SDLK_UP:
+      out.code = KeyCode::up;
+      return out;
+    case SDLK_DOWN:
+      out.code = KeyCode::down;
+      return out;
+    case SDLK_HOME:
+      out.code = KeyCode::home;
+      return out;
+    case SDLK_END:
+      out.code = KeyCode::end;
+      return out;
+    case SDLK_PAGEUP:
+      out.code = KeyCode::page_up;
+      return out;
+    case SDLK_PAGEDOWN:
+      out.code = KeyCode::page_down;
+      return out;
+    case SDLK_BACKSPACE:
+      out.code = KeyCode::backspace;
+      return out;
+    case SDLK_DELETE:
+      out.code = KeyCode::del;
+      return out;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+      out.code = KeyCode::enter;
+      return out;
+    case SDLK_TAB:
+      out.code = KeyCode::tab;
+      return out;
+    case SDLK_ESCAPE:
+      out.code = KeyCode::escape;
+      return out;
+    default:
+      break;
+  }
+
+  if (kev.key >= SDLK_A && kev.key <= SDLK_Z) {
+    out.code = KeyCode::character;
+    out.ch = static_cast<char>('a' + (kev.key - SDLK_A));
+  } else if (kev.key >= SDLK_0 && kev.key <= SDLK_9) {
+    out.code = KeyCode::character;
+    out.ch = static_cast<char>('0' + (kev.key - SDLK_0));
+  }
+  return out;
+}
+
+class SystemCursors {
+public:
+  SystemCursors() noexcept {
+    cursors_[static_cast<std::size_t>(CursorKind::arrow)] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+    cursors_[static_cast<std::size_t>(CursorKind::pointer)] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+    cursors_[static_cast<std::size_t>(CursorKind::ibeam)] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+    cursors_[static_cast<std::size_t>(CursorKind::ew_resize)] = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_EW_RESIZE);
+  }
+
+  ~SystemCursors() noexcept {
+    for (SDL_Cursor* cursor : cursors_) {
+      if (cursor != nullptr) {
+        SDL_DestroyCursor(cursor);
+      }
+    }
+  }
+
+  SystemCursors(const SystemCursors&) = delete;
+  SystemCursors& operator=(const SystemCursors&) = delete;
+
+  void apply(CursorKind kind) noexcept {
+    if (kind == active_) {
+      return;
+    }
+    active_ = kind;
+    const auto idx = static_cast<std::size_t>(kind);
+    if (idx < cursors_.size() && cursors_[idx] != nullptr) {
+      static_cast<void>(SDL_SetCursor(cursors_[idx]));
+    }
+  }
+
+private:
+  std::array<SDL_Cursor*, 4> cursors_{};
+  CursorKind active_{CursorKind::arrow};
+};
 
 }  // namespace
 
@@ -301,27 +420,26 @@ int main(int argc, char** argv) {
     }
 
     FontAtlas atlas;
-    if (!atlas.init(1.0F)) {
+    if (!atlas.init(1.0F, renderer.max_image_dimension_2d())) {
       std::println(stderr, "FreeType2 font initialization failed");
       renderer.shutdown();
       bridge.stop();
       return 1;
     }
 
-    // Wave 2 `UiConfig` will also accept opts.inspector_tab, opts.show_inspector,
-    // opts.usage_range, opts.usage_metric, and expanded opts.initial_view_name.
-    DesktopApp app{bridge,
-                   UiConfig{
-                       .dark_mode = opts.dark_mode,
-                       .animate_companions = opts.screenshot_time > 0.0F,
-                       .initial_view = opts.initial_view,
-                       .gpu_name = renderer.device_name(),
-                   }};
+    DesktopApp app{bridge, build_ui_config(opts, opts.screenshot_time > 0.0F, renderer.device_name())};
     if (opts.screenshot_time > 0.0F) {
       app.tick(opts.screenshot_time);
     }
+
+    // Two-pass render: warm-up frame stabilizes bottom-pinned scroll bounds and glyph atlas,
+    // followed by the final capture frame.
     DrawList dl;
-    app.render(dl, atlas, static_cast<float>(opts.width), static_cast<float>(opts.height), 1.0F);
+    const float w = static_cast<float>(opts.width);
+    const float h = static_cast<float>(opts.height);
+    app.render(dl, atlas, w, h, 1.0F);
+    app.render(dl, atlas, w, h, 1.0F);
+
     if (!renderer.render_offscreen_png(dl, atlas, app.theme().bg, opts.screenshot_path, err)) {
       std::println(stderr, "Offscreen PNG render failed: {}", err);
       renderer.shutdown();
@@ -370,7 +488,7 @@ int main(int argc, char** argv) {
   }
 
   FontAtlas atlas;
-  if (!atlas.init(query_window_dpr(window))) {
+  if (!atlas.init(query_window_dpr(window), renderer.max_image_dimension_2d())) {
     std::println(stderr, "FreeType2 font init failed");
     renderer.shutdown();
     SDL_DestroyWindow(window);
@@ -379,137 +497,112 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // Wave 2 `UiConfig` will also receive opts.inspector_tab, opts.show_inspector,
-  // opts.usage_range, opts.usage_metric, and expanded opts.initial_view_name.
-  DesktopApp app{bridge,
-                 UiConfig{
-                     .dark_mode = opts.dark_mode,
-                     .animate_companions = true,
-                     .initial_view = opts.initial_view,
-                     .gpu_name = renderer.device_name(),
-                 }};
-
-  DrawList dl;
-  auto last_tick = std::chrono::steady_clock::now();
-  bool running = true;
-
-  while (running) {
-    SDL_Event ev{};
-    while (SDL_PollEvent(&ev)) {
-      switch (ev.type) {
-        case SDL_EVENT_QUIT:
-          running = false;
-          break;
-        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-        case SDL_EVENT_WINDOW_RESIZED: {
-          int pw = 0;
-          int ph = 0;
-          SDL_GetWindowSizeInPixels(window, &pw, &ph);
-          if (pw > 0 && ph > 0) {
-            renderer.on_resize(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph));
-          }
-          atlas.set_dpr(query_window_dpr(window));
-          break;
+  DesktopApp app{bridge, build_ui_config(opts, true, renderer.device_name())};
+  app.set_clipboard_callback(
+      [](std::string_view text) {
+        const std::string nul_terminated{text};
+        static_cast<void>(SDL_SetClipboardText(nul_terminated.c_str()));
+      },
+      []() -> std::string {
+        char* clip = SDL_GetClipboardText();
+        if (clip == nullptr) {
+          return {};
         }
-        case SDL_EVENT_MOUSE_MOTION:
-          app.on_mouse_move(ev.motion.x, ev.motion.y);
-          break;
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-          if (ev.button.button == SDL_BUTTON_LEFT) {
-            app.on_mouse_down(ev.button.x, ev.button.y);
-          }
-          break;
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-          if (ev.button.button == SDL_BUTTON_LEFT) {
-            app.on_mouse_up(ev.button.x, ev.button.y);
-          }
-          break;
-        case SDL_EVENT_MOUSE_WHEEL: {
-          const float dir = ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0F : 1.0F;
-          app.on_mouse_wheel(ev.wheel.y * dir);
-          break;
-        }
-        case SDL_EVENT_TEXT_INPUT:
-          if (ev.text.text != nullptr) {
-            app.on_text_input(ev.text.text);
-          }
-          break;
-        case SDL_EVENT_TEXT_EDITING:
-          app.on_text_editing(ev.edit.text != nullptr ? ev.edit.text : "");
-          break;
-        case SDL_EVENT_KEY_DOWN: {
-          const bool ctrl = (ev.key.mod & SDL_KMOD_CTRL) != 0;
-          const bool shift = (ev.key.mod & SDL_KMOD_SHIFT) != 0;
-          const bool alt = (ev.key.mod & SDL_KMOD_ALT) != 0;
-          const bool super_key = (ev.key.mod & SDL_KMOD_GUI) != 0;
-          const bool cmd_or_ctrl = ctrl || super_key;
-          static_cast<void>(alt);
+        std::string out{clip};
+        SDL_free(clip);
+        return out;
+      });
+  app.set_open_url_callback([](std::string_view url) {
+    const std::string nul_terminated{url};
+    static_cast<void>(SDL_OpenURL(nul_terminated.c_str()));
+  });
 
-          switch (ev.key.key) {
-            case SDLK_BACKSPACE:
-              app.on_backspace();
-              break;
-            case SDLK_RETURN:
-            case SDLK_KP_ENTER:
-              app.on_enter(shift);
-              break;
-            case SDLK_ESCAPE:
-              bridge.stop_active_turn();
-              break;
-            case SDLK_PAGEUP:
-              app.on_mouse_wheel(6.0F);
-              break;
-            case SDLK_PAGEDOWN:
-              app.on_mouse_wheel(-6.0F);
-              break;
-            case SDLK_V:
-              if (cmd_or_ctrl) {
-                if (char* clip = SDL_GetClipboardText()) {
-                  app.on_paste(clip);
-                  SDL_free(clip);
-                }
-              }
-              break;
-            case SDLK_C:
-              if (cmd_or_ctrl && shift) {
-                copy_latest_assistant_message(bridge);
-              }
-              break;
-            case SDLK_DELETE:
-            case SDLK_LEFT:
-            case SDLK_RIGHT:
-            case SDLK_UP:
-            case SDLK_DOWN:
-            case SDLK_HOME:
-            case SDLK_END:
-            case SDLK_TAB:
-              // Reserved for Wave 2 `DesktopApp::on_key_down(key, ctrl, shift, alt)`.
-              break;
-            default:
-              break;
+  {
+    SystemCursors cursors;
+    DrawList dl;
+    auto last_tick = std::chrono::steady_clock::now();
+    bool running = true;
+
+    while (running) {
+      SDL_Event ev{};
+      while (SDL_PollEvent(&ev)) {
+        switch (ev.type) {
+          case SDL_EVENT_QUIT:
+            running = false;
+            break;
+          case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+          case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+          case SDL_EVENT_WINDOW_RESIZED: {
+            int pw = 0;
+            int ph = 0;
+            SDL_GetWindowSizeInPixels(window, &pw, &ph);
+            if (pw > 0 && ph > 0) {
+              renderer.on_resize(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph));
+            }
+            atlas.set_dpr(query_window_dpr(window));
+            break;
           }
-          break;
+          case SDL_EVENT_MOUSE_MOTION:
+            app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
+            app.on_mouse_move(ev.motion.x, ev.motion.y);
+            break;
+          case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (ev.button.button == SDL_BUTTON_LEFT) {
+              app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
+              app.on_mouse_down(ev.button.x, ev.button.y);
+            }
+            break;
+          case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (ev.button.button == SDL_BUTTON_LEFT) {
+              app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
+              app.on_mouse_up(ev.button.x, ev.button.y);
+            }
+            break;
+          case SDL_EVENT_MOUSE_WHEEL: {
+            const float dir = ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0F : 1.0F;
+            app.on_mouse_wheel(ev.wheel.y * dir);
+            break;
+          }
+          case SDL_EVENT_TEXT_INPUT:
+            if (ev.text.text != nullptr) {
+              app.on_text_input(ev.text.text);
+            }
+            break;
+          case SDL_EVENT_TEXT_EDITING:
+            app.on_text_editing(ev.edit.text != nullptr ? ev.edit.text : "");
+            break;
+          case SDL_EVENT_KEY_DOWN: {
+            const KeyEvent key_ev = translate_sdl_key(ev.key);
+            app.on_modifiers_changed(key_ev.shift);
+            if (key_ev.code != KeyCode::none) {
+              app.on_key_down(key_ev);
+            }
+            break;
+          }
+          case SDL_EVENT_KEY_UP:
+            app.on_modifiers_changed((ev.key.mod & SDL_KMOD_SHIFT) != 0);
+            break;
+          default:
+            break;
         }
-        default:
-          break;
       }
+
+      const auto now = std::chrono::steady_clock::now();
+      const float dt = std::min(0.05F, std::chrono::duration<float>(now - last_tick).count());
+      last_tick = now;
+      app.tick(dt);
+
+      int lw = static_cast<int>(opts.width);
+      int lh = static_cast<int>(opts.height);
+      SDL_GetWindowSize(window, &lw, &lh);
+      const float dpr = query_window_dpr(window);
+      atlas.set_dpr(dpr);
+
+      app.render(dl, atlas, static_cast<float>(lw), static_cast<float>(lh), dpr);
+      cursors.apply(app.desired_cursor());
+      renderer.render_frame(dl, atlas, app.theme().bg);
+      SDL_Delay(12);
     }
-
-    const auto now = std::chrono::steady_clock::now();
-    const float dt = std::min(0.05F, std::chrono::duration<float>(now - last_tick).count());
-    last_tick = now;
-    app.tick(dt);
-
-    int lw = static_cast<int>(opts.width);
-    int lh = static_cast<int>(opts.height);
-    SDL_GetWindowSize(window, &lw, &lh);
-    const float dpr = query_window_dpr(window);
-    atlas.set_dpr(dpr);
-
-    app.render(dl, atlas, static_cast<float>(lw), static_cast<float>(lh), dpr);
-    renderer.render_frame(dl, atlas, app.theme().bg);
-    SDL_Delay(12);
   }
 
   SDL_StopTextInput(window);

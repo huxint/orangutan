@@ -1246,7 +1246,7 @@ void render_files_view(UiCtx& ctx,
       state.tree_width = cur_tree_w;
       splitter_x = std::round(area.x + cur_tree_w);
       gutter = Rect{splitter_x - 3.0F, split_y, 6.0F, split_h};
-      ctx.desired_cursor = CursorKind::pointer;
+      ctx.desired_cursor = CursorKind::ew_resize;
     } else {
       ctx.active_drag_id = 0ULL;
       splitter_dragging = false;
@@ -1254,7 +1254,7 @@ void render_files_view(UiCtx& ctx,
   } else if (ctx.mouse_pressed && splitter_hovered && ctx.active_drag_id == 0ULL) {
     ctx.active_drag_id = kFilesSplitterId;
     splitter_dragging = true;
-    ctx.desired_cursor = CursorKind::pointer;
+    ctx.desired_cursor = CursorKind::ew_resize;
   }
 
   const Rect tree_pane{area.x, split_y, std::max(40.0F, cur_tree_w), split_h};
@@ -1546,7 +1546,7 @@ void render_files_view(UiCtx& ctx,
   } else {
     ctx.dl.vdivider(splitter_x, split_y, split_h, th.line, 1.0F);
   }
-  ctx.add_hit(gutter, {}, CursorKind::pointer);
+  ctx.add_hit(gutter, {}, CursorKind::ew_resize);
 }
 
 // ---------------------------------------------------------------------------
