@@ -272,7 +272,7 @@ struct Theme {
       .code_bg = hex(0xF5F6FA),
       .code_header = hex(0xEFF1F7),
       .code_border = hex(0xE4E8F1),
-      .inline_code_bg = hex(0xF0F2F7),
+      .inline_code_bg = hex(0x141822, 0.058F),
       .syntax =
           SyntaxPalette{
               .plain = hex(0x1E2433),
@@ -350,7 +350,7 @@ struct Theme {
       .code_bg = hex(0x141925),
       .code_header = hex(0x19202F),
       .code_border = hex(0x242C40),
-      .inline_code_bg = hex(0x1C2232),
+      .inline_code_bg = hex(0xE8EEF8, 0.095F),
       .syntax =
           SyntaxPalette{
               .plain = hex(0xE4E8F4),

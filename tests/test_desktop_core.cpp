@@ -2187,6 +2187,10 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(std::ranges::any_of(cblk.runs, [](const md::LaidRun& r) {
       return r.role == md::RunRole::code_line_num && !r.selectable && r.text == "1";
     }));
+    // Quiet header displays language label only — never a noisy line-count suffix ("· N lines").
+    REQUIRE(std::ranges::none_of(cblk.runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && (r.text.contains("lines") || r.text.contains("line"));
+    }));
     REQUIRE(std::ranges::any_of(cblk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::toggle_code_collapse && a.label == "Show 5 more lines";
     }));
@@ -2255,7 +2259,8 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
                                       [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::circle; }));
 
     // Open booktabs table expands flush across the reading column (zero right dead space), emits clean horizontal
-    // row hairlines only, floats MD/TSV copy actions cleanly above the header row, and right-aligns numeric column 1.
+    // row hairlines only, places a single in-block hover Copy action above the header row without overflowing upward
+    // or overlapping header text (no TSV action), and right-aligns numeric column 1.
     const auto& tbl_blk = *laid.blocks[4];
     REQUIRE(tbl_blk.width == Catch::Approx(420.0F).margin(1.0F));
     REQUIRE(std::ranges::none_of(tbl_blk.decor, [](const md::LaidDecor& d) {
@@ -2264,13 +2269,14 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(std::ranges::count_if(tbl_blk.decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::divider;
     }) == 2);
-    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_md && a.hover_only && a.rect.y < 0.0F;
-    }));
-    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.hover_only && a.rect.y < 0.0F &&
-             a.payload.contains("Render\t0.9ms");
-    }));
+    REQUIRE(tbl_blk.actions.size() == 1U);
+    const auto& tbl_copy = tbl_blk.actions.front();
+    REQUIRE(tbl_copy.kind == md::LaidAction::Kind::copy_table_md);
+    REQUIRE(tbl_copy.hover_only);
+    REQUIRE(tbl_copy.label == "Copy");
+    REQUIRE(tbl_copy.rect.y >= 0.0F);
+    REQUIRE(tbl_copy.rect.x + tbl_copy.rect.w <= tbl_blk.width + 0.5F);
+    REQUIRE(tbl_copy.payload.contains("| Render | 0.9ms |"));
     const auto it_col0 = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Item"; });
     REQUIRE(it_col0 != tbl_blk.runs.end());
     REQUIRE(it_col0->box.x == Catch::Approx(0.0F));
@@ -2278,8 +2284,34 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     const auto it_hdr = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Latency"; });
     REQUIRE(it_num != tbl_blk.runs.end());
     REQUIRE(it_hdr != tbl_blk.runs.end());
+    REQUIRE(tbl_copy.rect.y + tbl_copy.rect.h <= it_hdr->box.y);
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(420.0F).margin(1.5F));
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
+  }
+
+  SECTION("inline code scales harmoniously, centers ascenders/descenders symmetrically, and uses neutral ink") {
+    const md::Document doc = md::parse("Hooked live `provider_response` and `tnum` events.");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 520.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& runs = laid.blocks[0]->runs;
+    const auto it_prose = std::ranges::find_if(runs, [](const md::LaidRun& r) { return r.role == md::RunRole::text; });
+    const auto it_code = std::ranges::find_if(runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::inline_code && r.text == "provider_response";
+    });
+    REQUIRE(it_prose != runs.end());
+    REQUIRE(it_code != runs.end());
+    // Proportional monospace sizing (~85.5% of surrounding body text) avoids visually oversized chips.
+    REQUIRE(it_code->pt < it_prose->pt * 0.88F);
+    REQUIRE(it_code->pt > it_prose->pt * 0.82F);
+    // Chip box stays strictly inside the surrounding line height with balanced clearance above & below baseline.
+    REQUIRE(it_code->box.y >= it_prose->box.y);
+    REQUIRE(it_code->box.y + it_code->box.h <= it_prose->box.y + it_prose->box.h);
+    const float below_baseline = (it_code->box.y + it_code->box.h) - it_code->baseline;
+    REQUIRE(below_baseline >= it_code->pt * 0.40F);
+    // Crisp neutral ink (matches syntax.plain, not link blue).
+    REQUIRE(it_code->color.r == Catch::Approx(style.syntax.plain.r));
+    REQUIRE(it_code->color.g == Catch::Approx(style.syntax.plain.g));
+    REQUIRE(it_code->color.b == Catch::Approx(style.syntax.plain.b));
   }
 }
 
@@ -3189,12 +3221,51 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
       return r.text == "Prompt";
     }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.hover_only && a.label == "Source";
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.hover_only && a.label == "Source" &&
+             a.rect.y >= 0.0F;
     }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_code && a.hover_only && a.payload.contains("flowchart LR");
+      return a.kind == md::LaidAction::Kind::copy_code && a.hover_only && a.payload.contains("flowchart LR") &&
+             a.rect.y >= 0.0F;
+    }));
+    // Hover actions occupy a dedicated top-right lane strictly above every diagram primitive and label.
+    float max_act_bottom = 0.0F;
+    for (const auto& a : blk.actions) {
+      max_act_bottom = std::max(max_act_bottom, a.rect.y + a.rect.h);
+    }
+    REQUIRE(std::ranges::all_of(blk.decor, [max_act_bottom](const md::LaidDecor& d) {
+      return d.rect.y >= max_act_bottom + 4.0F;
+    }));
+    REQUIRE(std::ranges::all_of(blk.runs, [max_act_bottom](const md::LaidRun& r) {
+      return r.role == md::RunRole::diagram_anchor || r.box.y >= max_act_bottom + 4.0F;
     }));
     REQUIRE(md::extract_plain_text(diag_layout, 0U, diag_layout.total_plain_bytes).contains("flowchart LR"));
+
+    // State diagram with composite container also keeps hover Source/Copy strictly clear of container borders.
+    const md::Document state_doc = md::parse(
+        "```mermaid\n"
+        "stateDiagram-v2\n"
+        "  direction LR\n"
+        "  [*] --> Idle\n"
+        "  state \"Active Turn\" as Active {\n"
+        "    [*] --> Streaming\n"
+        "    Streaming --> ToolWait : tool_call\n"
+        "  }\n"
+        "  Idle --> Active : submit\n"
+        "  Active --> [*] : done\n"
+        "```\n");
+    const md::DocLayout state_layout = md::layout_markdown(state_doc, style, 660.0F, measurer, cache);
+    REQUIRE(state_layout.blocks.size() == 1U);
+    const auto& st_blk = *state_layout.blocks[0];
+    float st_act_bottom = 0.0F;
+    for (const auto& a : st_blk.actions) {
+      REQUIRE(a.rect.y >= 0.0F);
+      st_act_bottom = std::max(st_act_bottom, a.rect.y + a.rect.h);
+    }
+    REQUIRE(st_act_bottom > 0.0F);
+    REQUIRE(std::ranges::all_of(st_blk.decor, [st_act_bottom](const md::LaidDecor& d) {
+      return d.rect.y >= st_act_bottom + 4.0F;
+    }));
 
     // Expanded (Source) view: syntax-highlighted code with Diagram button.
     md::LayoutOptions opt{};
@@ -3218,7 +3289,7 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     const md::DocLayout narrow = md::layout_markdown(doc, style, 260.0F, measurer, cache);
     REQUIRE(narrow.blocks.size() == 1U);
     REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
-    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(0.0F));
+    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(22.0F));
     REQUIRE(std::ranges::all_of(narrow.blocks[0]->actions, [](const md::LaidAction& a) { return a.hover_only; }));
     REQUIRE(std::ranges::any_of(narrow.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.scroll_group == 1U && d.kind == md::LaidDecor::Kind::triangle;

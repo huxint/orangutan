@@ -20,6 +20,9 @@ namespace orangutan::vkui::md {
 
 using TextMeasurer = orangutan::vkui::TextMeasurer;
 
+inline constexpr float kInlineCodePadX = 5.0F;
+inline constexpr float kFootnoteRefPadX = 2.0F;
+
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
 struct MarkdownStyle {
   float base_font_size{type::body};
@@ -142,7 +145,6 @@ struct LaidAction {
   enum class Kind : std::uint8_t {
     copy_code = 0,
     copy_table_md,
-    copy_table_tsv,
     toggle_code_collapse,
     open_url,
     jump_footnote,

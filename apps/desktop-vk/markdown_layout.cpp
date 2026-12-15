@@ -21,7 +21,6 @@ constexpr float kCodeMetaH = 26.0F;
 constexpr float kCodePadX = 14.0F;
 constexpr float kCodePadBottom = 12.0F;
 constexpr float kCodeRadius = 8.0F;
-constexpr float kInlineCodePadX = 3.5F;
 constexpr float kQuoteIndent = 16.0F;
 constexpr float kQuotePadY = 3.0F;
 constexpr float kTableColPad = 12.0F;
@@ -379,6 +378,11 @@ void append_broken_chunks(TextMeasurer& measurer,
   }
 }
 
+[[nodiscard]] constexpr float inline_code_font_size(float surrounding_pt) noexcept {
+  const float scaled = surrounding_pt * 0.855F;
+  return scaled < 10.5F ? 10.5F : scaled;
+}
+
 [[nodiscard]] std::vector<FlowAtom> tokenize_inlines(TextMeasurer& measurer,
                                                      std::span<const InlineSpan> spans,
                                                      const MarkdownStyle& md_style,
@@ -386,7 +390,7 @@ void append_broken_chunks(TextMeasurer& measurer,
                                                      FontStyle base_style,
                                                      float max_width) {
   std::vector<FlowAtom> atoms;
-  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const float code_pt = inline_code_font_size(font_size);
   const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
 
   for (const InlineSpan& span : spans) {
@@ -424,8 +428,8 @@ void append_broken_chunks(TextMeasurer& measurer,
           .font_size = fn_pt,
           .text = display,
           .url = span.text,
-          .width = tw + 4.0F,
-          .pad_x = 2.0F,
+          .width = tw + kFootnoteRefPadX * 2.0F,
+          .pad_x = kFootnoteRefPadX,
       });
       continue;
     }
@@ -664,7 +668,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
                                               const MarkdownStyle& md_style,
                                               float font_size,
                                               FontStyle base_style) {
-  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const float code_pt = inline_code_font_size(font_size);
   const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
   float max_w = 0.0F;
   float cur_w = 0.0F;
@@ -731,7 +735,7 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
 
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
   const float base_lh = std::max(base_m.line_height, font_size * 1.56F);
-  const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
+  const float code_pt = inline_code_font_size(font_size);
   const FontMetrics code_m = measurer.metrics(code_pt, FontStyle::mono);
 
   float cur_y = origin_y;
@@ -783,8 +787,12 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::inline_code) {
-        const float chip_h = std::max(code_m.ascent + code_m.descent + 1.0F, run.font_size * 1.32F);
-        const float chip_y = baseline_y - code_m.baseline_offset_for_center(chip_h);
+        // Optically balanced vertical bounds: clear ascenders above and descenders/underscores below without crowding adjacent lines.
+        const float above_base = code_m.cap_height + std::max(2.6F, run.font_size * 0.24F);
+        const float below_base =
+            std::max(code_m.descent * 0.85F, run.font_size * 0.22F) + std::max(2.2F, run.font_size * 0.20F);
+        const float chip_h = above_base + below_base;
+        const float chip_y = baseline_y - above_base;
         const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : md_style.inline_code_bg;
         const Color chip_fg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.96F} : md_style.inline_code_fg;
         out.runs.push_back(LaidRun{
@@ -1029,24 +1037,6 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
   return out;
 }
 
-[[nodiscard]] std::string format_table_tsv(const Table& table) {
-  std::string out;
-  auto append_row = [&out](const std::vector<TableCell>& cells) {
-    for (std::size_t c = 0; c < cells.size(); ++c) {
-      if (c > 0) {
-        out.push_back('\t');
-      }
-      out.append(plain_text(cells[c]));
-    }
-  };
-  append_row(table.headers);
-  for (const auto& row : table.rows) {
-    out.push_back('\n');
-    append_row(row);
-  }
-  return out;
-}
-
 [[nodiscard]] std::string_view truncate_utf8_prefix(std::string_view sv, std::size_t max_bytes) noexcept {
   if (sv.size() <= max_bytes) {
     return sv;
@@ -1274,26 +1264,34 @@ struct BlockLayoutCtx {
       mermaid::DiagramPalette::for_theme(dark_surface, style.on_accent, style.accent, style.canvas_bg);
   const mermaid::DiagramScene scene = mermaid::layout_mermaid(diag, pal, measurer, eff_w);
 
-  const float body_h = std::max(56.0F, scene.height);
+  // Reserve a clean in-block top-right hover lane so Source / Copy never overlap diagram nodes, containers, or back-edges.
+  constexpr float kActionBtnH = 22.0F;
+  constexpr float kActionClearance = 28.0F;
+  float min_ink_y = scene.height;
+  for (const auto& p : scene.primitives) {
+    min_ink_y = std::min(min_ink_y, p.rect.y);
+  }
+  for (const auto& lbl : scene.labels) {
+    min_ink_y = std::min(min_ink_y, lbl.box.y);
+  }
+  const float dy = (min_ink_y < kActionClearance) ? (kActionClearance - min_ink_y) : 0.0F;
+  const float body_h = std::max(56.0F, dy + scene.height);
   const bool scene_wider = scene.width > eff_w + 0.5F;
   const bool overflows = allow_hscroll && scene_wider;
   const std::uint8_t sg = overflows ? 1U : 0U;
   const float dx = scene_wider ? 0.0F : std::max(0.0F, (eff_w - scene.width) * 0.5F);
-  const float dy = 0.0F;
 
-  // Native frameless vector embed: zero outer box, zero header bar; hover-revealed ghost controls at top-right.
-  const float btn_y = 4.0F;
   if (allow_toggles) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_mermaid_source,
-        .rect = Rect{std::max(4.0F, eff_w - 118.0F), btn_y, 54.0F, 22.0F},
+        .rect = Rect{std::max(0.0F, eff_w - 114.0F), 0.0F, 54.0F, kActionBtnH},
         .label = "Source",
         .hover_only = true,
     });
   }
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
-      .rect = Rect{std::max(4.0F, eff_w - 60.0F), btn_y, 56.0F, 22.0F},
+      .rect = Rect{std::max(0.0F, eff_w - 56.0F), 0.0F, 56.0F, kActionBtnH},
       .payload = block.code,
       .label = "Copy",
       .hover_only = true,
@@ -1371,7 +1369,7 @@ struct BlockLayoutCtx {
   out.height = body_h;
   out.scroll_viewport_w = eff_w;
   out.scroll_content_w = overflows ? scene.width : eff_w;
-  out.scroll_clip_top = 0.0F;
+  out.scroll_clip_top = kActionBtnH;
   return out;
 }
 
@@ -1445,26 +1443,6 @@ struct BlockLayoutCtx {
       .text = lang_label,
       .selectable = false,
   });
-
-  // Whisper line count beside language label when closed and spacious
-  if (block.closed && eff_w >= 280.0F) {
-    const std::string lines_meta =
-        src_line_count == 1U ? std::string{"· 1 line"} : std::format("· {} lines", src_line_count);
-    const float meta_w = measurer.advance(lines_meta, type::meta, FontStyle::regular);
-    const float meta_x = kCodePadX + lang_w + 6.0F;
-    if (meta_x + meta_w < eff_w - 136.0F) {
-      out.runs.push_back(LaidRun{
-          .box = Rect{meta_x, kCodeMetaTop, meta_w, kCodeMetaH},
-          .baseline = kCodeMetaTop + lm.baseline_offset_for_center(kCodeMetaH),
-          .pt = type::meta,
-          .font = FontStyle::regular,
-          .role = RunRole::marker,
-          .color = style.muted.with_alpha(0.48F),
-          .text = lines_meta,
-          .selectable = false,
-      });
-    }
-  }
 
   // Borderless ghost Copy button in top-right metadata row (+ Diagram / Collapse when applicable)
   const float hdr_btn_y = kCodeMetaTop + (kCodeMetaH - 22.0F) * 0.5F;
@@ -1581,7 +1559,9 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   }
   const std::size_t cols = table.headers.size();
   const float cell_pt = std::max(type::meta, style.base_font_size * 0.94F);
-  const float min_row_h = measurer.metrics(cell_pt, FontStyle::regular).line_height + kTableCellPadY * 2.0F;
+  const float cell_line_h = measurer.metrics(cell_pt, FontStyle::regular).line_height;
+  constexpr float kTableActionH = 20.0F;
+  const float header_pad_top = style.upgraded_tables ? 22.0F : kTableCellPadY;
 
   auto pad_left = [](std::size_t c) noexcept -> float { return c == 0U ? 0.0F : kTableColPad; };
   auto pad_right = [cols](std::size_t c) noexcept -> float { return (c + 1U == cols) ? 0.0F : kTableColPad; };
@@ -1644,10 +1624,10 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     float height{0.0F};
   };
 
-  auto build_row = [&](const std::vector<TableCell>& cells, FontStyle fstyle) -> RowScratch {
+  auto build_row = [&](const std::vector<TableCell>& cells, FontStyle fstyle, float pad_top, float pad_bot) -> RowScratch {
     RowScratch rs{};
     rs.cells.reserve(cols);
-    float max_h = min_row_h;
+    float max_h = cell_line_h + pad_top + pad_bot;
     for (std::size_t c = 0; c < cols; ++c) {
       LaidBlock cell_blk{};
       ColumnAlign al = c < table.alignments.size() ? table.alignments[c] : ColumnAlign::left;
@@ -1658,7 +1638,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
       if (c < cells.size()) {
         const auto m = emit_inlines(
             cell_blk, measurer, cells[c], style, 0.0F, 0.0F, cell_w, cell_pt, fstyle, al, sg);
-        max_h = std::max(max_h, m.height + kTableCellPadY * 2.0F);
+        max_h = std::max(max_h, m.height + pad_top + pad_bot);
       }
       cell_blk.width = col_ws[c];
       cell_blk.height = max_h;
@@ -1668,11 +1648,11 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     return rs;
   };
 
-  const RowScratch header_row = build_row(table.headers, FontStyle::semibold);
+  const RowScratch header_row = build_row(table.headers, FontStyle::semibold, header_pad_top, kTableCellPadY);
   std::vector<RowScratch> body_rows;
   body_rows.reserve(table.rows.size());
   for (const TableRow& row : table.rows) {
-    body_rows.push_back(build_row(row, FontStyle::regular));
+    body_rows.push_back(build_row(row, FontStyle::regular, kTableCellPadY, kTableCellPadY));
   }
 
   float total_h = header_row.height;
@@ -1681,7 +1661,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   }
 
   // Open frameless booktabs typography: zero outer box, zero vertical grid, zero header fill; clean horizontal hairlines only.
-  auto emit_row_scratch = [&](const RowScratch& rs, float row_y, bool is_first_row) {
+  auto emit_row_scratch = [&](const RowScratch& rs, float row_y, float pad_top, bool is_first_row) {
     if (!is_first_row) {
       out.plain.push_back('\n');
     }
@@ -1693,7 +1673,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
       const auto cell_plain_base = static_cast<std::uint32_t>(out.plain.size());
       out.plain.append(rs.cells[c].plain);
       const float dx = cx + pad_left(c);
-      const float dy = row_y + kTableCellPadY;
+      const float dy = row_y + pad_top;
       for (LaidRun r : rs.cells[c].runs) {
         r.box = r.box.translated(dx, dy);
         r.baseline += dy;
@@ -1719,7 +1699,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   };
 
   float cur_y = 0.0F;
-  emit_row_scratch(header_row, cur_y, true);
+  emit_row_scratch(header_row, cur_y, header_pad_top, true);
   cur_y += header_row.height;
 
   for (std::size_t r = 0; r < body_rows.size(); ++r) {
@@ -1729,26 +1709,18 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
         .fill = style.rule_color.with_alpha(r == 0 ? 0.95F : 0.45F),
         .scroll_group = sg,
     });
-    emit_row_scratch(body_rows[r], cur_y, false);
+    emit_row_scratch(body_rows[r], cur_y, kTableCellPadY, false);
     cur_y += body_rows[r].height;
   }
 
   if (style.upgraded_tables) {
-    // Float MD / TSV hover actions cleanly ABOVE the top-right edge so they never collide with header column text.
-    constexpr float kBtnH = 20.0F;
-    constexpr float kBtnY = -24.0F;
+    // Single hover Copy action strictly inside the reserved top-right lane: zero header overlap, zero upward overflow.
+    constexpr float kBtnW = 56.0F;
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::copy_table_md,
-        .rect = Rect{std::max(0.0F, viewport_w - 80.0F), kBtnY, 36.0F, kBtnH},
+        .rect = Rect{std::max(0.0F, viewport_w - kBtnW), 0.0F, kBtnW, kTableActionH},
         .payload = format_table_markdown(table),
-        .label = "MD",
-        .hover_only = true,
-    });
-    out.actions.push_back(LaidAction{
-        .kind = LaidAction::Kind::copy_table_tsv,
-        .rect = Rect{std::max(0.0F, viewport_w - 40.0F), kBtnY, 40.0F, kBtnH},
-        .payload = format_table_tsv(table),
-        .label = "TSV",
+        .label = "Copy",
         .hover_only = true,
     });
   }
@@ -1757,7 +1729,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   out.height = total_h;
   out.scroll_content_w = total_table_w;
   out.scroll_viewport_w = viewport_w;
-  out.scroll_clip_top = 0.0F;
+  out.scroll_clip_top = style.upgraded_tables ? kTableActionH : 0.0F;
   return out;
 }
 
@@ -2086,8 +2058,10 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           const float body_desc = std::max(res.body.descent, display_pt * 0.24F);
           const float eq_asc = res.has_tag ? std::max(body_asc, res.tag.ascent) : body_asc;
           const float eq_desc = res.has_tag ? std::max(body_desc, res.tag.descent) : body_desc;
-          const float total_h = std::max(40.0F, kPadY * 2.0F + eq_asc + eq_desc);
-          const float baseline_y = kPadY + eq_asc;
+          const float top_pad =
+              res.has_tag ? std::max(kPadY, 26.0F - std::max(0.0F, eq_asc - res.tag.ascent)) : kPadY;
+          const float total_h = std::max(40.0F, top_pad + kPadY + eq_asc + eq_desc);
+          const float baseline_y = top_pad + eq_asc;
 
           const float tag_gap = 18.0F;
           const float tag_reserve = res.has_tag ? (res.tag.width + tag_gap) : 0.0F;
@@ -2121,7 +2095,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           // Selectable anchor covering the equation so drag-select / Ctrl+C copies the raw TeX cleanly.
           if (plain_len > 0U) {
             out.runs.push_back(LaidRun{
-                .box = Rect{eq_x, kPadY, std::max(16.0F, res.body.width), std::max(16.0F, eq_asc + eq_desc)},
+                .box = Rect{eq_x, top_pad, std::max(16.0F, res.body.width), std::max(16.0F, eq_asc + eq_desc)},
                 .baseline = baseline_y,
                 .pt = display_pt,
                 .font = FontStyle::regular,
@@ -2139,7 +2113,7 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           if (!node.tex.empty()) {
             out.actions.push_back(LaidAction{
                 .kind = LaidAction::Kind::copy_math,
-                .rect = Rect{std::max(4.0F, eff_w - 72.0F), 2.0F, 68.0F, 21.0F},
+                .rect = Rect{std::max(0.0F, eff_w - 68.0F), 0.0F, 68.0F, 21.0F},
                 .payload = node.tex,
                 .label = "Copy TeX",
                 .hover_only = true,
@@ -2216,7 +2190,7 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .link = theme.link,
       .accent = theme.accent,
       .inline_code_bg = theme.inline_code_bg,
-      .inline_code_fg = theme.dark ? hex(0xC8D1FA) : hex(0x2F3B7E),
+      .inline_code_fg = theme.syntax.plain,
       .code_bg = theme.code_bg,
       .rule_color = theme.line,
       .bullet_accent = lerp_color(theme.muted, theme.text, 0.15F),

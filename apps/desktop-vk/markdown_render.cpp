@@ -202,6 +202,16 @@ void draw_math_glyphs(UiCtx& ctx,
   return std::clamp(reveal.tracker->sample(p0, reveal.now_sec, reveal.style).alpha, 0.0F, 1.0F);
 }
 
+[[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
+  if (role == RunRole::inline_code) {
+    return kInlineCodePadX;
+  }
+  if (role == RunRole::footnote_ref) {
+    return kFootnoteRefPadX;
+  }
+  return 0.0F;
+}
+
 void draw_run_with_reveal(UiCtx& ctx,
                           const LaidRun& run,
                           float ox,
@@ -210,8 +220,7 @@ void draw_run_with_reveal(UiCtx& ctx,
                           std::uint64_t doc_key,
                           const PaintReveal& reveal,
                           Color color) {
-  const float rx =
-      ox + run.box.x + (run.role == RunRole::inline_code ? 3.5F : (run.role == RunRole::footnote_ref ? 2.0F : 0.0F));
+  const float rx = ox + run.box.x + run_text_pad_x(run.role);
   const float baseline = oy + run.baseline;
 
   const bool eligible = (reveal.tracker != nullptr) && (run.plain_end > run.plain_begin) &&
@@ -231,16 +240,6 @@ void draw_run_with_reveal(UiCtx& ctx,
       .map_span_linearly = (run.role == RunRole::math_text),
   };
   ctx.atlas.draw_text_baseline_reveal(ctx.dl, rx, baseline, run.text, run.pt, color, run.font, tr);
-}
-
-[[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
-  if (role == RunRole::inline_code) {
-    return 3.5F;
-  }
-  if (role == RunRole::footnote_ref) {
-    return 2.0F;
-  }
-  return 0.0F;
 }
 
 [[nodiscard]] std::uint32_t hit_test_doc(const DocLayout& layout,
@@ -358,14 +357,13 @@ void draw_run_selection_highlight(UiCtx& ctx,
 [[nodiscard]] bool pointer_over_button_action(const DocLayout& layout,
                                               float origin_x,
                                               float origin_y,
-                                              float clip_top_y,
                                               float mx,
                                               float my,
                                               const PaintOptions& options) {
   for (std::size_t bi = 0U; bi < layout.blocks.size(); ++bi) {
     const LaidBlock& blk = *layout.blocks[bi];
     const float by = origin_y + layout.block_y[bi];
-    if (my < by - 28.0F || my > by + blk.height) {
+    if (my < by || my > by + blk.height) {
       continue;
     }
     const bool has_hscroll = blk.scroll_content_w > blk.scroll_viewport_w + 0.5F;
@@ -377,11 +375,7 @@ void draw_run_selection_highlight(UiCtx& ctx,
         continue;  // Allow drag-selecting across link text while preserving clean clicks.
       }
       const float ax = act.scroll_group == 1U ? (origin_x - sx) : origin_x;
-      Rect r = act.rect.translated(ax, by);
-      if (act.rect.y < 0.0F) {
-        r.y = std::max(clip_top_y + 2.0F, r.y);
-      }
-      if (r.contains(mx, my)) {
+      if (act.rect.translated(ax, by).contains(mx, my)) {
         return true;
       }
     }
@@ -508,12 +502,12 @@ float paint_markdown(UiCtx& ctx,
     }
 
     if (doc_hovered && ctx.active_drag_id == 0ULL &&
-        !pointer_over_button_action(layout, x, y, clip.y, ctx.mouse_x, ctx.mouse_y, options)) {
+        !pointer_over_button_action(layout, x, y, ctx.mouse_x, ctx.mouse_y, options)) {
       ctx.desired_cursor = CursorKind::ibeam;
     }
 
     if (ctx.mouse_pressed && doc_hovered && ctx.active_drag_id == 0ULL &&
-        !pointer_over_button_action(layout, x, y, clip.y, ctx.mouse_x, ctx.mouse_y, options)) {
+        !pointer_over_button_action(layout, x, y, ctx.mouse_x, ctx.mouse_y, options)) {
       ctx.selection_hit_this_frame = true;
       ctx.active_focus_id = 0ULL;  // Unfocus any TextEditor so Ctrl+C / Ctrl+A route to Markdown selection.
       const std::uint32_t off = hit_test_doc(layout, ctx.atlas, x, y, ctx.mouse_x, ctx.mouse_y, options);
@@ -579,10 +573,7 @@ float paint_markdown(UiCtx& ctx,
                          : 0.0F;
 
     const Rect blk_screen_rect{x, by, blk.width, blk.height};
-    const bool has_above_action = std::ranges::any_of(blk.actions, [](const LaidAction& a) { return a.rect.y < 0.0F; });
-    const Rect blk_hover_rect =
-        has_above_action ? Rect{x, by - 28.0F, blk.width, blk.height + 28.0F} : blk_screen_rect;
-    const bool blk_hovered = ctx.is_hovered(blk_hover_rect);
+    const bool blk_hovered = ctx.is_hovered(blk_screen_rect);
 
     // Process horizontal scroll before painting scrolled content so this frame reflects the new offset immediately.
     if (has_hscroll && blk_hovered && options.set_table_scroll_x) {
@@ -641,7 +632,7 @@ float paint_markdown(UiCtx& ctx,
         }
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
         if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
-          ctx.dl.rect(r, 4.0F, run.bg.with_alpha(run.bg.a * decor_a));
+          ctx.dl.rect(r, 4.5F, run.bg.with_alpha(run.bg.a * decor_a));
         } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
           ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
         }
@@ -714,7 +705,7 @@ float paint_markdown(UiCtx& ctx,
       }
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
       if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
-        ctx.dl.rect(r, 4.0F, run.bg.with_alpha(run.bg.a * decor_a));
+        ctx.dl.rect(r, 4.5F, run.bg.with_alpha(run.bg.a * decor_a));
       } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
         ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
       }
@@ -761,10 +752,7 @@ float paint_markdown(UiCtx& ctx,
     for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
       const LaidAction& act = blk.actions[ai];
       const float ax = act.scroll_group == 1U ? (x - scroll_x) : x;
-      Rect r = act.rect.translated(ax, by);
-      if (act.rect.y < 0.0F) {
-        r.y = std::max(clip.y + 2.0F, r.y);
-      }
+      const Rect r = act.rect.translated(ax, by);
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
@@ -807,38 +795,30 @@ float paint_markdown(UiCtx& ctx,
           }
           break;
         }
-        case LaidAction::Kind::copy_table_md:
-        case LaidAction::Kind::copy_table_tsv: {
+        case LaidAction::Kind::copy_table_md: {
           if (blk_vis_t <= 0.01F) {
             break;
           }
           const bool hov = blk_hovered && ctx.is_hovered(r);
-          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
-          const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.raised;
-          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.28F} : th.hover;
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
+          const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
           const Color bg = lerp_color(base_bg, hov_bg, ht);
-          const Color brd = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : lerp_color(th.line, th.line_strong, ht);
-          const Color fg = lerp_color(style.muted, style.on_accent ? style.text : th.text, ht);
-          ctx.dl.rect(r, 5.0F, bg.with_alpha(bg.a * blk_vis_t), brd.with_alpha(brd.a * blk_vis_t), 1.0F);
-          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         r.x + (r.w - lw) * 0.5F,
-                                         r.y,
-                                         r.h,
-                                         act.label,
-                                         type::meta,
-                                         fg.with_alpha(fg.a * blk_vis_t),
-                                         FontStyle::medium);
+          ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * blk_vis_t));
+          const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(0.90F);
+          const Color fg = lerp_color(rest_fg, style.text, ht);
+          const Color draw_fg = fg.with_alpha(fg.a * blk_vis_t);
+          ctx.dl.icon(IconKind::copy, r.x + 11.0F, r.center_y(), 11.5F, draw_fg);
+          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
           if (blk_hovered) {
-            const bool is_md = (act.kind == LaidAction::Kind::copy_table_md);
             ctx.add_hit(
                 r,
-                [blk_ptr, ai, is_md, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
                   if (ai < blk_ptr->actions.size() && copy_fn) {
                     copy_fn(blk_ptr->actions[ai].payload);
                   }
                   if (toast_fn) {
-                    toast_fn(is_md ? "Copied table as Markdown" : "Copied table as TSV");
+                    toast_fn("Copied table as Markdown");
                   }
                 },
                 CursorKind::pointer);
