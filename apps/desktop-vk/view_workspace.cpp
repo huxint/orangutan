@@ -23,6 +23,7 @@ constexpr float kPaneHeaderHeight = 40.0F;
 constexpr std::uint64_t kMemScrollId = widget_id("view.memory.scroll");
 constexpr std::uint64_t kMemListScrollId = widget_id("view.memory.list_scroll");
 constexpr std::uint64_t kMemSplitterId = widget_id("view.memory.splitter");
+constexpr std::uint64_t kMemDetailEnterId = widget_id("view.memory.detail_enter");
 constexpr std::uint64_t kMemSearchEditorId = widget_id("view.memory.search");
 constexpr std::uint64_t kMemTitleEditorId = widget_id("view.memory.new_title");
 constexpr std::uint64_t kMemBodyEditorId = widget_id("view.memory.new_body");
@@ -35,6 +36,7 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
 
 constexpr std::uint64_t kFilesTreeScrollId = widget_id("view.files.tree_scroll");
 constexpr std::uint64_t kFilesPreviewScrollId = widget_id("view.files.preview_scroll");
+constexpr std::uint64_t kFilesPreviewEnterId = widget_id("view.files.preview_enter");
 constexpr std::uint64_t kFilesFilterEditorId = widget_id("view.files.filter");
 constexpr std::uint64_t kFilesSplitterId = widget_id("view.files.splitter");
 
@@ -487,8 +489,13 @@ void render_memory_view(UiCtx& ctx,
 
         ctx.add_hit(
             row_r,
-            [&state, id = note.id]() {
-              state.selected_note_id = id;
+            [&state, motion = ctx.motion, id = note.id]() {
+              if (state.selected_note_id != id) {
+                state.selected_note_id = id;
+                if (motion != nullptr) {
+                  motion->snap_spring(kMemDetailEnterId, 0.0F);
+                }
+              }
               state.creating_note = false;
               state.scroll.scroll_to(0.0F, true);
             },
@@ -509,9 +516,10 @@ void render_memory_view(UiCtx& ctx,
   // Right Pane: Clean 38px Action Bar + Full-Height Markdown Reader / Editor
   // -------------------------------------------------------------------------
   if (right_pane.w > 40.0F) {
-    const float pad_x = std::clamp(right_pane.w * 0.055F, 24.0F, 48.0F);
-    const float doc_w = std::min(740.0F, std::max(180.0F, right_pane.w - pad_x * 2.0F - 10.0F));
-    const float doc_x = right_pane.x + pad_x;
+    const ContentColumn col = compute_content_column(right_pane, 740.0F, 16.0F, 44.0F, 10.0F);
+    const float pad_x = col.pad_x;
+    const float doc_w = std::max(180.0F, col.w);
+    const float doc_x = std::round(col.x);
 
     if (state.creating_note) {
       const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
@@ -682,8 +690,15 @@ void render_memory_view(UiCtx& ctx,
       state.scroll.step(ctx.dt_sec);
       ctx.push_clip(reader_vp);
 
-      float ry = reader_vp.y + 28.0F - state.scroll.scroll_y;
-      const float start_ry = ry;
+      const float enter_t = std::clamp(ctx.spring(kMemDetailEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+      const float enter_dy = (1.0F - enter_t) * 5.0F;
+      const float prev_op = ctx.dl.opacity();
+      if (enter_t < 0.999F) {
+        ctx.dl.set_opacity(prev_op * (0.55F + 0.45F * enter_t));
+      }
+
+      float ry = reader_vp.y + 26.0F + enter_dy - state.scroll.scroll_y;
+      const float start_ry = ry - enter_dy;
 
       const auto title_m =
           ctx.atlas.draw_wrapped(ctx.dl, doc_x, ry, note.title, type::heading, th.text, doc_w, FontStyle::bold);
@@ -714,6 +729,7 @@ void render_memory_view(UiCtx& ctx,
       }
 
       ry += 32.0F;
+      ctx.dl.set_opacity(prev_op);
       ctx.pop_clip();
 
       state.scroll.set_bounds(ry - start_ry + 28.0F, reader_vp.h);
@@ -778,15 +794,20 @@ void render_routines_view(UiCtx& ctx,
   const Rect right_pane{divider_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (divider_x + 1.0F)), area.h};
 
   // -------------------------------------------------------------------------
-  // Left Pane (56%): Triggers
+  // Left Pane (56%): Triggers (fluid margins on narrow windows, centered max 760px on ultrawide)
   // -------------------------------------------------------------------------
+  const ContentColumn left_col = compute_content_column(left_pane, 760.0F, 14.0F, 28.0F, 10.0F);
+  const float left_x = std::round(left_col.x);
+  const float left_w = std::max(120.0F, left_col.w);
+  const float left_hdr_pad = std::max(14.0F, left_x - left_pane.x);
+
   const auto active_routines =
       static_cast<std::size_t>(std::ranges::count_if(snap.routines, [](const RoutineView& r) { return r.enabled; }));
   draw_pane_sub_header(ctx,
                        Rect{left_pane.x, left_pane.y, left_pane.w, kPaneHeaderHeight},
                        "Triggers",
                        std::format("{} active", active_routines),
-                       24.0F);
+                       left_hdr_pad);
 
   const Rect trig_vp{left_pane.x,
                      left_pane.y + kPaneHeaderHeight,
@@ -797,15 +818,14 @@ void render_routines_view(UiCtx& ctx,
 
   float ly = trig_vp.y - state.scroll.scroll_y;
   const float left_start_y = ly;
-  constexpr float kLeftPadX = 24.0F;
 
   if (state.creating_routine) {
     constexpr float kDrawerH = 148.0F;
     const Rect drawer{trig_vp.x, ly, trig_vp.w, kDrawerH};
     ctx.dl.rect(drawer, 0.0F, th.panel.with_alpha(th.dark ? 0.65F : 0.72F));
 
-    const float fx = drawer.x + kLeftPadX;
-    const float fw = std::max(80.0F, drawer.w - kLeftPadX * 2.0F);
+    const float fx = left_x;
+    const float fw = left_w;
     float fy = drawer.y + 14.0F;
 
     draw_text_box(
@@ -872,7 +892,7 @@ void render_routines_view(UiCtx& ctx,
   }
 
   if (snap.routines.empty()) {
-    ctx.atlas.draw_text(ctx.dl, trig_vp.x + kLeftPadX, ly + 20.0F, "No triggers configured", type::ui, th.muted);
+    ctx.atlas.draw_text(ctx.dl, left_x, ly + 20.0F, "No triggers configured", type::ui, th.muted);
     ly += 52.0F;
   } else {
     constexpr float kRowH = 66.0F;
@@ -888,7 +908,7 @@ void render_routines_view(UiCtx& ctx,
           ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.45F));
         }
 
-        const Rect icon_well{row.x + kLeftPadX, row.center_y() - kIconWell * 0.5F, kIconWell, kIconWell};
+        const Rect icon_well{left_x, row.center_y() - kIconWell * 0.5F, kIconWell, kIconWell};
         ctx.dl.rect(icon_well, 8.0F, r.enabled ? th.accent_soft : th.panel);
         ctx.dl.icon(routine_icon(r.icon_kind),
                     icon_well.center_x(),
@@ -897,7 +917,7 @@ void render_routines_view(UiCtx& ctx,
                     r.enabled ? th.accent : th.muted);
 
         const float tx = icon_well.x + icon_well.w + 14.0F;
-        const float text_w = std::max(60.0F, row.w - kLeftPadX * 2.0F - kIconWell - 14.0F - kRightCtrlW);
+        const float text_w = std::max(60.0F, left_w - kIconWell - 14.0F - kRightCtrlW);
         ctx.atlas.draw_text_ellipsis(ctx.dl,
                                      tx,
                                      row.y + 14.0F,
@@ -912,7 +932,7 @@ void render_routines_view(UiCtx& ctx,
           ctx.atlas.draw_text_ellipsis(ctx.dl, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
         }
 
-        const float switch_cx = row.x + row.w - kLeftPadX - 48.0F;
+        const float switch_cx = left_x + left_w - 48.0F;
         const float switch_cy = row.center_y();
         draw_toggle_row_switch(ctx,
                                switch_cx,
@@ -927,7 +947,7 @@ void render_routines_view(UiCtx& ctx,
 
         draw_icon_button(
             ctx,
-            Rect{row.x + row.w - kLeftPadX - 22.0F, switch_cy - 12.0F, 24.0F, 24.0F},
+            Rect{left_x + left_w - 22.0F, switch_cy - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
             [&bridge, id = r.id, toast_fn = ctx.on_show_toast]() {
               bridge.delete_routine(id);
@@ -939,9 +959,9 @@ void render_routines_view(UiCtx& ctx,
             false,
             13.0F);
 
-        ctx.dl.divider(row.x + kLeftPadX,
+        ctx.dl.divider(left_x,
                        row.y + row.h - 1.0F,
-                       std::max(0.0F, row.w - kLeftPadX * 2.0F),
+                       left_w,
                        th.line_soft,
                        1.0F);
       }
@@ -967,18 +987,20 @@ void render_routines_view(UiCtx& ctx,
 
   ctx.dl.rect(right_pane, 0.0F, th.sidebar);
 
-  constexpr float kRightPadX = 20.0F;
+  const ContentColumn right_col = compute_content_column(right_pane, 560.0F, 14.0F, 24.0F, 10.0F);
+  const float qa_x = std::round(right_col.x);
+  const float qa_w = std::max(80.0F, right_col.w);
+  const float right_hdr_pad = std::max(14.0F, qa_x - right_pane.x);
+
   const auto open_reminders = static_cast<std::size_t>(
       std::ranges::count_if(snap.reminders, [](const ReminderView& rem) { return !rem.completed; }));
   draw_pane_sub_header(ctx,
                        Rect{right_pane.x, right_pane.y, right_pane.w, kPaneHeaderHeight},
                        "Reminders",
                        std::format("{} open", open_reminders),
-                       kRightPadX);
+                       right_hdr_pad);
 
   // Compact inline quick-add area
-  const float qa_x = right_pane.x + kRightPadX;
-  const float qa_w = std::max(80.0F, right_pane.w - kRightPadX * 2.0F);
   float qy = right_pane.y + kPaneHeaderHeight + 12.0F;
 
   draw_text_box(
@@ -996,13 +1018,15 @@ void render_routines_view(UiCtx& ctx,
       type::ui);
   qy += 40.0F;
 
-  constexpr std::array<std::string_view, 3> kDelayLabels{"+30m", "+2h", "Tomorrow"};
-  constexpr float kAddBtnW = 64.0F;
-  const float delay_w = std::min(228.0F, std::max(140.0F, qa_w - kAddBtnW - 10.0F));
+  constexpr std::array<std::string_view, 3> kDelayLabelsWide{"+30m", "+2h", "Tomorrow"};
+  constexpr std::array<std::string_view, 3> kDelayLabelsCompact{"+30m", "+2h", "+1d"};
+  constexpr float kAddBtnW = 58.0F;
+  const float delay_w = std::min(228.0F, std::max(132.0F, qa_w - kAddBtnW - 8.0F));
+  const auto& delay_labels = (delay_w >= 176.0F) ? kDelayLabelsWide : kDelayLabelsCompact;
   draw_segmented_control(
       ctx,
       Rect{qa_x, qy, delay_w, 28.0F},
-      kDelayLabels,
+      delay_labels,
       std::clamp(state.reminder_delay_idx, 0, 2),
       [&state](int idx) { state.reminder_delay_idx = idx; },
       type::label);
@@ -1047,7 +1071,7 @@ void render_routines_view(UiCtx& ctx,
   const float right_start_y = ry;
 
   if (snap.reminders.empty()) {
-    ctx.atlas.draw_text(ctx.dl, rem_vp.x + kRightPadX, ry + 18.0F, "No reminders", type::ui, th.muted);
+    ctx.atlas.draw_text(ctx.dl, qa_x, ry + 18.0F, "No reminders", type::ui, th.muted);
     ry += 48.0F;
   } else {
     constexpr float kRemRowH = 54.0F;
@@ -1061,7 +1085,7 @@ void render_routines_view(UiCtx& ctx,
           ctx.dl.rect(row, 0.0F, th.sidebar_hover);
         }
 
-        const Rect cb_rect{row.x + kRightPadX, row.center_y() - 8.5F, 17.0F, 17.0F};
+        const Rect cb_rect{qa_x, row.center_y() - 8.5F, 17.0F, 17.0F};
         if (rem.completed) {
           ctx.dl.rect(cb_rect, 4.5F, th.accent);
           ctx.dl.icon(IconKind::check, cb_rect.center_x(), cb_rect.center_y(), 10.5F, th.on_accent);
@@ -1070,12 +1094,12 @@ void render_routines_view(UiCtx& ctx,
         }
 
         ctx.add_hit(
-            Rect{row.x, row.y, std::max(40.0F, row.w - kRightPadX - 28.0F), row.h},
+            Rect{row.x, row.y, std::max(40.0F, (qa_x + qa_w - 28.0F) - row.x), row.h},
             [&bridge, id = rem.id, next = !rem.completed]() { bridge.toggle_reminder(id, next); },
             CursorKind::pointer);
 
         const float text_x = cb_rect.x + cb_rect.w + 10.0F;
-        const float text_max_w = std::max(40.0F, row.w - (text_x - row.x) - kRightPadX - 28.0F);
+        const float text_max_w = std::max(40.0F, (qa_x + qa_w - 28.0F) - text_x);
         const float drawn_tw = ctx.atlas.draw_text_ellipsis(ctx.dl,
                                                             text_x,
                                                             row.y + 9.0F,
@@ -1094,7 +1118,7 @@ void render_routines_view(UiCtx& ctx,
 
         draw_icon_button(
             ctx,
-            Rect{row.x + row.w - kRightPadX - 22.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
+            Rect{qa_x + qa_w - 22.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
             [&bridge, id = rem.id, toast_fn = ctx.on_show_toast]() {
               bridge.delete_reminder(id);
@@ -1106,9 +1130,9 @@ void render_routines_view(UiCtx& ctx,
             false,
             13.0F);
 
-        ctx.dl.divider(row.x + kRightPadX,
+        ctx.dl.divider(qa_x,
                        row.y + row.h - 1.0F,
-                       std::max(0.0F, row.w - kRightPadX * 2.0F),
+                       qa_w,
                        th.line_soft,
                        1.0F);
       }
@@ -1312,10 +1336,13 @@ void render_files_view(UiCtx& ctx,
               .draw_text_centered_y(ctx.dl, row_r.x + row_r.w - size_w, row_r.y, row_r.h, size_str, type::meta, th.muted);
           ctx.add_hit(
               row_r,
-              [&state, path = entry.rel_path]() {
+              [&state, motion = ctx.motion, path = entry.rel_path]() {
                 if (state.selected_path != path) {
                   state.selected_path = path;
                   state.preview_scroll.scroll_to(0.0F, true);
+                  if (motion != nullptr) {
+                    motion->snap_spring(kFilesPreviewEnterId, 0.0F);
+                  }
                 }
               },
               CursorKind::pointer);
@@ -1398,16 +1425,23 @@ void render_files_view(UiCtx& ctx,
       state.preview_scroll.step(ctx.dt_sec);
       ctx.push_clip(pvp);
 
+      const float enter_t = std::clamp(ctx.spring(kFilesPreviewEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+      const float enter_dy = (1.0F - enter_t) * 5.0F;
+      const float prev_op = ctx.dl.opacity();
+      if (enter_t < 0.999F) {
+        ctx.dl.set_opacity(prev_op * (0.55F + 0.45F * enter_t));
+      }
+
       float content_h = 0.0F;
 
       if (state.cached_content.empty()) {
-        ctx.atlas.draw_text(ctx.dl, pvp.x + 24.0F, pvp.y + 20.0F, "Empty file", type::ui, th.muted, FontStyle::italic);
+        ctx.atlas.draw_text(ctx.dl, pvp.x + 24.0F, pvp.y + 20.0F + enter_dy, "Empty file", type::ui, th.muted, FontStyle::italic);
         content_h = 56.0F;
       } else if (lang.is_markdown) {
-        const float md_pad = std::clamp(pvp.w * 0.045F, 24.0F, 40.0F);
-        const float md_w = std::min(820.0F, std::max(120.0F, pvp.w - md_pad * 2.0F - 12.0F));
-        const float md_x = pvp.x + md_pad;
-        const float md_y = pvp.y + 20.0F - state.preview_scroll.scroll_y;
+        const ContentColumn md_col = compute_content_column(pvp, 820.0F, 16.0F, 40.0F, 12.0F);
+        const float md_w = std::max(120.0F, md_col.w);
+        const float md_x = std::round(md_col.x);
+        const float md_y = pvp.y + 20.0F + enter_dy - state.preview_scroll.scroll_y;
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
         const float rendered_h = md::render_interactive_markdown(ctx,
@@ -1477,6 +1511,7 @@ void render_files_view(UiCtx& ctx,
         ctx.pop_clip();
       }
 
+      ctx.dl.set_opacity(prev_op);
       ctx.pop_clip();
 
       state.preview_scroll.set_bounds(content_h, pvp.h);

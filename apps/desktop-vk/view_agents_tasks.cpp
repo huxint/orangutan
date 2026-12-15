@@ -17,22 +17,25 @@
 namespace orangutan::vkui {
 namespace {
 
-constexpr float kAgentsMinLeftWidth = 200.0F;
+constexpr float kAgentsMinLeftWidth = 188.0F;
 constexpr float kAgentsMaxLeftWidth = 340.0F;
-constexpr float kAgentsDetailMaxWidth = 700.0F;
+constexpr float kAgentsDetailMaxWidth = 720.0F;
 
 constexpr float kTasksFilterBarHeight = 40.0F;
-constexpr float kTasksMinSplitRatio = 0.26F;
-constexpr float kTasksMaxSplitRatio = 0.58F;
-constexpr float kTasksDetailMaxWidth = 740.0F;
+constexpr float kTasksMinSplitRatio = 0.22F;
+constexpr float kTasksMaxSplitRatio = 0.54F;
+constexpr float kTasksMaxLeftWidth = 480.0F;
+constexpr float kTasksDetailMaxWidth = 760.0F;
 
 constexpr std::uint64_t kAgentsScrollId = widget_id("view.agents.scroll");
 constexpr std::uint64_t kAgentsListScrollId = widget_id("view.agents.list_scroll");
 constexpr std::uint64_t kAgentsSplitterId = widget_id("view.agents.splitter");
+constexpr std::uint64_t kAgentsDetailEnterId = widget_id("view.agents.detail_enter");
 constexpr std::uint64_t kAgentsHandbookEditorId = widget_id("view.agents.handbook");
 
 constexpr std::uint64_t kTasksListScrollId = widget_id("view.tasks.list_scroll");
 constexpr std::uint64_t kTasksDetailScrollId = widget_id("view.tasks.detail_scroll");
+constexpr std::uint64_t kTasksDetailEnterId = widget_id("view.tasks.detail_enter");
 constexpr std::uint64_t kTasksNewTitleEditorId = widget_id("view.tasks.new_title");
 constexpr std::uint64_t kTasksSplitterId = widget_id("view.tasks.splitter");
 
@@ -485,11 +488,14 @@ void render_agents_view(UiCtx& ctx,
 
       ctx.add_hit(
           row,
-          [&state, cid = agent.id, slot]() {
+          [&state, motion = ctx.motion, cid = agent.id, slot]() {
             if (state.selected_agent != cid) {
               state.selected_agent = cid;
               state.editing_agent.reset();
               state.scroll.scroll_to(0.0F, true);
+              if (motion != nullptr) {
+                motion->snap_spring(kAgentsDetailEnterId, 0.0F);
+              }
             }
             state.pet_bounces[slot] = 0.55F;
           },
@@ -504,16 +510,23 @@ void render_agents_view(UiCtx& ctx,
   ctx.register_scroll_region(left_pane, &state.list_scroll);
   draw_scrollbar(ctx, left_pane, state.list_scroll, kAgentsListScrollId);
 
-  // Right Detail Canvas (left-aligned max 700px)
+  // Right Detail Canvas (fluid margins on narrow windows, optically centered max 720px on wide monitors)
   if (right_pane.w > 48.0F) {
     state.scroll.step(ctx.dt_sec);
     ctx.push_clip(right_pane);
 
-    const float pad_x = std::clamp(right_pane.w * 0.045F, 28.0F, 44.0F);
-    const float content_w = std::min(kAgentsDetailMaxWidth, std::max(220.0F, right_pane.w - pad_x * 2.0F - 10.0F));
-    const float ix = right_pane.x + pad_x;
-    float iy = right_pane.y + 28.0F - state.scroll.scroll_y;
-    const float detail_start_y = iy;
+    const float detail_enter_t = std::clamp(ctx.spring(kAgentsDetailEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+    const float detail_dy = (1.0F - detail_enter_t) * 5.0F;
+    const float prev_detail_op = ctx.dl.opacity();
+    if (detail_enter_t < 0.999F) {
+      ctx.dl.set_opacity(prev_detail_op * (0.55F + 0.45F * detail_enter_t));
+    }
+
+    const ContentColumn col = compute_content_column(right_pane, kAgentsDetailMaxWidth, 16.0F, 40.0F, 10.0F);
+    const float content_w = std::max(220.0F, col.w);
+    const float ix = std::round(col.x);
+    float iy = right_pane.y + 26.0F + detail_dy - state.scroll.scroll_y;
+    const float detail_start_y = iy - detail_dy;
 
     if (selected == nullptr) {
       ctx.atlas.draw_text_ellipsis(ctx.dl, ix, iy + 12.0F, content_w, "No agent selected", type::ui, th.muted);
@@ -889,6 +902,7 @@ void render_agents_view(UiCtx& ctx,
       iy += 28.0F;
     }
 
+    ctx.dl.set_opacity(prev_detail_op);
     ctx.pop_clip();
 
     state.scroll.set_bounds(iy - detail_start_y + 12.0F, right_pane.h);
@@ -949,15 +963,17 @@ void render_tasks_view(UiCtx& ctx,
     }
   }
 
-  // Unified draggable vertical splitter (ratio 0.26..0.58, default 0.38)
-  const float min_left = std::min(std::max(240.0F, body_rect.w * kTasksMinSplitRatio), body_rect.w * 0.45F);
-  const float max_left = std::max(min_left, std::min(body_rect.w * kTasksMaxSplitRatio, body_rect.w - 320.0F));
+  // Unified draggable vertical splitter (ratio 0.22..0.54, capped <= 480px on ultrawide monitors)
+  const float min_left = std::min(std::max(224.0F, body_rect.w * kTasksMinSplitRatio), body_rect.w * 0.44F);
+  const float max_left =
+      std::max(min_left, std::min({body_rect.w * kTasksMaxSplitRatio, body_rect.w - 300.0F, kTasksMaxLeftWidth}));
   const float clamped_ratio = std::clamp(state.split_ratio, kTasksMinSplitRatio, kTasksMaxSplitRatio);
   float stored_left_w = std::clamp(body_rect.w * clamped_ratio, min_left, max_left);
+  const float default_left_w = std::clamp(body_rect.w * 0.36F, min_left, std::min(max_left, 400.0F));
   const VerticalSplitterSpec split_spec{
       .id = kTasksSplitterId,
       .bounds = body_rect,
-      .default_size = std::clamp(body_rect.w * 0.38F, min_left, max_left),
+      .default_size = default_left_w,
       .min_size = min_left,
       .max_size = max_left,
       .anchor_right = false,
@@ -1350,9 +1366,14 @@ void render_tasks_view(UiCtx& ctx,
 
         ctx.add_hit(
             row,
-            [&state, tid = t.id]() {
-              state.selected_thread_id = tid;
-              state.detail_scroll.scroll_to(0.0F, true);
+            [&state, motion = ctx.motion, tid = t.id]() {
+              if (state.selected_thread_id != tid) {
+                state.selected_thread_id = tid;
+                state.detail_scroll.scroll_to(0.0F, true);
+                if (motion != nullptr) {
+                  motion->snap_spring(kTasksDetailEnterId, 0.0F);
+                }
+              }
             },
             CursorKind::pointer);
 
@@ -1380,27 +1401,26 @@ void render_tasks_view(UiCtx& ctx,
     draw_scrollbar(ctx, list_vp, state.scroll, kTasksListScrollId);
   }
 
-  // Right Detail Pane (left-aligned max 740px, sleek single-line inline metadata bar)
+  // Right Detail Pane (fluid margins on narrow windows, optically centered max 760px on wide monitors)
   if (right_pane.w > 48.0F) {
     if (selected_thread == nullptr) {
-      const std::string_view msg = "Select a thread";
-      const float mw = ctx.atlas.measure_text(msg, type::body, FontStyle::medium);
-      ctx.atlas.draw_text(ctx.dl,
-                          right_pane.center_x() - mw * 0.5F,
-                          right_pane.center_y() - 8.0F,
-                          msg,
-                          type::body,
-                          th.muted,
-                          FontStyle::medium);
+      draw_empty_state(ctx, right_pane, IconKind::rail_tasks, "Select a thread", "Choose a coding thread from the list");
     } else {
       const CodingThreadView& sel = *selected_thread;
       const ThreadStatusMeta sel_meta = thread_status_meta(th, sel.status);
       const auto& assignee_prof = companion_profile(sel.assignee);
 
-      const float pad_x = std::clamp(right_pane.w * 0.045F, 28.0F, 44.0F);
-      const float dx = right_pane.x + pad_x;
-      const float dw = std::min(kTasksDetailMaxWidth, std::max(140.0F, right_pane.w - pad_x * 2.0F - 10.0F));
-      float dy = right_pane.y + 22.0F;
+      const float detail_enter_t = std::clamp(ctx.spring(kTasksDetailEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+      const float detail_dy = (1.0F - detail_enter_t) * 5.0F;
+      const float prev_detail_op = ctx.dl.opacity();
+      if (detail_enter_t < 0.999F) {
+        ctx.dl.set_opacity(prev_detail_op * (0.55F + 0.45F * detail_enter_t));
+      }
+
+      const ContentColumn col = compute_content_column(right_pane, kTasksDetailMaxWidth, 16.0F, 40.0F, 10.0F);
+      const float dx = std::round(col.x);
+      const float dw = std::max(140.0F, col.w);
+      float dy = right_pane.y + 20.0F + detail_dy;
 
       // Top Header Row: quiet #36 label + right-aligned compact actions
       const bool can_settle = (sel.status != CodingThreadStatus::settled);
@@ -1615,6 +1635,7 @@ void render_tasks_view(UiCtx& ctx,
       }
 
       ctx.pop_clip();
+      ctx.dl.set_opacity(prev_detail_op);
 
       state.detail_scroll.set_bounds(my - md_start_y + 14.0F, detail_vp.h);
       ctx.register_scroll_region(detail_vp, &state.detail_scroll);

@@ -25,6 +25,9 @@ inline constexpr std::uint64_t kChatComposerFocusId = widget_id("chat.composer")
 /// Stable widget focus ID for the in-chat message search input.
 inline constexpr std::uint64_t kChatSearchFocusId = widget_id("chat.search");
 
+/// Motion key for the chat header left sidebar toggle slide-in animation.
+inline constexpr std::uint64_t kChatHeaderSbToggleId = widget_id("chat.hdr.sb_toggle_t");
+
 /// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
 struct MessageRender {
   std::uint64_t text_hash{0};
@@ -56,17 +59,21 @@ struct ChatViewState {
   bool model_menu_open{false};
   bool inspector_open{true};
   bool reduce_motion{false};
+  float last_col_w{0.0F};
   std::string last_conversation_id{};
   std::array<float, 6> pet_bounces{};
 };
 
 /// Host shell callbacks wired into the chat conversation pane.
 struct ChatCallbacks {
+  std::function<void()> on_toggle_sidebar{};
   std::function<void()> on_toggle_inspector{};
   std::function<void(CompanionId)> on_open_agent{};
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
   std::function<void(std::string, ReasoningEffort)> on_set_model_and_effort{};
   std::function<void(std::string_view highlight_id)> on_open_model_settings{};
+  bool show_sidebar_toggle{false};
+  bool sidebar_open{true};
   bool inspector_open{true};
   bool animate_companions{true};
   bool code_line_numbers{true};

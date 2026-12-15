@@ -44,6 +44,28 @@ struct Rect {
   }
 };
 
+/// Fluid reading column computed inside a pane: tightens margins on narrow viewports,
+/// caps line length to max_w on wide viewports, and centers harmoniously on ultrawide monitors.
+struct ContentColumn {
+  float x{0.0F};
+  float w{0.0F};
+  float pad_x{0.0F};
+};
+
+[[nodiscard]] constexpr ContentColumn compute_content_column(Rect pane,
+                                                             float max_w,
+                                                             float min_pad = 16.0F,
+                                                             float max_pad = 40.0F,
+                                                             float scrollbar_reserve = 10.0F) noexcept {
+  const float usable_pane_w = pane.w > scrollbar_reserve ? (pane.w - scrollbar_reserve) : 0.0F;
+  const float raw_pad = usable_pane_w * 0.045F;
+  const float pad_x = raw_pad < min_pad ? min_pad : (raw_pad > max_pad ? max_pad : raw_pad);
+  const float avail_w = usable_pane_w > pad_x * 2.0F ? (usable_pane_w - pad_x * 2.0F) : 0.0F;
+  const float col_w = avail_w < max_w ? avail_w : max_w;
+  const float col_x = pane.x + (usable_pane_w - col_w) * 0.5F;
+  return ContentColumn{.x = col_x, .w = col_w, .pad_x = pad_x};
+}
+
 // Matches std430 UiInstance in shaders/ui.vert & ui.frag (112 bytes).
 struct alignas(16) UiInstance {
   float rect[4]{0.0F, 0.0F, 0.0F, 0.0F};
@@ -87,6 +109,7 @@ enum class IconKind : std::uint8_t {
 
   // Chrome, actions, chat toolbar & inspector icons
   search,
+  sidebar_left,
   sidebar_right,
   close,
   edit,
@@ -229,6 +252,9 @@ public:
     cursor_x_ = x;
     cursor_y_ = y;
   }
+  void set_window_corner_radius(float logical_radius) noexcept {
+    window_corner_radius_px_ = logical_radius > 0.0F ? (logical_radius * dpr_) : 0.0F;
+  }
 
   /// Renders an expressive animated 2D vector mascot via pure analytical 2D SDFs.
   void companion(CompanionId id,
@@ -247,6 +273,9 @@ public:
   [[nodiscard]] float dpr() const noexcept {
     return dpr_;
   }
+  [[nodiscard]] float window_corner_radius_px() const noexcept {
+    return window_corner_radius_px_;
+  }
 
 private:
   [[nodiscard]] Rect current_clip_px() const noexcept;
@@ -254,6 +283,7 @@ private:
 
   float dpr_{1.0F};
   float opacity_{1.0F};
+  float window_corner_radius_px_{0.0F};
   bool dark_surface_{false};
   float cursor_x_{-1.0F};
   float cursor_y_{-1.0F};

@@ -219,11 +219,14 @@ float draw_inspector_tab_strip(UiCtx& ctx, Rect area, float y, InspectorViewStat
       track,
       kLabels,
       inspector_tab_index(state.active_tab),
-      [&state](int idx) {
+      [&state, motion = ctx.motion](int idx) {
         const InspectorTab next_tab = kInspectorTabs[static_cast<std::size_t>(std::clamp(idx, 0, 2))].canonical_tab;
         if (inspector_tab_index(state.active_tab) != inspector_tab_index(next_tab)) {
           state.active_tab = next_tab;
           state.scroll.scroll_to(0.0F, true);
+          if (motion != nullptr) {
+            motion->snap_spring(widget_id("inspector.tab_enter"), 0.0F);
+          }
         }
       },
       type::label,
@@ -1169,7 +1172,13 @@ void render_inspector_view(UiCtx& ctx,
   state.scroll.step(ctx.dt_sec);
 
   ctx.push_clip(body_rect);
-  const float start_y = body_rect.y + kPadTop - state.scroll.scroll_y;
+  const float tab_enter_t = std::clamp(ctx.spring(widget_id("inspector.tab_enter"), 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float tab_dy = (1.0F - tab_enter_t) * 4.5F;
+  const float prev_tab_op = ctx.dl.opacity();
+  if (tab_enter_t < 0.999F) {
+    ctx.dl.set_opacity(prev_tab_op * (0.55F + 0.45F * tab_enter_t));
+  }
+  const float start_y = body_rect.y + kPadTop + tab_dy - state.scroll.scroll_y;
 
   if (tab_idx == 0) {
     draw_threads_tab(ctx, bridge, snap, threads_layout, state, md_cache, md_style, cbs, content_x, start_y, content_w);
@@ -1179,6 +1188,7 @@ void render_inspector_view(UiCtx& ctx,
     draw_team_tab(ctx, bridge, snap, team_layout, cbs, content_x, start_y, content_w);
   }
 
+  ctx.dl.set_opacity(prev_tab_op);
   ctx.pop_clip();
   draw_scrollbar(ctx, body_rect, state.scroll, kInspectorScrollId);
 }

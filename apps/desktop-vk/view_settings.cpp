@@ -16,6 +16,8 @@ namespace orangutan::vkui {
 namespace {
 
 constexpr std::uint64_t kSettingsBodyScrollId = widget_id("settings.body.scroll");
+constexpr std::uint64_t kSettingsSidebarScrollId = widget_id("settings.sidebar.scroll");
+constexpr std::uint64_t kSettingsPageEnterId = widget_id("settings.page.enter");
 constexpr std::uint64_t kModelSelectId = widget_id("settings.models.select");
 constexpr std::uint64_t kCtxSliderId = widget_id("settings.models.ctx_slider");
 
@@ -199,30 +201,32 @@ void draw_theme_mode_tile(UiCtx& ctx,
   auto draw_mini_desktop = [&ctx, &win](const Theme& pt) {
     const float r = kInnerR;
     ctx.dl.rect(win, r, pt.bg);
-    const float rail_w = 11.0F;
-    const float sb_w = 30.0F;
+    const float rail_w = std::clamp(std::round(win.w * 0.085F), 8.0F, 11.0F);
+    const float sb_w = std::clamp(std::round(win.w * 0.24F), 20.0F, 30.0F);
     // Match outer rounded corners on the left rail so zero square corners bleed past the inner radius.
     ctx.dl.rect_radii(Rect{win.x, win.y, rail_w, win.h}, r, 0.0F, 0.0F, r, pt.rail);
     ctx.dl.vdivider(win.x + rail_w, win.y, win.h, pt.line, 1.0F);
-    ctx.dl.rect(Rect{win.x + 3.0F, win.y + 4.5F, 5.0F, 5.0F}, 1.5F, pt.accent);
-    ctx.dl.rect(Rect{win.x + 3.5F, win.y + 13.0F, 4.0F, 2.8F}, 1.0F, pt.accent.with_alpha(0.75F));
-    ctx.dl.rect(Rect{win.x + 3.5F, win.y + 19.0F, 4.0F, 2.8F}, 1.0F, pt.muted.with_alpha(0.55F));
+    const float dot_w = std::max(3.0F, rail_w - 5.0F);
+    const float dot_x = win.x + (rail_w - dot_w) * 0.5F;
+    ctx.dl.rect(Rect{dot_x, win.y + 4.5F, dot_w, dot_w}, 1.5F, pt.accent);
+    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 13.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.accent.with_alpha(0.75F));
+    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 19.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.muted.with_alpha(0.55F));
 
     const float sb_x = win.x + rail_w + 1.0F;
     ctx.dl.rect(Rect{sb_x, win.y, sb_w, win.h}, 0.0F, pt.sidebar);
     ctx.dl.vdivider(sb_x + sb_w, win.y, win.h, pt.line, 1.0F);
-    ctx.dl.rect(Rect{sb_x + 3.5F, win.y + 6.0F, sb_w - 7.0F, 8.0F}, 2.5F, pt.selected);
-    ctx.dl.rect(Rect{sb_x + 6.0F, win.y + 9.0F, 14.0F, 2.0F}, 1.0F, pt.accent);
-    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 19.0F, 17.0F, 2.0F}, 1.0F, pt.line_strong);
-    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 25.0F, 13.0F, 2.0F}, 1.0F, pt.line_strong);
+    ctx.dl.rect(Rect{sb_x + 3.0F, win.y + 6.0F, std::max(6.0F, sb_w - 6.0F), 8.0F}, 2.5F, pt.selected);
+    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 9.0F, std::max(5.0F, sb_w * 0.48F), 2.0F}, 1.0F, pt.accent);
+    ctx.dl.rect(Rect{sb_x + 4.5F, win.y + 19.0F, std::max(6.0F, sb_w * 0.58F), 2.0F}, 1.0F, pt.line_strong);
+    ctx.dl.rect(Rect{sb_x + 4.5F, win.y + 25.0F, std::max(5.0F, sb_w * 0.44F), 2.0F}, 1.0F, pt.line_strong);
 
     const float cx = sb_x + sb_w + 1.0F;
     const float cw = std::max(8.0F, win.x + win.w - cx);
     ctx.dl.divider(cx, win.y + 9.0F, cw - 1.0F, pt.line_soft, 1.0F);
-    ctx.dl.rect(Rect{cx + 5.0F, win.y + 13.0F, std::min(38.0F, cw - 14.0F), 8.0F}, 3.5F, pt.bubble_agent);
-    const float uw = std::min(30.0F, cw - 14.0F);
-    ctx.dl.rect(Rect{cx + cw - uw - 5.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user);
-    ctx.dl.rect(Rect{cx + 5.0F, win.y + win.h - 9.5F, std::max(8.0F, cw - 10.0F), 5.5F}, 2.5F, pt.panel, pt.line, 1.0F);
+    ctx.dl.rect(Rect{cx + 4.0F, win.y + 13.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 8.0F}, 3.5F, pt.bubble_agent);
+    const float uw = std::max(6.0F, std::min(30.0F, cw - 12.0F));
+    ctx.dl.rect(Rect{cx + cw - uw - 4.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user);
+    ctx.dl.rect(Rect{cx + 4.0F, win.y + win.h - 9.5F, std::max(8.0F, cw - 8.0F), 5.5F}, 2.5F, pt.panel, pt.line, 1.0F);
   };
 
   if (mode == ThemeMode::system) {
@@ -349,17 +353,18 @@ void render_page_appearance(UiCtx& ctx,
                 1.0F);
   }
   ctx.atlas.draw_text(ctx.dl, x, y + 2.0F, "Theme", type::ui, th.text, FontStyle::medium);
-  ctx.atlas.draw_text(ctx.dl,
-                      x,
-                      y + 22.0F,
-                      "Follow your OS appearance or pin Light / Dark mode",
-                      type::label,
-                      th.muted);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y + 22.0F,
+                               w,
+                               "Follow your OS appearance or pin Light / Dark mode",
+                               type::label,
+                               th.muted);
   y += 44.0F;
 
-  constexpr float kGap = 12.0F;
-  constexpr float kTileH = 92.0F;
-  const float tile_w = std::min(168.0F, std::max(104.0F, (w - kGap * 2.0F) / 3.0F));
+  const float gap = w >= 420.0F ? 12.0F : 8.0F;
+  constexpr float kTileH = 90.0F;
+  const float tile_w = std::floor(std::min(168.0F, std::max(72.0F, (w - gap * 2.0F) / 3.0F)));
   draw_theme_mode_tile(ctx,
                        Rect{x, y, tile_w, kTileH},
                        ThemeMode::system,
@@ -374,7 +379,7 @@ void render_page_appearance(UiCtx& ctx,
                          }
                        });
   draw_theme_mode_tile(ctx,
-                       Rect{x + tile_w + kGap, y, tile_w, kTileH},
+                       Rect{x + tile_w + gap, y, tile_w, kTileH},
                        ThemeMode::light,
                        prefs.theme == ThemeMode::light,
                        "Light",
@@ -387,7 +392,7 @@ void render_page_appearance(UiCtx& ctx,
                          }
                        });
   draw_theme_mode_tile(ctx,
-                       Rect{x + (tile_w + kGap) * 2.0F, y, tile_w, kTileH},
+                       Rect{x + (tile_w + gap) * 2.0F, y, tile_w, kTileH},
                        ThemeMode::dark,
                        prefs.theme == ThemeMode::dark,
                        "Dark",
@@ -697,8 +702,14 @@ void render_page_providers(UiCtx& ctx,
     y += 28.0F;
   } else {
     float rx = x;
+    const float max_rx = x + w;
     for (std::size_t i = 0U; i < s.route_chain.size(); ++i) {
       const bool primary = (i == 0U);
+      const float est_w = ctx.atlas.measure_text(s.route_chain[i], type::label, FontStyle::medium) + 18.0F;
+      if (rx > x && rx + est_w > max_rx) {
+        rx = x;
+        y += 28.0F;
+      }
       const float pw = draw_badge(ctx,
                                   rx,
                                   y,
@@ -709,8 +720,13 @@ void render_page_providers(UiCtx& ctx,
                                   primary ? th.accent_line : th.line);
       rx += pw;
       if (i + 1U < s.route_chain.size()) {
-        ctx.dl.icon(IconKind::chevron_right, rx + 10.0F, y + 11.0F, 11.0F, th.muted);
-        rx += 20.0F;
+        if (rx + 20.0F <= max_rx) {
+          ctx.dl.icon(IconKind::chevron_right, rx + 10.0F, y + 11.0F, 11.0F, th.muted);
+          rx += 20.0F;
+        } else {
+          rx = x;
+          y += 28.0F;
+        }
       }
     }
     y += 34.0F;
@@ -744,30 +760,36 @@ void render_page_providers(UiCtx& ctx,
       draw_card(ctx, card, 10.0F, false);
 
       // Line 1: Profile name + protocol badge + credential env status badge (presence bool only; C5)
-      const float name_w = ctx.atlas.draw_text(ctx.dl,
-                                               card.x + 14.0F,
-                                               card.y + 12.0F,
-                                               p.name,
-                                               type::ui,
-                                               th.text,
-                                               FontStyle::semibold);
-      if (!p.protocol.empty()) {
-        draw_badge(ctx, card.x + 14.0F + name_w + 8.0F, card.y + 10.0F, p.protocol, th.panel, th.subtext, type::meta, th.line_soft);
-      }
-
+      float status_w = 0.0F;
       if (!p.api_key_env.empty()) {
         const std::string status_lbl = std::format("{} · {}", p.api_key_env, p.api_key_set ? "Set" : "Missing");
-        const float sw = ctx.atlas.measure_text(status_lbl, type::meta, FontStyle::medium) + 16.0F;
+        status_w = ctx.atlas.measure_text(status_lbl, type::meta, FontStyle::medium) + 16.0F;
         draw_badge(ctx,
-                   card.x + card.w - 14.0F - sw,
+                   card.x + card.w - 14.0F - status_w,
                    card.y + 10.0F,
                    status_lbl,
                    p.api_key_set ? th.green_soft : th.amber_soft,
                    p.api_key_set ? th.green : th.amber,
                    type::meta);
       } else {
-        const float sw = ctx.atlas.measure_text("Local / No Key", type::meta, FontStyle::medium) + 16.0F;
-        draw_badge(ctx, card.x + card.w - 14.0F - sw, card.y + 10.0F, "Local / No Key", th.panel, th.muted, type::meta, th.line_soft);
+        status_w = ctx.atlas.measure_text("Local / No Key", type::meta, FontStyle::medium) + 16.0F;
+        draw_badge(ctx, card.x + card.w - 14.0F - status_w, card.y + 10.0F, "Local / No Key", th.panel, th.muted, type::meta, th.line_soft);
+      }
+
+      const float left_limit = card.x + card.w - 22.0F - status_w;
+      const float proto_w = !p.protocol.empty() ? (ctx.atlas.measure_text(p.protocol, type::meta, FontStyle::medium) + 16.0F) : 0.0F;
+      const float name_max_w = std::max(40.0F, left_limit - (card.x + 14.0F) - (proto_w > 0.0F ? (proto_w + 8.0F) : 0.0F));
+      const float name_w = std::min(name_max_w,
+                                    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                                                 card.x + 14.0F,
+                                                                 card.y + 12.0F,
+                                                                 name_max_w,
+                                                                 p.name,
+                                                                 type::ui,
+                                                                 th.text,
+                                                                 FontStyle::semibold));
+      if (!p.protocol.empty() && card.x + 14.0F + name_w + 8.0F + proto_w <= left_limit + 2.0F) {
+        draw_badge(ctx, card.x + 14.0F + name_w + 8.0F, card.y + 10.0F, p.protocol, th.panel, th.subtext, type::meta, th.line_soft);
       }
 
       // Line 2: Model + Cache status
@@ -914,12 +936,13 @@ void render_page_models(UiCtx& ctx,
   const float bw = ctx.atlas.measure_text(budget_str, type::code, FontStyle::mono);
   ctx.atlas.draw_text(ctx.dl, x, y + 12.0F, "Context window", type::ui, th.text, FontStyle::medium);
   ctx.atlas.draw_text(ctx.dl, x + w - bw, y + 12.0F, budget_str, type::code, th.accent, FontStyle::mono);
-  ctx.atlas.draw_text(ctx.dl,
-                      x,
-                      y + 33.0F,
-                      "Automatic runtime compaction triggers as context approaches this budget",
-                      type::label,
-                      th.muted);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               x,
+                               y + 33.0F,
+                               w,
+                               "Automatic runtime compaction triggers as context approaches this budget",
+                               type::label,
+                               th.muted);
 
   const Rect slider_rect{x, y + 56.0F, w, 24.0F};
   draw_log_slider(
@@ -1000,11 +1023,16 @@ void render_page_permissions(UiCtx& ctx,
                                    th.muted);
     y += empty_card.h + 14.0F;
   } else {
-    // Table header
+    // Proportional table header (fits cleanly on both compact 340px and wide 680px sheets)
     const float col0 = x;
-    const float col1 = x + 76.0F;
-    const float col2 = x + 196.0F;
-    const float col3 = x + 344.0F;
+    const float verdict_w = 68.0F;
+    const float rem = std::max(120.0F, w - verdict_w);
+    const float col1 = x + verdict_w;
+    const float col1_w = std::round(rem * 0.30F);
+    const float col2 = col1 + col1_w;
+    const float col2_w = std::round(rem * 0.32F);
+    const float col3 = col2 + col2_w;
+    const float col3_w = std::max(40.0F, x + w - col3);
     constexpr float kHdrH = 26.0F;
     ctx.atlas.draw_text_centered_y(ctx.dl, col0, y, kHdrH, "Verdict", type::meta, th.muted, FontStyle::semibold);
     ctx.atlas.draw_text_centered_y(ctx.dl, col1, y, kHdrH, "Tool", type::meta, th.muted, FontStyle::semibold);
@@ -1020,8 +1048,8 @@ void render_page_permissions(UiCtx& ctx,
       const Color vbg = is_allow ? th.green_soft : (is_deny ? th.red_soft : th.amber_soft);
       const Color vfg = is_allow ? th.green : (is_deny ? th.red : th.amber);
       draw_badge(ctx, col0, y + (kRowH - 20.0F) * 0.5F, rule.verdict, vbg, vfg, type::meta);
-      ctx.atlas.draw_text_centered_y(ctx.dl, col1, y, kRowH, rule.tool_pattern, type::code, th.text, FontStyle::mono, 114.0F, true);
-      ctx.atlas.draw_text_centered_y(ctx.dl, col2, y, kRowH, rule.capability, type::meta, th.subtext, FontStyle::mono, 140.0F, true);
+      ctx.atlas.draw_text_centered_y(ctx.dl, col1, y, kRowH, rule.tool_pattern, type::code, th.text, FontStyle::mono, std::max(32.0F, col1_w - 8.0F), true);
+      ctx.atlas.draw_text_centered_y(ctx.dl, col2, y, kRowH, rule.capability, type::meta, th.subtext, FontStyle::mono, std::max(32.0F, col2_w - 8.0F), true);
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      col3,
                                      y,
@@ -1030,7 +1058,7 @@ void render_page_permissions(UiCtx& ctx,
                                      type::meta,
                                      th.muted,
                                      FontStyle::mono,
-                                     std::max(40.0F, x + w - col3),
+                                     col3_w,
                                      true);
       y += kRowH;
       ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
@@ -1084,10 +1112,11 @@ void render_page_memory(UiCtx& ctx,
   constexpr float kGap = 10.0F;
   const float kpi_w = (w - kGap * 2.0F) / 3.0F;
   constexpr float kKpiH = 70.0F;
-  auto draw_kpi = [&ctx, &th](Rect r, std::string_view label, std::string_view value, Color val_col) {
+  const float kpi_val_size = kpi_w >= 136.0F ? type::title : type::body;
+  auto draw_kpi = [&ctx, &th, kpi_val_size](Rect r, std::string_view label, std::string_view value, Color val_col) {
     draw_card(ctx, r, 10.0F, false);
-    ctx.atlas.draw_text(ctx.dl, r.x + 12.0F, r.y + 11.0F, label, type::meta, th.muted, FontStyle::medium);
-    ctx.atlas.draw_text_ellipsis(ctx.dl, r.x + 12.0F, r.y + 32.0F, r.w - 24.0F, value, type::title, val_col, FontStyle::semibold);
+    ctx.atlas.draw_text_ellipsis(ctx.dl, r.x + 12.0F, r.y + 11.0F, std::max(24.0F, r.w - 24.0F), label, type::meta, th.muted, FontStyle::medium);
+    ctx.atlas.draw_text_ellipsis(ctx.dl, r.x + 12.0F, r.y + 33.0F, std::max(24.0F, r.w - 24.0F), value, kpi_val_size, val_col, FontStyle::semibold);
   };
   draw_kpi(Rect{x, y, kpi_w, kKpiH}, "Recall status", s.memory_recall_enabled ? "Active (FTS5)" : "Disabled", s.memory_recall_enabled ? th.green : th.muted);
   draw_kpi(Rect{x + kpi_w + kGap, y, kpi_w, kKpiH}, "Saved notes", std::to_string(snap.notes.size()), th.text);
@@ -1258,7 +1287,8 @@ void render_page_storage(UiCtx& ctx,
   draw_section_label(ctx, x, y, "STATE DATABASES & PREFERENCES");
 
   const float col0 = x;
-  const float col1 = x + 186.0F;
+  const float col0_w = std::round(std::clamp(w * 0.34F, 110.0F, 186.0F));
+  const float col1 = x + col0_w;
   constexpr float kHdrH = 24.0F;
   ctx.atlas.draw_text_centered_y(ctx.dl, col0, y, kHdrH, "Store", type::meta, th.muted, FontStyle::semibold);
   ctx.atlas.draw_text_centered_y(ctx.dl, col1, y, kHdrH, "File", type::meta, th.muted, FontStyle::semibold);
@@ -1271,7 +1301,7 @@ void render_page_storage(UiCtx& ctx,
   constexpr float kRowH = 36.0F;
   for (const StorageFileInfo& f : s.storage_files) {
     total_bytes += f.size_bytes;
-    ctx.atlas.draw_text_centered_y(ctx.dl, col0, y, kRowH, f.label, type::ui, th.text, FontStyle::medium, 176.0F, true);
+    ctx.atlas.draw_text_centered_y(ctx.dl, col0, y, kRowH, f.label, type::ui, th.text, FontStyle::medium, std::max(40.0F, col0_w - 10.0F), true);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    col1,
                                    y,
@@ -1280,7 +1310,7 @@ void render_page_storage(UiCtx& ctx,
                                    type::code,
                                    th.subtext,
                                    FontStyle::mono,
-                                   std::max(40.0F, w - 186.0F - 96.0F),
+                                   std::max(40.0F, w - col0_w - 78.0F),
                                    true);
     const std::string sz_str = f.exists ? format_bytes(f.size_bytes) : std::string{"—"};
     const float sz_w = ctx.atlas.measure_text(sz_str, type::code, FontStyle::mono);
@@ -1382,13 +1412,15 @@ void render_page_about(UiCtx& ctx,
   const Rect brand{hero.x + 14.0F, hero.center_y() - 17.0F, 34.0F, 34.0F};
   ctx.dl.rect(brand, 9.0F, th.accent);
   ctx.dl.ring(brand.center_x(), brand.center_y(), 9.2F, 3.2F, th.on_accent);
-  ctx.atlas.draw_text(ctx.dl, hero.x + 60.0F, hero.y + 13.0F, "Orangutan Desktop", type::title, th.text, FontStyle::semibold);
-  ctx.atlas.draw_text(ctx.dl,
-                      hero.x + 60.0F,
-                      hero.y + 37.0F,
-                      "Pure C++26 · Vulkan 1.0 SDF Renderer · HarfBuzz + FreeType2 · SQLite FTS5",
-                      type::label,
-                      th.muted);
+  const float hero_text_w = std::max(60.0F, hero.w - 74.0F);
+  ctx.atlas.draw_text_ellipsis(ctx.dl, hero.x + 60.0F, hero.y + 13.0F, hero_text_w, "Orangutan Desktop", type::title, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               hero.x + 60.0F,
+                               hero.y + 37.0F,
+                               hero_text_w,
+                               "Pure C++26 · Vulkan 1.0 SDF Renderer · HarfBuzz + FreeType2 · SQLite FTS5",
+                               type::label,
+                               th.muted);
   y += hero.h + 16.0F;
 
   const float diag_hl = row_highlight_alpha(state, "diagnostics");
@@ -1425,21 +1457,21 @@ void render_page_about(UiCtx& ctx,
   }};
 
   constexpr float kRowH = 34.0F;
-  constexpr float kKeyW = 160.0F;
+  const float key_w = std::round(std::clamp(w * 0.36F, 118.0F, 160.0F));
   for (std::size_t i = 0U; i < rows.size(); ++i) {
     if (i > 0U) {
       ctx.dl.divider(x, y, w, th.line_soft, 1.0F);
     }
-    ctx.atlas.draw_text_centered_y(ctx.dl, x, y, kRowH, rows[i].key, type::label, th.subtext, FontStyle::medium);
+    ctx.atlas.draw_text_centered_y(ctx.dl, x, y, kRowH, rows[i].key, type::label, th.subtext, FontStyle::medium, std::max(60.0F, key_w - 8.0F), true);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   x + kKeyW,
+                                   x + key_w,
                                    y,
                                    kRowH,
                                    rows[i].val,
                                    type::code,
                                    th.text,
                                    FontStyle::mono,
-                                   std::max(60.0F, w - kKeyW),
+                                   std::max(60.0F, w - key_w),
                                    true);
     y += kRowH;
   }
@@ -1459,16 +1491,16 @@ void render_page_about(UiCtx& ctx,
 
   const Rect chart_card{x, y, w, 96.0F};
   draw_card(ctx, chart_card, 10.0F, false);
-  ctx.atlas.draw_text(ctx.dl, chart_card.x + 14.0F, chart_card.y + 10.0F, "FRAME TIME (LAST 120 FRAMES)", type::meta, th.muted, FontStyle::semibold);
-
   const std::string stats_str = cbs.recent_frame_times_ms.empty()
-                                    ? std::string{"Idle / offscreen capture"}
-                                    : std::format("p50 {:.2f} ms  ·  p95 {:.2f} ms  ·  max {:.2f} ms",
+                                    ? std::string{"Idle / offscreen"}
+                                    : std::format("p50 {:.2f} ms · p95 {:.2f} ms · max {:.2f} ms",
                                                   static_cast<double>(p50),
                                                   static_cast<double>(p95),
                                                   static_cast<double>(max_ms));
-  const float sw = ctx.atlas.measure_text(stats_str, type::meta, FontStyle::mono);
-  ctx.atlas.draw_text(ctx.dl, chart_card.x + chart_card.w - 14.0F - sw, chart_card.y + 10.0F, stats_str, type::meta, th.subtext, FontStyle::mono);
+  const float sw = std::min(chart_card.w * 0.52F, ctx.atlas.measure_text(stats_str, type::meta, FontStyle::mono));
+  const float hdr_title_max = std::max(60.0F, chart_card.w - 28.0F - sw - 10.0F);
+  ctx.atlas.draw_text_ellipsis(ctx.dl, chart_card.x + 14.0F, chart_card.y + 10.0F, hdr_title_max, "FRAME TIME (LAST 120 FRAMES)", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text_ellipsis(ctx.dl, chart_card.x + chart_card.w - 14.0F - sw, chart_card.y + 10.0F, sw, stats_str, type::meta, th.subtext, FontStyle::mono);
 
   const Rect plot{chart_card.x + 14.0F, chart_card.y + 32.0F, chart_card.w - 28.0F, 50.0F};
   ctx.dl.rect(plot, 6.0F, th.panel, th.line_soft, 1.0F);
@@ -1583,8 +1615,10 @@ void render_settings_sheet(UiCtx& ctx,
         CursorKind::arrow);
   }
 
-  const float sheet_w = std::min(960.0F, std::max(540.0F, ctx.logical_w - 64.0F));
-  const float sheet_h = std::min(640.0F, std::max(400.0F, ctx.logical_h - 64.0F));
+  const float margin_x = ctx.logical_w >= 860.0F ? 64.0F : 24.0F;
+  const float margin_y = ctx.logical_h >= 620.0F ? 64.0F : 24.0F;
+  const float sheet_w = std::min(960.0F, std::max(320.0F, ctx.logical_w - margin_x));
+  const float sheet_h = std::min(640.0F, std::max(320.0F, ctx.logical_h - margin_y));
   const float sheet_x = std::round((ctx.logical_w - sheet_w) * 0.5F);
   const float sheet_y = std::round((ctx.logical_h - sheet_h) * 0.5F + (1.0F - open_t) * 12.0F);
   const Rect sheet{sheet_x, sheet_y, sheet_w, sheet_h};
@@ -1599,8 +1633,8 @@ void render_settings_sheet(UiCtx& ctx,
     ctx.add_hit(sheet, {}, CursorKind::arrow);
   }
 
-  // Left navigation sidebar (224px) + Right content pane
-  const float sidebar_w = sheet.w >= 720.0F ? 224.0F : 188.0F;
+  // Left navigation sidebar (fluid width 168..224px, clipped & scrollable on short windows) + Right content pane
+  const float sidebar_w = sheet.w >= 760.0F ? 224.0F : (sheet.w >= 620.0F ? 192.0F : 168.0F);
   const Rect sidebar{sheet.x + 1.0F, sheet.y + 1.0F, sidebar_w, sheet.h - 2.0F};
   const Rect content{sidebar.x + sidebar.w + 1.0F, sheet.y + 1.0F, std::max(0.0F, sheet.w - sidebar.w - 3.0F), sheet.h - 2.0F};
 
@@ -1608,7 +1642,7 @@ void render_settings_sheet(UiCtx& ctx,
   ctx.dl.vdivider(sidebar.x + sidebar.w, sheet.y + 1.0F, sheet.h - 2.0F, th.line, 1.0F);
 
   // Search box at top of left sidebar
-  const Rect search_rect{sidebar.x + 12.0F, sidebar.y + 12.0F, sidebar.w - 24.0F, 30.0F};
+  const Rect search_rect{sidebar.x + 10.0F, sidebar.y + 10.0F, sidebar.w - 20.0F, 30.0F};
   draw_search_input(ctx,
                     search_rect,
                     state.search_editor,
@@ -1624,53 +1658,67 @@ void render_settings_sheet(UiCtx& ctx,
   const std::string query = trim_copy(state.search_editor.text());
   const bool searching = !query.empty();
 
-  // 3-group × 9-page sidebar navigation with spring-gliding active pill
-  constexpr float kNavRowH = 30.0F;
+  // 3-group × 9-page sidebar navigation with spring-gliding active pill inside a clipped scroll viewport
+  const bool compact_h = sheet.h < 500.0F;
+  const float nav_row_h = compact_h ? 27.0F : 30.0F;
+  const float group_hdr_h = compact_h ? 17.0F : 20.0F;
+  const float group_gap = compact_h ? 7.0F : 10.0F;
   constexpr float kNavInset = 8.0F;
   constexpr float kNavR = concentric_radius(kRadius, kNavInset);
-  const float nav_origin_y = search_rect.y + search_rect.h + 14.0F;
 
   // Precompute local row Y offsets so the active selection pill springs cleanly between pages.
   std::array<float, kSettingsPages.size()> row_local_ys{};
   float active_local_y = 0.0F;
-  float ny_calc = 0.0F;
+  float ny_calc = 4.0F;
   std::optional<SettingsGroup> calc_group;
   for (std::size_t i = 0U; i < kSettingsPages.size(); ++i) {
     const SettingsPageSpec& pspec = kSettingsPages[i];
     if (!calc_group.has_value() || *calc_group != pspec.group) {
       if (calc_group.has_value()) {
-        ny_calc += 10.0F;
+        ny_calc += group_gap;
       }
       calc_group = pspec.group;
-      ny_calc += 20.0F;
+      ny_calc += group_hdr_h;
     }
     row_local_ys[i] = ny_calc;
     if (state.active_page == pspec.page) {
       active_local_y = ny_calc;
     }
-    ny_calc += kNavRowH + 2.0F;
+    ny_calc += nav_row_h + 2.0F;
   }
+  const float nav_total_h = ny_calc + 8.0F;
+
+  const float nav_vp_top = search_rect.y + search_rect.h + 8.0F;
+  const bool show_footer = (sidebar.y + sidebar.h - nav_vp_top) >= nav_total_h + 32.0F;
+  const float footer_reserve = show_footer ? 34.0F : 6.0F;
+  const Rect nav_vp{sidebar.x, nav_vp_top, sidebar.w, std::max(40.0F, sidebar.y + sidebar.h - nav_vp_top - footer_reserve)};
+
+  state.sidebar_scroll.set_bounds(nav_total_h, nav_vp.h);
+  state.sidebar_scroll.step(ctx.dt_sec);
+
+  ctx.push_clip(nav_vp);
+  const float nav_origin_y = nav_vp.y - state.sidebar_scroll.scroll_y;
 
   if (!searching) {
     const float spring_local_y = ctx.spring(widget_id("settings.nav.sel_y"), active_local_y, kSpringSnappy);
-    const Rect pill{sidebar.x + kNavInset, nav_origin_y + spring_local_y, sidebar.w - kNavInset * 2.0F, kNavRowH};
+    const Rect pill{sidebar.x + kNavInset, nav_origin_y + spring_local_y, sidebar.w - kNavInset * 2.0F, nav_row_h};
     ctx.dl.rect(pill, kNavR, th.selected, th.accent_line.with_alpha(th.dark ? 0.55F : 0.45F), 1.0F);
   }
 
-  float ny = nav_origin_y;
+  float ny = nav_origin_y + 4.0F;
   std::optional<SettingsGroup> last_group;
   for (std::size_t i = 0U; i < kSettingsPages.size(); ++i) {
     const SettingsPageSpec& pspec = kSettingsPages[i];
     if (!last_group.has_value() || *last_group != pspec.group) {
       if (last_group.has_value()) {
-        ny += 10.0F;
+        ny += group_gap;
       }
       last_group = pspec.group;
-      ctx.atlas.draw_text(ctx.dl, sidebar.x + 16.0F, ny, group_label(pspec.group), type::meta, th.muted, FontStyle::semibold);
-      ny += 20.0F;
+      ctx.atlas.draw_text(ctx.dl, sidebar.x + 14.0F, ny, group_label(pspec.group), type::meta, th.muted, FontStyle::semibold);
+      ny += group_hdr_h;
     }
 
-    const Rect row{sidebar.x + kNavInset, nav_origin_y + row_local_ys[i], sidebar.w - kNavInset * 2.0F, kNavRowH};
+    const Rect row{sidebar.x + kNavInset, nav_origin_y + row_local_ys[i], sidebar.w - kNavInset * 2.0F, nav_row_h};
     const bool active = !searching && (state.active_page == pspec.page);
     const bool hov = is_open && ctx.is_hovered(row);
     const float hov_t = ctx.smooth(widget_id("settings.nav.hov", static_cast<std::uint64_t>(pspec.page)),
@@ -1682,47 +1730,72 @@ void render_settings_sheet(UiCtx& ctx,
 
     const Color icon_col = active ? th.accent : lerp_color(th.muted, th.text, hov_t);
     const Color text_col = active ? th.selected_text : lerp_color(th.subtext, th.text, hov_t);
-    ctx.dl.icon(pspec.icon, row.x + 14.0F, row.center_y(), 13.5F, icon_col);
+    ctx.dl.icon(pspec.icon, row.x + 13.0F, row.center_y(), 13.5F, icon_col);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   row.x + 30.0F,
+                                   row.x + 28.0F,
                                    row.y,
                                    row.h,
                                    pspec.title,
                                    type::ui,
                                    text_col,
                                    active ? FontStyle::semibold : FontStyle::medium,
-                                   std::max(40.0F, row.w - 36.0F),
+                                   std::max(40.0F, row.w - 34.0F),
                                    true);
 
     if (is_open) {
       ctx.add_hit(
           row,
-          [&state, page = pspec.page]() {
+          [&state, motion = ctx.motion, page = pspec.page]() {
             state.search_editor.clear();
             state.model_dropdown_open = false;
             if (state.active_page != page) {
               state.active_page = page;
               state.body_scroll.scroll_to(0.0F, true);
+              if (motion != nullptr) {
+                motion->snap_spring(kSettingsPageEnterId, 0.0F);
+              }
             }
           },
           CursorKind::pointer);
     }
-    ny += kNavRowH + 2.0F;
+    ny += nav_row_h + 2.0F;
+  }
+  ctx.pop_clip();
+
+  if (is_open && state.sidebar_scroll.can_scroll()) {
+    ctx.register_scroll_region(nav_vp, &state.sidebar_scroll);
+    draw_scrollbar(ctx, nav_vp, state.sidebar_scroll, kSettingsSidebarScrollId);
   }
 
-  // Quiet footer hint in sidebar
-  const float foot_y = sidebar.y + sidebar.h - 28.0F;
-  if (foot_y > ny + 10.0F) {
+  // Quiet footer hint in sidebar when vertical space permits
+  if (show_footer) {
+    const float foot_y = sidebar.y + sidebar.h - 26.0F;
     ctx.dl.divider(sidebar.x + 12.0F, foot_y - 8.0F, sidebar.w - 24.0F, th.line_soft, 1.0F);
-    ctx.atlas.draw_text(ctx.dl, sidebar.x + 16.0F, foot_y, "Ctrl+, toggle · Esc close", type::meta, th.muted);
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 sidebar.x + 14.0F,
+                                 foot_y,
+                                 sidebar.w - 28.0F,
+                                 "Ctrl+, toggle · Esc close",
+                                 type::meta,
+                                 th.muted);
   }
 
-  // Right content header (52px)
-  constexpr float kHdrH = 52.0F;
-  const Rect hdr{content.x, content.y, content.w, kHdrH};
+  // Right content header (48px on compact sheets, 52px on standard)
+  const float hdr_h = compact_h ? 46.0F : 52.0F;
+  const float pad_x = sheet.w >= 720.0F ? 28.0F : 18.0F;
+  const Rect hdr{content.x, content.y, content.w, hdr_h};
   const SettingsPageSpec& cur_spec = settings_page_spec(state.active_page);
   const std::string_view hdr_title = searching ? std::string_view{"Search results"} : cur_spec.title;
-  ctx.atlas.draw_text_centered_y(ctx.dl, hdr.x + 28.0F, hdr.y, hdr.h, hdr_title, type::title, th.text, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 hdr.x + pad_x,
+                                 hdr.y,
+                                 hdr.h,
+                                 hdr_title,
+                                 type::title,
+                                 th.text,
+                                 FontStyle::semibold,
+                                 std::max(60.0F, hdr.w - pad_x - 48.0F),
+                                 true);
 
   const Rect close_btn{hdr.x + hdr.w - 40.0F, hdr.center_y() - 14.0F, 28.0F, 28.0F};
   draw_icon_button(
@@ -1742,16 +1815,22 @@ void render_settings_sheet(UiCtx& ctx,
       widget_id("settings.close"));
   ctx.dl.divider(hdr.x, hdr.y + hdr.h - 1.0F, hdr.w, th.line, 1.0F);
 
-  // Scrollable content body
-  const Rect body_vp{content.x, hdr.y + hdr.h, content.w, std::max(0.0F, content.h - kHdrH)};
+  // Scrollable content body with subtle spring settle on page switches
+  const Rect body_vp{content.x, hdr.y + hdr.h, content.w, std::max(0.0F, content.h - hdr_h)};
   state.body_scroll.step(ctx.dt_sec);
   ctx.push_clip(body_vp);
 
-  constexpr float kPadX = 28.0F;
-  const float col_x = body_vp.x + kPadX;
-  const float col_w = std::max(200.0F, body_vp.w - kPadX * 2.0F - 10.0F);
-  float y = body_vp.y + 18.0F - state.body_scroll.scroll_y;
-  const float start_y = y;
+  const float page_enter_t = std::clamp(ctx.spring(kSettingsPageEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float page_dy = (1.0F - page_enter_t) * 5.0F;
+  const float body_base_op = ctx.dl.opacity();
+  if (page_enter_t < 0.999F) {
+    ctx.dl.set_opacity(body_base_op * (0.55F + 0.45F * page_enter_t));
+  }
+
+  const float col_x = body_vp.x + pad_x;
+  const float col_w = std::max(180.0F, body_vp.w - pad_x * 2.0F - 10.0F);
+  float y = body_vp.y + (compact_h ? 14.0F : 18.0F) + page_dy - state.body_scroll.scroll_y;
+  const float start_y = y - page_dy;
 
   Rect model_anchor{};
   if (searching) {
@@ -1789,6 +1868,7 @@ void render_settings_sheet(UiCtx& ctx,
   }
 
   y += 24.0F;
+  ctx.dl.set_opacity(body_base_op);
   ctx.pop_clip();
 
   state.body_scroll.set_bounds(y - start_y + 18.0F, body_vp.h);

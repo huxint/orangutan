@@ -108,6 +108,7 @@ struct ScrollState {
   bool pinned_to_bottom{false};
   float hover_alpha{0.0F};
   float velocity_y{0.0F};
+  float last_viewport_h{0.0F};
 
   void set_bounds(float content_height, float viewport_height) noexcept;
   void scroll_by(float delta_y) noexcept;

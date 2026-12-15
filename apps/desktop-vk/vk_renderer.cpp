@@ -25,6 +25,10 @@ struct PushConstants {
   float height;
   float target_is_srgb;
   float dpr;
+  float corner_radius_px;
+  float mask_pass;
+  float pad0;
+  float pad1;
 };
 
 [[nodiscard]] bool
@@ -826,9 +830,37 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
   gpci.subpass = 0;
 
   const VkResult pipe_res = vk_.create_graphics_pipelines(device_, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeline_);
+  VkResult mask_pipe_res = VK_SUCCESS;
+  if (pipe_res == VK_SUCCESS && alpha_mode_ != CompositeAlphaMode::opaque) {
+    VkPipelineColorBlendAttachmentState mask_cba{};
+    mask_cba.blendEnable = VK_TRUE;
+    mask_cba.colorBlendOp = VK_BLEND_OP_ADD;
+    mask_cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    if (alpha_mode_ == CompositeAlphaMode::pre_multiplied) {
+      // Exact premultiplied window corner cutout: (dst.rgb, dst.a) *= winMask
+      mask_cba.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+      mask_cba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      mask_cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      mask_cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      mask_cba.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    } else {
+      // Exact straight/post-multiplied window corner cutout: dst.rgb unchanged, dst.a *= winMask
+      mask_cba.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+      mask_cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+      mask_cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      mask_cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      mask_cba.colorWriteMask = VK_COLOR_COMPONENT_A_BIT;
+    }
+    VkPipelineColorBlendStateCreateInfo mask_cb = cb;
+    mask_cb.pAttachments = &mask_cba;
+    VkGraphicsPipelineCreateInfo mask_gpci = gpci;
+    mask_gpci.pColorBlendState = &mask_cb;
+    mask_pipe_res = vk_.create_graphics_pipelines(device_, VK_NULL_HANDLE, 1, &mask_gpci, nullptr, &mask_pipeline_);
+  }
   vk_.destroy_shader_module(device_, vert_mod, nullptr);
   vk_.destroy_shader_module(device_, frag_mod, nullptr);
-  if (pipe_res != VK_SUCCESS) {
+  if (pipe_res != VK_SUCCESS || mask_pipe_res != VK_SUCCESS) {
     err = "failed to create Vulkan graphics pipeline";
     return false;
   }
@@ -946,6 +978,26 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
     img_count = caps.maxImageCount;
   }
 
+  using CompositeAlphaBit = decltype(VkSwapchainCreateInfoKHR::compositeAlpha);
+  CompositeAlphaBit composite_alpha = static_cast<CompositeAlphaBit>(VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR);
+  CompositeAlphaMode chosen_alpha_mode = CompositeAlphaMode::opaque;
+  if (window_transparency_requested_) {
+    if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U) {
+      composite_alpha = static_cast<CompositeAlphaBit>(VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR);
+      chosen_alpha_mode = CompositeAlphaMode::pre_multiplied;
+    } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0U) {
+      composite_alpha = static_cast<CompositeAlphaBit>(VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR);
+      chosen_alpha_mode = CompositeAlphaMode::post_multiplied;
+    } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0U) {
+      composite_alpha = static_cast<CompositeAlphaBit>(VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR);
+      chosen_alpha_mode = CompositeAlphaMode::pre_multiplied;
+    }
+  }
+  alpha_mode_ = chosen_alpha_mode;
+
+  destroy_swapchain_attachments();
+  VkSwapchainKHR old_swapchain = swapchain_;
+
   VkSwapchainCreateInfoKHR sci{};
   sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
   sci.surface = surface_;
@@ -957,14 +1009,22 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
   sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   sci.preTransform = caps.currentTransform;
-  sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  sci.compositeAlpha = composite_alpha;
   sci.presentMode = present_mode;
   sci.clipped = VK_TRUE;
+  sci.oldSwapchain = old_swapchain;
 
-  if (vk_.create_swapchain_khr(device_, &sci, nullptr, &swapchain_) != VK_SUCCESS) {
+  VkSwapchainKHR new_swapchain{VK_NULL_HANDLE};
+  const VkResult sc_res = vk_.create_swapchain_khr(device_, &sci, nullptr, &new_swapchain);
+  if (old_swapchain != VK_NULL_HANDLE) {
+    vk_.destroy_swapchain_khr(device_, old_swapchain, nullptr);
+    swapchain_ = VK_NULL_HANDLE;
+  }
+  if (sc_res != VK_SUCCESS) {
     err = "failed to create Vulkan swapchain";
     return false;
   }
+  swapchain_ = new_swapchain;
 
   std::uint32_t sc_count = 0;
   vk_.get_swapchain_images_khr(device_, swapchain_, &sc_count, nullptr);
@@ -1018,7 +1078,7 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
   return true;
 }
 
-void VkRenderer::destroy_swapchain() {
+void VkRenderer::destroy_swapchain_attachments() {
   if (device_ == VK_NULL_HANDLE) {
     return;
   }
@@ -1041,10 +1101,26 @@ void VkRenderer::destroy_swapchain() {
   }
   swapchain_views_.clear();
   swapchain_images_.clear();
+}
+
+void VkRenderer::destroy_swapchain() {
+  if (device_ == VK_NULL_HANDLE) {
+    return;
+  }
+  destroy_swapchain_attachments();
   if (swapchain_ != VK_NULL_HANDLE) {
     vk_.destroy_swapchain_khr(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
   }
+}
+
+bool VkRenderer::recreate_swapchain(std::uint32_t w, std::uint32_t h) {
+  if (offscreen_ || device_ == VK_NULL_HANDLE || w == 0U || h == 0U) {
+    return false;
+  }
+  vk_.device_wait_idle(device_);
+  std::string err;
+  return create_swapchain(w, h, err);
 }
 
 bool VkRenderer::create_offscreen_target(std::uint32_t w, std::uint32_t h, std::string& err) {
@@ -1095,6 +1171,7 @@ bool VkRenderer::create_offscreen_target(std::uint32_t w, std::uint32_t h, std::
     return false;
   }
 
+  alpha_mode_ = CompositeAlphaMode::post_multiplied;
   if (!create_core_resources(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, err)) {
     return false;
   }
@@ -1124,9 +1201,13 @@ bool VkRenderer::create_offscreen_target(std::uint32_t w, std::uint32_t h, std::
   return true;
 }
 
-bool VkRenderer::init_window(SDL_Window* window, bool enable_validation, std::string& error_out) {
+bool VkRenderer::init_window(SDL_Window* window,
+                             bool enable_validation,
+                             std::string& error_out,
+                             bool enable_transparency) {
   offscreen_ = false;
   window_ = window;
+  window_transparency_requested_ = enable_transparency;
 
   auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
   if (!load_global_api(gipa, error_out)) {
@@ -1270,27 +1351,34 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
 }
 
 void VkRenderer::on_resize(std::uint32_t width, std::uint32_t height) {
-  if (width > 0 && height > 0) {
-    extent_ = VkExtent2D{width, height};
+  if (width > 0U && height > 0U &&
+      (swapchain_ == VK_NULL_HANDLE || width != extent_.width || height != extent_.height)) {
     swapchain_dirty_ = true;
   }
+}
+
+bool VkRenderer::sync_swapchain(std::uint32_t width, std::uint32_t height) {
+  if (offscreen_ || device_ == VK_NULL_HANDLE || width == 0U || height == 0U) {
+    return false;
+  }
+  if (!swapchain_dirty_ && swapchain_ != VK_NULL_HANDLE && width == extent_.width && height == extent_.height) {
+    return true;
+  }
+  return recreate_swapchain(width, height);
 }
 
 bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color) {
   if (offscreen_ || device_ == VK_NULL_HANDLE) {
     return false;
   }
-  if (swapchain_dirty_) {
-    vk_.device_wait_idle(device_);
-    destroy_swapchain();
-    std::string err;
-    int pw = 1280;
-    int ph = 820;
+  if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE) {
+    int pw = 0;
+    int ph = 0;
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
     if (pw <= 0 || ph <= 0) {
       return true;
     }
-    if (!create_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph), err)) {
+    if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
       return false;
     }
   }
@@ -1307,18 +1395,32 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   }
 
   std::uint32_t img_index = 0;
-  const VkResult acq = vk_.acquire_next_image_khr(device_,
-                                                  swapchain_,
-                                                  std::numeric_limits<std::uint64_t>::max(),
-                                                  f.image_available,
-                                                  VK_NULL_HANDLE,
-                                                  &img_index);
+  VkResult acq = vk_.acquire_next_image_khr(device_,
+                                            swapchain_,
+                                            std::numeric_limits<std::uint64_t>::max(),
+                                            f.image_available,
+                                            VK_NULL_HANDLE,
+                                            &img_index);
   if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-    swapchain_dirty_ = true;
-    return true;
+    int pw = 0;
+    int ph = 0;
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+    if (pw <= 0 || ph <= 0) {
+      return true;
+    }
+    if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
+      return false;
+    }
+    acq = vk_.acquire_next_image_khr(device_,
+                                     swapchain_,
+                                     std::numeric_limits<std::uint64_t>::max(),
+                                     f.image_available,
+                                     VK_NULL_HANDLE,
+                                     &img_index);
   }
   if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
-    return false;
+    swapchain_dirty_ = true;
+    return acq == VK_ERROR_OUT_OF_DATE_KHR;
   }
 
   const auto& insts = dl.instances();
@@ -1356,8 +1458,13 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   rpbi.pClearValues = &clear;
 
   vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-  if (count > 0) {
-    vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+  const float corner_r_px = dl.window_corner_radius_px();
+  const bool apply_corner_mask = (corner_r_px > 0.5F && mask_pipeline_ != VK_NULL_HANDLE);
+  if (count > 0 || apply_corner_mask) {
+    const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
+    const VkRect2D sc{{0, 0}, extent_};
+    vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
+    vk_.cmd_set_scissor(f.cmd, 0, 1, &sc);
     vk_.cmd_bind_descriptor_sets(f.cmd,
                                  VK_PIPELINE_BIND_POINT_GRAPHICS,
                                  pipeline_layout_,
@@ -1366,23 +1473,46 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
                                  &f.desc_set,
                                  0,
                                  nullptr);
-    const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
-    const VkRect2D sc{{0, 0}, extent_};
-    vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
-    vk_.cmd_set_scissor(f.cmd, 0, 1, &sc);
-    const PushConstants pc{
-        static_cast<float>(extent_.width),
-        static_cast<float>(extent_.height),
-        target_is_srgb_ ? 1.0F : 0.0F,
-        dl.dpr(),
-    };
-    vk_.cmd_push_constants(f.cmd,
-                           pipeline_layout_,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0,
-                           sizeof(pc),
-                           &pc);
-    vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
+    if (count > 0) {
+      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+      const PushConstants pc{
+          static_cast<float>(extent_.width),
+          static_cast<float>(extent_.height),
+          target_is_srgb_ ? 1.0F : 0.0F,
+          dl.dpr(),
+          0.0F,
+          0.0F,
+          0.0F,
+          0.0F,
+      };
+      vk_.cmd_push_constants(f.cmd,
+                             pipeline_layout_,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0,
+                             sizeof(pc),
+                             &pc);
+      vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
+    }
+    if (apply_corner_mask) {
+      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mask_pipeline_);
+      const PushConstants mask_pc{
+          static_cast<float>(extent_.width),
+          static_cast<float>(extent_.height),
+          target_is_srgb_ ? 1.0F : 0.0F,
+          dl.dpr(),
+          corner_r_px,
+          1.0F,
+          0.0F,
+          0.0F,
+      };
+      vk_.cmd_push_constants(f.cmd,
+                             pipeline_layout_,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0,
+                             sizeof(mask_pc),
+                             &mask_pc);
+      vk_.cmd_draw(f.cmd, 6U, 1U, 0U, 0U);
+    }
   }
   vk_.cmd_end_render_pass(f.cmd);
   vk_.end_command_buffer(f.cmd);
@@ -1410,8 +1540,16 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &img_index;
   const VkResult pres = vk_.queue_present_khr(graphics_queue_, &pi);
-  if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
+  if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
     swapchain_dirty_ = true;
+  } else if (pres == VK_SUBOPTIMAL_KHR) {
+    int pw = 0;
+    int ph = 0;
+    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+    if (pw > 0 && ph > 0 &&
+        (static_cast<std::uint32_t>(pw) != extent_.width || static_cast<std::uint32_t>(ph) != extent_.height)) {
+      swapchain_dirty_ = true;
+    }
   }
 
   frame_index_ = (frame_index_ + 1U) % kFramesInFlight;
@@ -1472,8 +1610,13 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl,
   rpbi.pClearValues = &clear;
 
   vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-  if (count > 0) {
-    vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+  const float corner_r_px = dl.window_corner_radius_px();
+  const bool apply_corner_mask = (corner_r_px > 0.5F && mask_pipeline_ != VK_NULL_HANDLE);
+  if (count > 0 || apply_corner_mask) {
+    const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
+    const VkRect2D sc{{0, 0}, extent_};
+    vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
+    vk_.cmd_set_scissor(f.cmd, 0, 1, &sc);
     vk_.cmd_bind_descriptor_sets(f.cmd,
                                  VK_PIPELINE_BIND_POINT_GRAPHICS,
                                  pipeline_layout_,
@@ -1482,23 +1625,46 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl,
                                  &f.desc_set,
                                  0,
                                  nullptr);
-    const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
-    const VkRect2D sc{{0, 0}, extent_};
-    vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
-    vk_.cmd_set_scissor(f.cmd, 0, 1, &sc);
-    const PushConstants pc{
-        static_cast<float>(extent_.width),
-        static_cast<float>(extent_.height),
-        0.0F,
-        dl.dpr(),
-    };
-    vk_.cmd_push_constants(f.cmd,
-                           pipeline_layout_,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0,
-                           sizeof(pc),
-                           &pc);
-    vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
+    if (count > 0) {
+      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+      const PushConstants pc{
+          static_cast<float>(extent_.width),
+          static_cast<float>(extent_.height),
+          0.0F,
+          dl.dpr(),
+          0.0F,
+          0.0F,
+          0.0F,
+          0.0F,
+      };
+      vk_.cmd_push_constants(f.cmd,
+                             pipeline_layout_,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0,
+                             sizeof(pc),
+                             &pc);
+      vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
+    }
+    if (apply_corner_mask) {
+      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mask_pipeline_);
+      const PushConstants mask_pc{
+          static_cast<float>(extent_.width),
+          static_cast<float>(extent_.height),
+          0.0F,
+          dl.dpr(),
+          corner_r_px,
+          1.0F,
+          0.0F,
+          0.0F,
+      };
+      vk_.cmd_push_constants(f.cmd,
+                             pipeline_layout_,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0,
+                             sizeof(mask_pc),
+                             &mask_pc);
+      vk_.cmd_draw(f.cmd, 6U, 1U, 0U, 0U);
+    }
   }
   vk_.cmd_end_render_pass(f.cmd);
 
@@ -1598,6 +1764,10 @@ void VkRenderer::shutdown() {
     if (cmd_pool_ != VK_NULL_HANDLE) {
       vk_.destroy_command_pool(device_, cmd_pool_, nullptr);
       cmd_pool_ = VK_NULL_HANDLE;
+    }
+    if (mask_pipeline_ != VK_NULL_HANDLE) {
+      vk_.destroy_pipeline(device_, mask_pipeline_, nullptr);
+      mask_pipeline_ = VK_NULL_HANDLE;
     }
     if (pipeline_ != VK_NULL_HANDLE) {
       vk_.destroy_pipeline(device_, pipeline_, nullptr);

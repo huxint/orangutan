@@ -74,6 +74,7 @@ struct UiConfig {
   bool system_dark{false};
   bool animate_companions{true};
   bool persist_preferences{false};
+  bool window_transparent{true};
   DesktopPreferences initial_prefs{};
   NavView initial_view{NavView::chat};
   bool inspector_visible{true};
@@ -143,12 +144,14 @@ public:
   /// Wire host OS external URL opener for clickable Markdown links.
   void set_open_url_callback(std::function<void(std::string_view)> on_open_url);
 
-  // Input events (logical points, origin top-left).
+  // Input & host window state events (logical points, origin top-left).
   void on_mouse_move(float x, float y);
   void on_mouse_down(float x, float y);
   void on_mouse_up(float x, float y);
+  void on_mouse_leave() noexcept;
   void on_mouse_wheel(float dy, float dx = 0.0F);
   void on_modifiers_changed(bool shift_down) noexcept;
+  void on_window_focus_changed(bool focused) noexcept;
   void on_key_down(const KeyEvent& ev);
   void on_text_input(std::string_view utf8);
   void on_text_editing(std::string_view composition);
@@ -177,9 +180,29 @@ private:
     std::function<void()> action{};
   };
 
+  enum class OverlayDrawer : std::uint8_t {
+    none = 0,
+    sidebar,
+    inspector,
+  };
+
   [[nodiscard]] bool modal_open() const noexcept {
     return palette_open_ || settings_open_;
   }
+  [[nodiscard]] bool sidebar_is_docked(WindowSizeClass sc) const noexcept {
+    return sc != WindowSizeClass::compact && sidebar_visible_;
+  }
+  [[nodiscard]] bool inspector_is_docked(WindowSizeClass sc) const noexcept {
+    return sc == WindowSizeClass::expanded && inspector_visible_;
+  }
+  [[nodiscard]] bool sidebar_effectively_open() const noexcept {
+    return sidebar_is_docked(size_class_) || active_drawer_ == OverlayDrawer::sidebar;
+  }
+  [[nodiscard]] bool inspector_effectively_open() const noexcept {
+    return inspector_is_docked(size_class_) || active_drawer_ == OverlayDrawer::inspector;
+  }
+  void toggle_sidebar() noexcept;
+  void toggle_inspector() noexcept;
   [[nodiscard]] TextEditor* active_editor_ptr() noexcept;
   [[nodiscard]] bool is_window_maximized() const noexcept;
   [[nodiscard]] std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap, std::string_view query);
@@ -222,6 +245,12 @@ private:
   bool inspector_visible_{true};
   float sidebar_width_{kSidebarWidth};
   float inspector_width_{kInspectorWidth};
+  bool window_transparent_{true};
+  bool window_focused_{true};
+  bool layout_initialized_{false};
+  WindowSizeClass size_class_{WindowSizeClass::expanded};
+  OverlayDrawer active_drawer_{OverlayDrawer::none};
+  OverlayDrawer rendered_drawer_{OverlayDrawer::none};
   int last_rail_slot_{-1};
   float last_rail_height_{0.0F};
 

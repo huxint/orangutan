@@ -1050,11 +1050,12 @@ void draw_quick_prompt_popover(UiCtx& ctx,
   constexpr float kPopR = 12.0F;
   constexpr float kRowH = 38.0F;
   constexpr float kHeaderH = 30.0F;
+  const float pop_w = std::min(kPopW, std::max(200.0F, area.w - 24.0F));
   const float pop_h = kHeaderH + static_cast<float>(kQuickPrompts.size()) * kRowH + 12.0F;
   const float px = std::round(
-      std::clamp(plus_btn_rect.x, area.x + 12.0F, std::max(area.x + 12.0F, area.x + area.w - kPopW - 12.0F)));
-  const float base_py = std::max(area.y + 12.0F, plus_btn_rect.y - pop_h - 10.0F);
-  const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), kPopW, pop_h};
+      std::clamp(plus_btn_rect.x, area.x + 12.0F, std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
+  const float base_py = std::max(kTitlebarHeight + 8.0F, plus_btn_rect.y - pop_h - 10.0F);
+  const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
   ctx.dl.set_opacity(prev_op * open_t);
@@ -1184,13 +1185,14 @@ void draw_composer_model_popover(UiCtx& ctx,
   constexpr float kRowH = 29.0F;
   constexpr float kEffortBlockH = 62.0F;
   constexpr float kFooterH = 34.0F;
+  const float pop_w = std::min(kPopW, std::max(216.0F, area.w - 24.0F));
   const float list_h = std::min(180.0F, static_cast<float>(models.size()) * kRowH);
   const float pop_h = 26.0F + list_h + 10.0F + kEffortBlockH + kFooterH;
-  const float px = std::round(std::clamp(chip_rect.x + chip_rect.w - kPopW,
+  const float px = std::round(std::clamp(chip_rect.x + chip_rect.w - pop_w,
                                          area.x + 12.0F,
-                                         std::max(area.x + 12.0F, area.x + area.w - kPopW - 12.0F)));
-  const float base_py = std::max(area.y + 12.0F, chip_rect.y - pop_h - 10.0F);
-  const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), kPopW, pop_h};
+                                         std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
+  const float base_py = std::max(kTitlebarHeight + 8.0F, chip_rect.y - pop_h - 10.0F);
+  const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
   ctx.dl.set_opacity(prev_op * open_t);
@@ -1392,19 +1394,23 @@ void render_chat_view(UiCtx& ctx,
     return std::string{companion_profile(snap.lead_companion).role_title};
   }();
 
-  const float col_max_w = std::min(kMaxTimelineWidth, std::max(240.0F, area.w - 48.0F));
-  const float col_x = area.x + (area.w - col_max_w) * 0.5F;
+  const float side_margin = std::clamp(area.w * 0.045F, 12.0F, 24.0F);
+  const float col_max_w = std::min(kMaxTimelineWidth, std::max(240.0F, area.w - side_margin * 2.0F));
+  const float col_x = std::round(area.x + (area.w - col_max_w) * 0.5F);
+  const bool col_resized = (state.last_col_w > 0.5F && std::abs(col_max_w - state.last_col_w) > 0.5F);
+  state.last_col_w = col_max_w;
 
   // -------------------------------------------------------------------------
   // 1. Measure Bottom Pinned Stack (Composer + optional Quote Bar + Approval)
   // -------------------------------------------------------------------------
   const bool composer_focused = (ctx.active_focus_id == kChatComposerFocusId);
-  const bool show_model_chip = col_max_w >= 420.0F;
+  const bool show_model_chip = col_max_w >= 340.0F;
+  const bool show_ctx_ring = col_max_w >= 390.0F;
   const std::string model_chip_text = compact_model_label(snap.settings.model_name);
   const float model_chip_w =
       show_model_chip ? std::min(132.0F, ctx.atlas.measure_text(model_chip_text, type::meta, FontStyle::medium) + 26.0F)
                       : 0.0F;
-  const float ctx_ring_reserve = show_model_chip ? 26.0F : 0.0F;
+  const float ctx_ring_reserve = show_ctx_ring ? 26.0F : 0.0F;
   const float editor_left_pad = 42.0F;
   const float editor_right_pad = 44.0F + (show_model_chip ? model_chip_w + 8.0F + ctx_ring_reserve : 0.0F);
   const float editor_w = std::max(80.0F, col_max_w - editor_left_pad - editor_right_pad);
@@ -1488,6 +1494,9 @@ void render_chat_view(UiCtx& ctx,
 
   const float total_content_h = cursor_y + bottom_content_pad;
   state.scroll.set_bounds(total_content_h, timeline_rect.h);
+  if (col_resized && state.scroll.pinned_to_bottom) {
+    state.scroll.scroll_to_bottom(true);
+  }
   state.scroll.step(ctx.dt_sec);
 
   // -------------------------------------------------------------------------
@@ -2221,7 +2230,32 @@ void render_chat_view(UiCtx& ctx,
   const Rect inspector_btn{header_rect.x + header_rect.w - 10.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
   const Rect search_btn{inspector_btn.x - 4.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
 
-  const float header_av_cx = header_rect.x + 28.0F;
+  // Smoothly slide in a left Chats sidebar toggle whenever the sidebar is collapsed or in compact drawer mode.
+  const float sb_toggle_t =
+      std::clamp(ctx.smooth(kChatHeaderSbToggleId, cbs.show_sidebar_toggle ? 1.0F : 0.0F, 22.0F), 0.0F, 1.0F);
+  const float left_shift = std::round(sb_toggle_t * 34.0F);
+  if (sb_toggle_t > 0.02F) {
+    const Rect sidebar_btn{header_rect.x + 10.0F, btn_y, kHdrBtn, kHdrBtn};
+    const float prev_op = ctx.dl.opacity();
+    ctx.dl.set_opacity(prev_op * sb_toggle_t);
+    draw_icon_button(
+        ctx,
+        sidebar_btn,
+        IconKind::sidebar_left,
+        [toggle = cbs.on_toggle_sidebar]() {
+          if (toggle) {
+            toggle();
+          }
+        },
+        cbs.sidebar_open ? "Hide chats (Ctrl+B)" : "Show chats (Ctrl+B)",
+        cbs.sidebar_open,
+        14.5F,
+        8.0F,
+        widget_id("chat.hdr.sidebar"));
+    ctx.dl.set_opacity(prev_op);
+  }
+
+  const float header_av_cx = header_rect.x + 28.0F + left_shift;
   const float header_av_cy = header_rect.center_y();
   const bool use_channel_icon =
       (active_conv != nullptr && (active_conv->kind == ConversationKind::channel || !active_conv->avatar_companion));
@@ -2261,7 +2295,7 @@ void render_chat_view(UiCtx& ctx,
   }
 
   // Title (14px semibold) + 8px gap + muted secondary label (12px) on one shared baseline
-  const float title_x = header_rect.x + 48.0F;
+  const float title_x = header_rect.x + 48.0F + left_shift;
   const float max_left_x = search_btn.x - 12.0F;
   const FontMetrics title_fm = ctx.atlas.metrics(type::body, FontStyle::semibold);
   const float hdr_baseline = header_rect.y + title_fm.baseline_offset_for_center(header_rect.h);
@@ -2583,6 +2617,7 @@ void render_chat_view(UiCtx& ctx,
         CursorKind::pointer);
 
     // 2. Context Usage Progress Ring beside model chip (track latest main conversation message, not sub-run deltas)
+    if (show_ctx_ring) {
     std::uint64_t ctx_used = 0U;
     for (const auto& m : std::views::reverse(snap.messages)) {
       if (m.kind == ChatItemKind::message && m.ctx_used_tokens > 0U) {
@@ -2630,6 +2665,7 @@ void render_chat_view(UiCtx& ctx,
           }
         },
         CursorKind::pointer);
+    }
   }
 
   // Borderless auto-growing multi-line TextEditor in center of composer

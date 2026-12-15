@@ -434,11 +434,11 @@ void render_usage_view(UiCtx& ctx,
   const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
   ctx.dl.rect(header_rect, 0.0F, th.bg);
 
-  constexpr float kHeaderPadX = 20.0F;
+  const float header_pad_x = header_rect.w >= 680.0F ? 20.0F : 14.0F;
   constexpr float kCtrlH = 28.0F;
   const float ctrl_y = header_rect.y + (kHeaderBarHeight - kCtrlH) * 0.5F;
 
-  const float title_x = header_rect.x + kHeaderPadX;
+  const float title_x = header_rect.x + header_pad_x;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                        title_x,
                                                        header_rect.y,
@@ -450,18 +450,19 @@ void render_usage_view(UiCtx& ctx,
 
   constexpr std::array<std::string_view, 3> kRangeLabels{"24h", "7d", "30d"};
   constexpr std::array<std::string_view, 2> kMetricLabels{"Tokens", "Cost"};
-  constexpr float kRefreshW = 88.0F;
-  const float refresh_x = header_rect.x + header_rect.w - kHeaderPadX - kRefreshW;
+  const bool compact_refresh = (header_rect.w < 680.0F);
+  const float refresh_w = compact_refresh ? 28.0F : 88.0F;
+  const float refresh_x = header_rect.x + header_rect.w - header_pad_x - refresh_w;
 
-  const float range_x = title_x + title_w + 16.0F;
-  constexpr float kRangeW = 138.0F;
-  constexpr float kMetricW = 118.0F;
-  const float metric_x = range_x + kRangeW + 8.0F;
+  const float range_x = title_x + title_w + (header_rect.w >= 680.0F ? 16.0F : 10.0F);
+  const float range_w = header_rect.w >= 600.0F ? 138.0F : 122.0F;
+  const float metric_w = header_rect.w >= 600.0F ? 118.0F : 106.0F;
+  const float metric_x = range_x + range_w + 8.0F;
 
-  if (metric_x + kMetricW + 12.0F <= refresh_x) {
+  if (range_x + range_w + 8.0F <= refresh_x) {
     draw_segmented_control(
         ctx,
-        Rect{range_x, ctrl_y, kRangeW, kCtrlH},
+        Rect{range_x, ctrl_y, range_w, kCtrlH},
         kRangeLabels,
         range_to_index(state.range),
         [&state](int idx) {
@@ -469,10 +470,11 @@ void render_usage_view(UiCtx& ctx,
           state.hovered_bucket = -1;
         },
         type::label);
-
+  }
+  if (metric_x + metric_w + 8.0F <= refresh_x) {
     draw_segmented_control(
         ctx,
-        Rect{metric_x, ctrl_y, kMetricW, kCtrlH},
+        Rect{metric_x, ctrl_y, metric_w, kCtrlH},
         kMetricLabels,
         is_cost ? 1 : 0,
         [&state](int idx) { state.metric = (idx == 1) ? UsageMetric::cost : UsageMetric::tokens; },
@@ -480,15 +482,15 @@ void render_usage_view(UiCtx& ctx,
   }
 
   // Right-aligned compact tabular summary (521.0M · $2,649) + Refresh button
-  const float controls_right = metric_x + kMetricW;
-  const float summary_avail = refresh_x - controls_right - 28.0F;
-  if (summary_avail > 96.0F) {
+  const float controls_right = metric_x + metric_w;
+  const float summary_avail = refresh_x - controls_right - 24.0F;
+  if (summary_avail > 92.0F) {
     const std::string summary = std::format("{} · {}",
                                             format_tokens_row(series.grand_total_tokens),
                                             format_cost_summary(series.grand_total_cost_usd));
     const float sw = std::min(ctx.atlas.measure_text(summary, type::label, FontStyle::medium), summary_avail);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   refresh_x - 14.0F - sw,
+                                   refresh_x - 12.0F - sw,
                                    header_rect.y,
                                    header_rect.h,
                                    summary,
@@ -499,28 +501,48 @@ void render_usage_view(UiCtx& ctx,
                                    true);
   }
 
-  draw_button(
-      ctx,
-      Rect{refresh_x, ctrl_y, kRefreshW, kCtrlH},
-      "Refresh",
-      ButtonVariant::secondary,
-      [&bridge, toast_fn = ctx.on_show_toast]() {
-        bridge.refresh_usage();
-        if (toast_fn) {
-          toast_fn("Usage refreshed");
-        }
-      },
-      IconKind::refresh);
+  if (compact_refresh) {
+    draw_icon_button(
+        ctx,
+        Rect{refresh_x, ctrl_y, refresh_w, kCtrlH},
+        IconKind::refresh,
+        [&bridge, toast_fn = ctx.on_show_toast]() {
+          bridge.refresh_usage();
+          if (toast_fn) {
+            toast_fn("Usage refreshed");
+          }
+        },
+        "Refresh usage",
+        false,
+        14.0F,
+        8.0F,
+        widget_id("usage.hdr.refresh"),
+        IconButtonVariant::subtle);
+  } else {
+    draw_button(
+        ctx,
+        Rect{refresh_x, ctrl_y, refresh_w, kCtrlH},
+        "Refresh",
+        ButtonVariant::secondary,
+        [&bridge, toast_fn = ctx.on_show_toast]() {
+          bridge.refresh_usage();
+          if (toast_fn) {
+            toast_fn("Usage refreshed");
+          }
+        },
+        IconKind::refresh);
+  }
 
   ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line, 1.0F);
 
-  // Scrollable Analytics Canvas (centered max 1080px, generous breathing room)
+  // Scrollable Analytics Canvas (centered max 1080px, fluid margins on narrow windows)
   const Rect viewport{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
   if (viewport.h <= 8.0F) {
     return;
   }
 
-  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, 24.0F, 160.0F);
+  const float min_pad = area.w >= 680.0F ? 24.0F : 14.0F;
+  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, min_pad, 160.0F);
   const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
   const float content_x = std::round(area.x + (area.w - content_w) * 0.5F);
 

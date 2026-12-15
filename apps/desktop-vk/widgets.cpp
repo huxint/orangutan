@@ -70,13 +70,16 @@ constexpr float kPi = 3.14159265F;
 // ---------------------------------------------------------------------------
 
 void ScrollState::set_bounds(float content_height, float viewport_height) noexcept {
+  const bool viewport_resized = (last_viewport_h > 0.5F && std::abs(viewport_height - last_viewport_h) > 0.5F);
+  last_viewport_h = viewport_height;
   const float prev_max = max_y;
   const float next_max = std::max(0.0F, content_height - viewport_height);
   max_y = next_max;
   if (pinned_to_bottom) {
     target_y = max_y;
-    // Snap immediately on first layout (from 0) or when shrinking; ease smoothly when growing (e.g. streaming).
-    if ((prev_max <= 0.5F && scroll_y <= 0.5F) || max_y < scroll_y) {
+    // Snap immediately on first layout, when shrinking, or during viewport resize;
+    // ease smoothly only when content grows at a steady viewport (e.g. live streaming).
+    if ((prev_max <= 0.5F && scroll_y <= 0.5F) || max_y < scroll_y || viewport_resized) {
       scroll_y = max_y;
       velocity_y = 0.0F;
     }
@@ -370,10 +373,20 @@ VerticalSplitterResult begin_vertical_splitter(UiCtx& ctx,
   const float min_s = std::max(0.0F, spec.min_size);
   const float max_s = std::max(min_s, spec.max_size);
   const float def_s = std::clamp(spec.default_size, min_s, max_s);
-  stored_size = std::clamp(stored_size, min_s, max_s);
+  // Clamp only the effective target so temporary narrow windows never clobber the user's preferred pane width.
+  const float target_size = std::clamp(stored_size, min_s, max_s);
 
   const std::uint64_t width_spring_id = widget_id("splitter.width", spec.id);
-  float anim_size = std::clamp(ctx.spring(width_spring_id, stored_size, kSpringCrisp, true), min_s, max_s);
+  const std::uint64_t bounds_w_id = widget_id("splitter.bounds_w", spec.id);
+  if (ctx.motion != nullptr) {
+    const float prev_bounds_w = ctx.motion->peek_smooth(bounds_w_id).value_or(spec.bounds.w);
+    ctx.motion->snap_smooth(bounds_w_id, spec.bounds.w);
+    if (std::abs(prev_bounds_w - spec.bounds.w) > 0.5F) {
+      // Track live window resizes 1:1 without rubber-band spring lag.
+      ctx.motion->snap_spring(width_spring_id, target_size);
+    }
+  }
+  float anim_size = std::clamp(ctx.spring(width_spring_id, target_size, kSpringCrisp, true), min_s, max_s);
 
   auto compute_div_x = [&spec](float sz) noexcept -> float {
     return spec.anchor_right ? std::round(spec.bounds.x + spec.bounds.w - sz) : std::round(spec.bounds.x + sz);
@@ -404,9 +417,9 @@ VerticalSplitterResult begin_vertical_splitter(UiCtx& ctx,
           res.changed = true;
         }
         if (ctx.motion != nullptr) {
-          ctx.motion->snap_spring(width_spring_id, stored_size);
+          ctx.motion->snap_spring(width_spring_id, next_s);
         }
-        anim_size = stored_size;
+        anim_size = next_s;
         div_x = compute_div_x(anim_size);
         ctx.desired_cursor = CursorKind::ew_resize;
         ctx.request_frame(FrameDemand::active);
@@ -1435,26 +1448,41 @@ void draw_settings_row(UiCtx& ctx,
                        bool bottom_divider) {
   const Theme& th = ctx.theme;
   const bool has_desc = !description.empty();
-  const float row_h = has_desc ? 60.0F : 48.0F;
+  // Stack wide controls cleanly below the description on narrow windows so labels never truncate awkwardly.
+  const bool stacked = draw_control && control_w > 110.0F && (w - control_w - 16.0F) < 185.0F;
+  const float row_h = stacked ? (has_desc ? 96.0F : 76.0F) : (has_desc ? 60.0F : 48.0F);
 
   if (highlight_alpha > 0.01F) {
     const Rect flash{x - 10.0F, y + 3.0F, w + 20.0F, row_h - 6.0F};
     ctx.dl.rect(flash, 8.0F, th.accent_soft.with_alpha(highlight_alpha * 0.85F), th.accent_line.with_alpha(highlight_alpha * 0.7F), 1.0F);
   }
 
-  const float clamped_ctrl_w = std::clamp(control_w, 0.0F, std::max(0.0F, w - 120.0F));
-  const float text_w = std::max(60.0F, w - clamped_ctrl_w - 16.0F);
-
-  if (has_desc) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 11.0F, text_w, title, type::ui, th.text, FontStyle::medium);
-    ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 32.0F, text_w, description, type::label, th.muted, FontStyle::regular);
+  if (stacked) {
+    if (has_desc) {
+      ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 10.0F, w, title, type::ui, th.text, FontStyle::medium);
+      ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 30.0F, w, description, type::label, th.muted, FontStyle::regular);
+      const Rect ctrl_rect{x, y + 52.0F, std::min(control_w, w), 34.0F};
+      draw_control(ctrl_rect);
+    } else {
+      ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 10.0F, w, title, type::ui, th.text, FontStyle::medium);
+      const Rect ctrl_rect{x, y + 34.0F, std::min(control_w, w), 34.0F};
+      draw_control(ctrl_rect);
+    }
   } else {
-    ctx.atlas.draw_text_centered_y(ctx.dl, x, y, row_h, title, type::ui, th.text, FontStyle::medium, text_w, true);
-  }
+    const float clamped_ctrl_w = std::clamp(control_w, 0.0F, std::max(0.0F, w - 120.0F));
+    const float text_w = std::max(60.0F, w - clamped_ctrl_w - 16.0F);
 
-  if (draw_control && clamped_ctrl_w > 0.0F) {
-    const Rect ctrl_rect{x + w - clamped_ctrl_w, y, clamped_ctrl_w, row_h};
-    draw_control(ctrl_rect);
+    if (has_desc) {
+      ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 11.0F, text_w, title, type::ui, th.text, FontStyle::medium);
+      ctx.atlas.draw_text_ellipsis(ctx.dl, x, y + 32.0F, text_w, description, type::label, th.muted, FontStyle::regular);
+    } else {
+      ctx.atlas.draw_text_centered_y(ctx.dl, x, y, row_h, title, type::ui, th.text, FontStyle::medium, text_w, true);
+    }
+
+    if (draw_control && clamped_ctrl_w > 0.0F) {
+      const Rect ctrl_rect{x + w - clamped_ctrl_w, y, clamped_ctrl_w, row_h};
+      draw_control(ctrl_rect);
+    }
   }
 
   y += row_h;
@@ -1778,8 +1806,9 @@ void draw_toast_overlay(UiCtx& ctx) {
   const float exit_u = std::clamp(ctx.toast_timer / kExitWindow, 0.0F, 1.0F);
   const float exit_alpha = exit_u * exit_u * (3.0F - 2.0F * exit_u);
 
+  constexpr float kRestY = kTitlebarHeight + 12.0F;
   float alpha = std::clamp(ctx.toast_timer / 0.35F, 0.0F, 1.0F);
-  float toast_y = 18.0F;
+  float toast_y = kRestY;
   if (ctx.motion != nullptr) {
     const float rise_t = ctx.motion->spring(kToastRiseId, exiting ? 0.0F : 1.0F, kSpringGentle, false);
     const float enter_alpha =
@@ -1787,7 +1816,7 @@ void draw_toast_overlay(UiCtx& ctx) {
                    0.0F,
                    1.0F);
     alpha = std::min(enter_alpha, exit_alpha);
-    toast_y = 18.0F - (1.0F - rise_t) * 14.0F;
+    toast_y = kRestY - (1.0F - rise_t) * 12.0F;
   }
   if (alpha <= 0.002F) {
     return;

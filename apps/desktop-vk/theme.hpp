@@ -35,13 +35,69 @@ struct Color {
   };
 }
 
-// Shared desktop shell geometry, 8pt spacing scale, concentric radii & typography tokens.
+// Shared desktop shell geometry, responsive breakpoints, 8pt spacing scale, concentric radii & typography tokens.
 inline constexpr float kTitlebarHeight = 36.0F;
 inline constexpr float kRailWidth = 52.0F;
 inline constexpr float kHeaderBarHeight = 48.0F;
 inline constexpr float kSidebarWidth = 248.0F;
 inline constexpr float kInspectorWidth = 296.0F;
 inline constexpr float kComposerMinHeight = 44.0F;
+inline constexpr float kWindowCornerRadius = 12.0F;
+
+/// Responsive window-width tier driving adaptive multi-pane docking and slide-over drawers.
+enum class WindowSizeClass : std::uint8_t {
+  compact = 0,   // < 860px logical width (half-screen tile, compact window, 960–1060px @ 125% zoom)
+  medium,        // 860px..1159px logical width (laptop / narrow desktop)
+  expanded,      // >= 1160px logical width (standard desktop, 1080p, ultrawide)
+};
+
+inline constexpr float kBreakpointMedium = 860.0F;
+inline constexpr float kBreakpointExpanded = 1160.0F;
+inline constexpr float kBreakpointHysteresis = 16.0F;
+
+[[nodiscard]] constexpr WindowSizeClass classify_window_width(float logical_w) noexcept {
+  if (logical_w < kBreakpointMedium) {
+    return WindowSizeClass::compact;
+  }
+  if (logical_w < kBreakpointExpanded) {
+    return WindowSizeClass::medium;
+  }
+  return WindowSizeClass::expanded;
+}
+
+/// Hysteresis-guarded tier classifier preventing rapid breakpoint oscillation during live edge drags.
+[[nodiscard]] constexpr WindowSizeClass classify_window_width_hysteresis(float logical_w,
+                                                                         WindowSizeClass current,
+                                                                         float margin = kBreakpointHysteresis) noexcept {
+  const float m = margin > 0.0F ? margin : 0.0F;
+  switch (current) {
+    case WindowSizeClass::compact:
+      if (logical_w >= kBreakpointExpanded + m) {
+        return WindowSizeClass::expanded;
+      }
+      if (logical_w >= kBreakpointMedium + m) {
+        return WindowSizeClass::medium;
+      }
+      return WindowSizeClass::compact;
+    case WindowSizeClass::medium:
+      if (logical_w < kBreakpointMedium - m) {
+        return WindowSizeClass::compact;
+      }
+      if (logical_w >= kBreakpointExpanded + m) {
+        return WindowSizeClass::expanded;
+      }
+      return WindowSizeClass::medium;
+    case WindowSizeClass::expanded:
+      if (logical_w < kBreakpointMedium - m) {
+        return WindowSizeClass::compact;
+      }
+      if (logical_w < kBreakpointExpanded - m) {
+        return WindowSizeClass::medium;
+      }
+      return WindowSizeClass::expanded;
+  }
+  return classify_window_width(logical_w);
+}
 
 namespace space {
 inline constexpr float xs = 4.0F;

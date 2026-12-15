@@ -24,6 +24,7 @@ inline constexpr std::uint64_t kSettingsSearchFocusId = widget_id("settings.sear
 struct SettingsSheetState {
   SettingsPage active_page{SettingsPage::appearance};
   TextEditor search_editor{true};
+  ScrollState sidebar_scroll{};
   ScrollState body_scroll{};
   std::string highlight_setting_id{};
   float highlight_timer{0.0F};

@@ -3,7 +3,8 @@
 layout(set = 0, binding = 1) uniform sampler2D uGlyphAtlas;
 
 layout(push_constant) uniform PushConstants {
-  vec4 viewport;  // xy = width, height; z = target_is_srgb; w = dpr
+  vec4 viewport;     // xy = width, height; z = target_is_srgb; w = dpr
+  vec4 windowShape;  // x = corner_radius_px; y = mask_pass (>0.5 for window corner mask)
 } pc;
 
 layout(location = 0) in vec2 vLocalPos;
@@ -841,6 +842,12 @@ vec4 shadeIconSDF() {
       d = min(dCenter, dLoop);
       break;
     }
+    case 51: {  // sidebar_left (exact mirror of sidebar_right)
+      float dBox = abs(sdRoundedBox(p, vec2(8.5, 7.5), vec4(2.8))) - halfS;
+      float dDiv = sdSegment(p, vec2(-3.0, -7.4), vec2(-3.0, 7.4)) - halfS;
+      d = min(dBox, dDiv);
+      break;
+    }
     default:
       discard;
   }
@@ -935,12 +942,22 @@ float sampleGlyphPixel(vec2 localPos, vec2 quadSize, vec4 tightUv, float cellPx,
 // ============================================================================
 
 void main() {
+  int kind = int(vParams.x + 0.5);
+  if (kind == 11) {
+    // Full-window analytical SDF corner mask (never discards so corner pixels cleanly attenuate to alpha 0).
+    vec2 halfSize = vSize * 0.5;
+    vec2 p = gl_FragCoord.xy - halfSize;
+    float d = sdRoundedBox(p, halfSize, vRadii);
+    float mask = 1.0 - smoothstep(-0.5, 0.5, d);
+    outColor = vec4(0.0, 0.0, 0.0, mask);
+    return;
+  }
+
   if (gl_FragCoord.x < vClip.x || gl_FragCoord.y < vClip.y ||
       gl_FragCoord.x > vClip.x + vClip.z || gl_FragCoord.y > vClip.y + vClip.w) {
     discard;
   }
 
-  int kind = int(vParams.x + 0.5);
   vec4 col = vec4(0.0);
 
   if (kind == 0 || kind == 3) {

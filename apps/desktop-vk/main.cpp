@@ -311,7 +311,8 @@ template <typename T>
                                        RendererInfo renderer_info,
                                        bool persist_prefs = false,
                                        DesktopPreferences prefs = {},
-                                       bool system_dark = false) {
+                                       bool system_dark = false,
+                                       bool window_transparent = true) {
   if (!persist_prefs) {
     prefs.theme = opts.dark_mode ? ThemeMode::dark : ThemeMode::light;
     prefs.animate_companions = animate;
@@ -329,6 +330,7 @@ template <typename T>
       .system_dark = system_dark,
       .animate_companions = persist_prefs ? prefs.animate_companions : animate,
       .persist_preferences = persist_prefs,
+      .window_transparent = window_transparent,
       .initial_prefs = std::move(prefs),
       .initial_view = opts.initial_view,
       .inspector_visible = opts.show_inspector && (persist_prefs ? prefs.inspector_visible : true),
@@ -394,25 +396,30 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
   int w = 0;
   int h = 0;
   SDL_GetWindowSize(win, &w, &h);
-  const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
+  const bool maximized = (SDL_GetWindowFlags(win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) != 0;
 
   if (!maximized) {
     constexpr int kResizeMargin = 6;
+    constexpr int kCornerMargin = 12;
     const bool left = area->x < kResizeMargin;
     const bool right = area->x >= w - kResizeMargin;
     const bool top = area->y < kResizeMargin;
     const bool bottom = area->y >= h - kResizeMargin;
+    const bool near_left = area->x < kCornerMargin;
+    const bool near_right = area->x >= w - kCornerMargin;
+    const bool near_top = area->y < kCornerMargin;
+    const bool near_bottom = area->y >= h - kCornerMargin;
 
-    if (top && left) {
+    if ((top && near_left) || (left && near_top)) {
       return SDL_HITTEST_RESIZE_TOPLEFT;
     }
-    if (top && right) {
+    if ((top && near_right) || (right && near_top)) {
       return SDL_HITTEST_RESIZE_TOPRIGHT;
     }
-    if (bottom && right) {
+    if ((bottom && near_right) || (right && near_bottom)) {
       return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
     }
-    if (bottom && left) {
+    if ((bottom && near_left) || (left && near_bottom)) {
       return SDL_HITTEST_RESIZE_BOTTOMLEFT;
     }
     if (top) {
@@ -442,6 +449,10 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
 }
 
 [[nodiscard]] float query_window_dpr(SDL_Window* window) noexcept {
+  const float density = SDL_GetWindowPixelDensity(window);
+  if (density > 0.5F) {
+    return std::clamp(density, 0.75F, 4.0F);
+  }
   int lw = 0;
   int lh = 0;
   int pw = 0;
@@ -666,11 +677,20 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  const SDL_WindowFlags base_flags =
+      SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
+  bool window_transparent = true;
   SDL_Window* window = SDL_CreateWindow("Orangutan — Agent Desktop",
                                         static_cast<int>(opts.width),
                                         static_cast<int>(opts.height),
-                                        SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                            SDL_WINDOW_BORDERLESS);
+                                        base_flags | SDL_WINDOW_TRANSPARENT);
+  if (window == nullptr) {
+    window_transparent = false;
+    window = SDL_CreateWindow("Orangutan — Agent Desktop",
+                              static_cast<int>(opts.width),
+                              static_cast<int>(opts.height),
+                              base_flags);
+  }
   if (window == nullptr) {
     std::println(stderr, "SDL_CreateWindow failed: {}", SDL_GetError());
     SDL_Quit();
@@ -678,11 +698,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   apply_window_icon(window);
-  SDL_SetWindowMinimumSize(window, 960, 620);
+  SDL_SetWindowMinimumSize(window, 720, 520);
   SDL_StartTextInput(window);
 
   VkRenderer renderer;
-  if (!renderer.init_window(window, opts.validate, err)) {
+  if (!renderer.init_window(window, opts.validate, err, window_transparent)) {
     std::println(stderr, "Vulkan init failed: {}", err);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -704,7 +724,14 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  DesktopApp app{bridge, build_ui_config(opts, true, renderer.info(), persist_prefs, loaded_prefs, system_dark)};
+  DesktopApp app{bridge,
+                 build_ui_config(opts,
+                                 true,
+                                 renderer.info(),
+                                 persist_prefs,
+                                 loaded_prefs,
+                                 system_dark,
+                                 renderer.supports_window_transparency())};
   bool running = true;
   app.set_window_callbacks([window]() { static_cast<void>(SDL_MinimizeWindow(window)); },
                            [window]() {
@@ -715,7 +742,9 @@ int main(int argc, char** argv) {
                              }
                            },
                            [&running]() { running = false; },
-                           [window]() -> bool { return (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0; });
+                           [window]() -> bool {
+                             return (SDL_GetWindowFlags(window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN)) != 0;
+                           });
   static_cast<void>(SDL_SetWindowHitTest(window, window_hit_test, &app));
   app.set_clipboard_callback(
       [](std::string_view text) {
@@ -766,9 +795,17 @@ int main(int argc, char** argv) {
             if (pw > 0 && ph > 0) {
               renderer.on_resize(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph));
             }
-            atlas.set_dpr(query_window_dpr(window));
             break;
           }
+          case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            app.on_window_focus_changed(true);
+            break;
+          case SDL_EVENT_WINDOW_FOCUS_LOST:
+            app.on_window_focus_changed(false);
+            break;
+          case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            app.on_mouse_leave();
+            break;
           case SDL_EVENT_SYSTEM_THEME_CHANGED:
             app.on_system_theme_changed(SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
             break;
@@ -845,14 +882,23 @@ int main(int argc, char** argv) {
 
       app.tick(dt);
 
-      int lw = static_cast<int>(opts.width);
-      int lh = static_cast<int>(opts.height);
-      SDL_GetWindowSize(window, &lw, &lh);
+      int pw = 0;
+      int ph = 0;
+      SDL_GetWindowSizeInPixels(window, &pw, &ph);
+      if (pw <= 0 || ph <= 0) {
+        continue;
+      }
+      if (!renderer.sync_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
+        continue;
+      }
+
       const float zoom = app.ui_zoom();
       const float eff_dpr = query_window_dpr(window) * zoom;
       atlas.set_dpr(eff_dpr);
 
-      app.render(dl, atlas, static_cast<float>(lw) / zoom, static_cast<float>(lh) / zoom, eff_dpr);
+      const float logical_w = static_cast<float>(renderer.width()) / eff_dpr;
+      const float logical_h = static_cast<float>(renderer.height()) / eff_dpr;
+      app.render(dl, atlas, logical_w, logical_h, eff_dpr);
       cursors.apply(app.desired_cursor());
       renderer.render_frame(dl, atlas, app.theme().bg);
       const float frame_ms =

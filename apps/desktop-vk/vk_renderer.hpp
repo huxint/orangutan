@@ -29,9 +29,14 @@ public:
   VkRenderer(const VkRenderer&) = delete;
   VkRenderer& operator=(const VkRenderer&) = delete;
 
-  bool init_window(SDL_Window* window, bool enable_validation, std::string& error_out);
+  bool init_window(SDL_Window* window,
+                   bool enable_validation,
+                   std::string& error_out,
+                   bool enable_transparency = true);
   bool init_offscreen(std::uint32_t width, std::uint32_t height, bool enable_validation, std::string& error_out);
 
+  /// Synchronize swapchain extent before UI layout so DrawList coordinates match Vulkan viewport 1:1.
+  bool sync_swapchain(std::uint32_t width, std::uint32_t height);
   bool render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color);
   bool render_offscreen_png(const DrawList& dl,
                             FontAtlas& atlas,
@@ -66,8 +71,17 @@ public:
   [[nodiscard]] bool validation_enabled() const noexcept {
     return validation_active_;
   }
+  [[nodiscard]] bool supports_window_transparency() const noexcept {
+    return alpha_mode_ != CompositeAlphaMode::opaque;
+  }
 
 private:
+  enum class CompositeAlphaMode : std::uint8_t {
+    opaque = 0,
+    pre_multiplied,
+    post_multiplied,
+  };
+
   static constexpr std::uint32_t kFramesInFlight = 2U;
   static constexpr std::uint32_t kInitialInstances = 65536U;
 
@@ -94,6 +108,8 @@ private:
   bool ensure_atlas_resources(const FontAtlas& atlas);
   bool ensure_instance_capacity(FrameSync& f, std::uint32_t needed);
   bool create_swapchain(std::uint32_t w, std::uint32_t h, std::string& err);
+  bool recreate_swapchain(std::uint32_t w, std::uint32_t h);
+  void destroy_swapchain_attachments();
   void destroy_swapchain();
   bool create_offscreen_target(std::uint32_t w, std::uint32_t h, std::string& err);
   bool upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas);
@@ -107,6 +123,8 @@ private:
   bool validation_active_{false};
   bool target_is_srgb_{false};
   bool swapchain_dirty_{false};
+  bool window_transparency_requested_{false};
+  CompositeAlphaMode alpha_mode_{CompositeAlphaMode::opaque};
   std::uint32_t max_image_dim_2d_{4096U};
   std::string device_name_;
   std::string driver_version_;
@@ -143,6 +161,7 @@ private:
   VkDescriptorSetLayout desc_layout_{VK_NULL_HANDLE};
   VkPipelineLayout pipeline_layout_{VK_NULL_HANDLE};
   VkPipeline pipeline_{VK_NULL_HANDLE};
+  VkPipeline mask_pipeline_{VK_NULL_HANDLE};
   VkDescriptorPool desc_pool_{VK_NULL_HANDLE};
   VkCommandPool cmd_pool_{VK_NULL_HANDLE};
 

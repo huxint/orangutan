@@ -138,6 +138,8 @@ void fill_rgba(float (&dst)[4], Color c) noexcept {
       return 18;
     case IconKind::search:
       return 19;
+    case IconKind::sidebar_left:
+      return 51;
     case IconKind::sidebar_right:
       return 20;
     case IconKind::close:
@@ -308,6 +310,7 @@ const CompanionProfile& companion_profile(CompanionId id) noexcept {
 void DrawList::clear(float viewport_w, float viewport_h, float dpr) noexcept {
   dpr_ = std::max(dpr, 0.5F);
   opacity_ = 1.0F;
+  window_corner_radius_px_ = 0.0F;
   root_clip_ = Rect{0.0F, 0.0F, viewport_w * dpr_, viewport_h * dpr_};
   clip_stack_.clear();
   instances_.clear();

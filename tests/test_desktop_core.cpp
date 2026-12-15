@@ -1638,6 +1638,47 @@ TEST_CASE("Theme elevation tokens, WCAG AA ink contrast, and concentric radii sa
   REQUIRE(concentric_radius(4.0F, 6.0F) == Catch::Approx(2.0F));
 }
 
+TEST_CASE("classify_window_width and compute_content_column adapt cleanly from compact to ultrawide windows",
+          "[unit][desktop-core][theme]") {
+  using namespace orangutan::vkui;
+
+  // 3-tier responsive breakpoint boundaries.
+  REQUIRE(classify_window_width(640.0F) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width(720.0F) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width(859.9F) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width(860.0F) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width(960.0F) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width(1159.9F) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width(1160.0F) == WindowSizeClass::expanded);
+  REQUIRE(classify_window_width(1440.0F) == WindowSizeClass::expanded);
+  REQUIRE(classify_window_width(2560.0F) == WindowSizeClass::expanded);
+
+  // Hysteresis prevents breakpoint chatter when dragging slowly across 860px or 1160px.
+  REQUIRE(classify_window_width_hysteresis(865.0F, WindowSizeClass::compact) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width_hysteresis(876.0F, WindowSizeClass::compact) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width_hysteresis(855.0F, WindowSizeClass::medium) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width_hysteresis(843.9F, WindowSizeClass::medium) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width_hysteresis(1168.0F, WindowSizeClass::medium) == WindowSizeClass::medium);
+  REQUIRE(classify_window_width_hysteresis(1176.0F, WindowSizeClass::medium) == WindowSizeClass::expanded);
+  REQUIRE(classify_window_width_hysteresis(1150.0F, WindowSizeClass::expanded) == WindowSizeClass::expanded);
+  REQUIRE(classify_window_width_hysteresis(1143.9F, WindowSizeClass::expanded) == WindowSizeClass::medium);
+  // Large snap/tile jumps cross multiple tiers immediately.
+  REQUIRE(classify_window_width_hysteresis(720.0F, WindowSizeClass::expanded) == WindowSizeClass::compact);
+  REQUIRE(classify_window_width_hysteresis(1440.0F, WindowSizeClass::compact) == WindowSizeClass::expanded);
+
+  // Compact detail pane tightens padding to min_pad and fills usable width.
+  const ContentColumn narrow = compute_content_column(Rect{200.0F, 0.0F, 360.0F, 600.0F}, 720.0F, 16.0F, 40.0F, 10.0F);
+  REQUIRE(narrow.pad_x == Catch::Approx(16.0F));
+  REQUIRE(narrow.w == Catch::Approx(318.0F));  // 360 - 10 - 32
+  REQUIRE(narrow.x == Catch::Approx(216.0F));
+
+  // Wide detail pane caps reading width to max_w and centers symmetrically within usable pane area.
+  const ContentColumn wide = compute_content_column(Rect{250.0F, 0.0F, 2260.0F, 1000.0F}, 720.0F, 16.0F, 40.0F, 10.0F);
+  REQUIRE(wide.pad_x == Catch::Approx(40.0F));
+  REQUIRE(wide.w == Catch::Approx(720.0F));
+  REQUIRE(wide.x == Catch::Approx(250.0F + (2250.0F - 720.0F) * 0.5F));
+}
+
 TEST_CASE("numeric_tnum_ranges scopes tnum to digits and numeric separators without touching prose",
           "[unit][desktop-core][shaping]") {
   using namespace orangutan::vkui;
