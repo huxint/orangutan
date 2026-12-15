@@ -858,12 +858,16 @@ int main(int argc, char** argv) {
       const bool minimized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0;
       const int wait_ms = minimized ? 250 : app.next_wait_timeout_ms(atlas);
       SDL_Event ev{};
+      const auto before_wait = std::chrono::steady_clock::now();
       if (wait_ms > 0) {
         if (SDL_WaitEventTimeout(&ev, wait_ms)) {
           handle_event(ev);
         }
-        // Reset tick clock after sleeping so animations do not jump on wakeup.
-        last_tick = std::chrono::steady_clock::now();
+        const auto after_wait = std::chrono::steady_clock::now();
+        // Only reset the tick clock after a genuine idle sleep; preserve real dt during live resize / input bursts.
+        if (std::chrono::duration<float>(after_wait - before_wait).count() > 0.05F) {
+          last_tick = after_wait - std::chrono::milliseconds(16);
+        }
       }
       while (SDL_PollEvent(&ev)) {
         handle_event(ev);
@@ -877,7 +881,7 @@ int main(int argc, char** argv) {
       }
 
       const auto frame_start = std::chrono::steady_clock::now();
-      const float dt = std::clamp(std::chrono::duration<float>(frame_start - last_tick).count(), 0.0001F, 0.05F);
+      const float dt = std::clamp(std::chrono::duration<float>(frame_start - last_tick).count(), 0.004F, 0.05F);
       last_tick = frame_start;
 
       app.tick(dt);
@@ -896,11 +900,15 @@ int main(int argc, char** argv) {
       const float eff_dpr = query_window_dpr(window) * zoom;
       atlas.set_dpr(eff_dpr);
 
-      const float logical_w = static_cast<float>(renderer.width()) / eff_dpr;
-      const float logical_h = static_cast<float>(renderer.height()) / eff_dpr;
-      app.render(dl, atlas, logical_w, logical_h, eff_dpr);
-      cursors.apply(app.desired_cursor());
-      renderer.render_frame(dl, atlas, app.theme().bg);
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        const float logical_w = static_cast<float>(renderer.width()) / eff_dpr;
+        const float logical_h = static_cast<float>(renderer.height()) / eff_dpr;
+        app.render(dl, atlas, logical_w, logical_h, eff_dpr);
+        cursors.apply(app.desired_cursor());
+        if (renderer.render_frame(dl, atlas, app.theme().bg) != VkRenderer::PresentStatus::resized) {
+          break;
+        }
+      }
       const float frame_ms =
           std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
       app.record_frame_time_ms(frame_ms);

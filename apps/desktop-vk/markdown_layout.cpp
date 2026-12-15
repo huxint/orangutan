@@ -1610,11 +1610,30 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     }
   }
 
-  const std::vector<float> col_ws =
+  std::vector<float> col_ws =
       compute_auto_table_widths(min_ws, max_ws, eff_w, style.upgraded_tables && allow_hscroll);
   float total_table_w = 0.0F;
   for (const float w : col_ws) {
     total_table_w += w;
+  }
+  // Align standard Markdown tables cleanly across the full reading column (flush left & flush right, zero dead gap).
+  if (style.upgraded_tables && !style.on_accent && total_table_w > 0.5F && total_table_w < eff_w - 0.5F) {
+    const float extra = eff_w - total_table_w;
+    std::vector<float> weights(cols, 1.0F);
+    float sum_w = 0.0F;
+    for (std::size_t c = 0; c < cols; ++c) {
+      weights[c] = numeric_cols[c] ? std::max(28.0F, col_ws[c] * 0.40F) : std::max(col_ws[c], 90.0F);
+      sum_w += weights[c];
+    }
+    if (sum_w > 0.5F) {
+      float acc = 0.0F;
+      for (std::size_t c = 0; c + 1U < cols; ++c) {
+        col_ws[c] = std::round(col_ws[c] + extra * (weights[c] / sum_w));
+        acc += col_ws[c];
+      }
+      col_ws[cols - 1U] = std::max(kTableMinColW, eff_w - acc);
+      total_table_w = acc + col_ws[cols - 1U];
+    }
   }
   const float viewport_w = allow_hscroll ? std::min(total_table_w, eff_w) : total_table_w;
   const std::uint8_t sg = (allow_hscroll && total_table_w > viewport_w + 0.5F) ? 1U : 0U;
@@ -1715,18 +1734,19 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   }
 
   if (style.upgraded_tables) {
-    const float btn_h = 20.0F;
-    const float btn_y = std::max(2.0F, (header_row.height - btn_h) * 0.5F);
+    // Float MD / TSV hover actions cleanly ABOVE the top-right edge so they never collide with header column text.
+    constexpr float kBtnH = 20.0F;
+    constexpr float kBtnY = -24.0F;
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::copy_table_md,
-        .rect = Rect{std::max(0.0F, viewport_w - 82.0F), btn_y, 38.0F, btn_h},
+        .rect = Rect{std::max(0.0F, viewport_w - 80.0F), kBtnY, 36.0F, kBtnH},
         .payload = format_table_markdown(table),
         .label = "MD",
         .hover_only = true,
     });
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::copy_table_tsv,
-        .rect = Rect{std::max(0.0F, viewport_w - 40.0F), btn_y, 40.0F, btn_h},
+        .rect = Rect{std::max(0.0F, viewport_w - 40.0F), kBtnY, 40.0F, kBtnH},
         .payload = format_table_tsv(table),
         .label = "TSV",
         .hover_only = true,

@@ -35,9 +35,17 @@ public:
                    bool enable_transparency = true);
   bool init_offscreen(std::uint32_t width, std::uint32_t height, bool enable_validation, std::string& error_out);
 
+  /// Result of a single window frame submission (used to re-layout cleanly if swapchain resized mid-frame).
+  enum class PresentStatus : std::uint8_t {
+    ok = 0,
+    resized,
+    skipped,
+    error,
+  };
+
   /// Synchronize swapchain extent before UI layout so DrawList coordinates match Vulkan viewport 1:1.
   bool sync_swapchain(std::uint32_t width, std::uint32_t height);
-  bool render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color);
+  PresentStatus render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color);
   bool render_offscreen_png(const DrawList& dl,
                             FontAtlas& atlas,
                             Color clear_color,

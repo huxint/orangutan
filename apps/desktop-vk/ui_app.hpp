@@ -254,9 +254,11 @@ private:
   int last_rail_slot_{-1};
   float last_rail_height_{0.0F};
 
-  // Custom 36px borderless titlebar hit-test state.
+  // Custom 36px borderless titlebar hit-test & live-resize tracking state.
   float last_logical_w_{0.0F};
   float last_logical_h_{0.0F};
+  bool last_maximized_{false};
+  float resize_drag_timer_{0.0F};
   Rect titlebar_search_rect_{};
   Rect titlebar_controls_rect_{};
 

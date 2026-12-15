@@ -2297,6 +2297,8 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
 
   const ChatPaneWidths w =
       compute_chat_pane_widths(canvas.w, sidebar_open_t, inspector_open_t, sb_res.size, insp_res.size);
+  const ChatPaneWidths target_w = compute_chat_pane_widths(
+      canvas.w, docked_sidebar_target ? 1.0F : 0.0F, docked_inspector_target ? 1.0F : 0.0F, sb_res.size, insp_res.size);
   const float eff_sidebar_w = w.eff_sidebar_w;
   const float eff_inspector_w = w.eff_inspector_w;
 
@@ -2373,6 +2375,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .send_key = prefs_.send_key,
         .stream_reveal = prefs_.stream_reveal,
         .message_details = prefs_.message_details,
+        .stable_chat_w = target_w.chat_w,
     };
     render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }
@@ -3150,9 +3153,23 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
 
 void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr) {
   motion_.begin_frame(dt_sec_);
-  const bool width_changed = layout_initialized_ && std::abs(logical_w - last_logical_w_) > 0.5F;
+  const bool maximized_now = is_window_maximized();
+  const bool max_changed = layout_initialized_ && (maximized_now != last_maximized_);
+  const float dw = layout_initialized_ ? std::abs(logical_w - last_logical_w_) : 0.0F;
+  const float dh = layout_initialized_ ? std::abs(logical_h - last_logical_h_) : 0.0F;
+  const bool width_changed = layout_initialized_ && dw > 0.5F;
+  const bool size_changed = layout_initialized_ && (dw > 0.5F || dh > 0.5F);
+  resize_drag_timer_ = std::max(0.0F, resize_drag_timer_ - dt_sec_);
+  if (size_changed && !max_changed) {
+    // Interactive window edge resize tracks 1:1 with zero trailing spring lag or mid-drag pane slicing.
+    resize_drag_timer_ = 0.06F;
+  } else if (max_changed) {
+    resize_drag_timer_ = 0.0F;
+  }
+  const bool live_resizing = (resize_drag_timer_ > 0.0F);
   last_logical_w_ = logical_w;
   last_logical_h_ = logical_h;
+  last_maximized_ = maximized_now;
   if (!layout_initialized_) {
     layout_initialized_ = true;
     size_class_ = classify_window_width(logical_w);
@@ -3164,11 +3181,9 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   } else if (width_changed) {
     const WindowSizeClass next_sc = classify_window_width_hysteresis(logical_w, size_class_);
     if (next_sc != size_class_) {
-      // Smoothly glide docked panes & header toggle via kSpringResize across responsive breakpoints
-      // (hysteresis prevents edge-drag oscillation; seamless drawer promotion preserves slide continuity).
       size_class_ = next_sc;
       if (active_drawer_ == OverlayDrawer::sidebar && size_class_ != WindowSizeClass::compact) {
-        const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
+        const float promoted_t = live_resizing ? 1.0F : std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
         active_drawer_ = OverlayDrawer::none;
         rendered_drawer_ = OverlayDrawer::none;
         motion_.snap_spring(kDrawerOpenId, 0.0F);
@@ -3176,13 +3191,19 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
           motion_.snap_spring(kSidebarOpenId, promoted_t);
         }
       } else if (active_drawer_ == OverlayDrawer::inspector && size_class_ == WindowSizeClass::expanded) {
-        const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
+        const float promoted_t = live_resizing ? 1.0F : std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
         active_drawer_ = OverlayDrawer::none;
         rendered_drawer_ = OverlayDrawer::none;
         motion_.snap_spring(kDrawerOpenId, 0.0F);
         if (inspector_visible_) {
           motion_.snap_spring(kInspectorOpenId, promoted_t);
         }
+      }
+      if (live_resizing) {
+        // Snap docked pane visibility cleanly on live edge-drag breakpoint crossings so panes never slice mid-drag.
+        motion_.snap_spring(kSidebarOpenId, sidebar_is_docked(size_class_) ? 1.0F : 0.0F);
+        motion_.snap_spring(kInspectorOpenId, inspector_is_docked(size_class_) ? 1.0F : 0.0F);
+        motion_.snap_smooth(kChatHeaderSbToggleId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
       }
     }
   }
@@ -3210,6 +3231,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .dpr = dpr,
       .time_sec = time_sec_,
       .dt_sec = dt_sec_,
+      .window_resizing = live_resizing,
       .mouse_x = modal_open() ? -1.0F : mouse_x_,
       .mouse_y = modal_open() ? -1.0F : mouse_y_,
       .mouse_down = mouse_down_,

@@ -314,8 +314,8 @@ void emit_arrowhead(DiagramScene& scene, Pt tip, Pt unit_dir, ArrowHead head, Co
 
   switch (head) {
     case ArrowHead::normal: {
-      const float len = 8.8F + (stroke_w - 1.5F) * 1.2F;
-      const float half_w = 4.1F + (stroke_w - 1.5F) * 0.7F;
+      const float len = 7.6F + (stroke_w - 1.25F) * 1.1F;
+      const float half_w = 3.5F + (stroke_w - 1.25F) * 0.65F;
       const Pt base{tip.x - ux * len, tip.y - uy * len};
       emit_triangle(scene,
                     tip.x,
@@ -325,7 +325,7 @@ void emit_arrowhead(DiagramScene& scene, Pt tip, Pt unit_dir, ArrowHead head, Co
                     base.x - px * half_w,
                     base.y - py * half_w,
                     color,
-                    0.55F);
+                    0.45F);
       break;
     }
     case ArrowHead::open: {
@@ -354,12 +354,239 @@ void emit_arrowhead(DiagramScene& scene, Pt tip, Pt unit_dir, ArrowHead head, Co
 }
 
 void emit_styled_segment(DiagramScene& scene, Pt a, Pt b, EdgeStyle style, Color color) {
-  const float thick = (style == EdgeStyle::thick) ? 2.4F : 1.5F;
+  const float thick = (style == EdgeStyle::thick) ? 1.85F : 1.25F;
   if (style == EdgeStyle::dashed) {
-    emit_dashed_line(scene, a.x, a.y, b.x, b.y, thick, color, 5.5F, 4.0F);
+    emit_dashed_line(scene, a.x, a.y, b.x, b.y, thick, color, 5.0F, 3.8F);
   } else {
     emit_line(scene, a.x, a.y, b.x, b.y, thick, color);
   }
+}
+
+/// Emit a multi-point curve or rounded-corner path with continuous arc-length dashing and crisp arrowhead trimming.
+void emit_polyline_styled(DiagramScene& scene,
+                          std::vector<Pt> pts,
+                          EdgeStyle style,
+                          Color color,
+                          float trim_start,
+                          float trim_end) {
+  if (pts.size() < 2U) {
+    return;
+  }
+  auto trim_front = [](std::vector<Pt>& p, float dist) {
+    while (dist > 0.01F && p.size() >= 2U) {
+      const float dx = p[1].x - p[0].x;
+      const float dy = p[1].y - p[0].y;
+      const float seg = std::hypot(dx, dy);
+      if (seg <= dist + 0.01F && p.size() > 2U) {
+        dist -= seg;
+        p.erase(p.begin());
+      } else if (seg > 1e-4F) {
+        const float t = std::min(0.85F, dist / seg);
+        p[0].x += dx * t;
+        p[0].y += dy * t;
+        break;
+      } else {
+        break;
+      }
+    }
+  };
+  if (trim_start > 0.0F) {
+    trim_front(pts, trim_start);
+  }
+  if (trim_end > 0.0F) {
+    std::ranges::reverse(pts);
+    trim_front(pts, trim_end);
+    std::ranges::reverse(pts);
+  }
+  if (pts.size() < 2U) {
+    return;
+  }
+
+  const float thick = (style == EdgeStyle::thick) ? 1.85F : 1.25F;
+  if (style != EdgeStyle::dashed) {
+    for (std::size_t k = 0U; k + 1U < pts.size(); ++k) {
+      if (std::hypot(pts[k + 1U].x - pts[k].x, pts[k + 1U].y - pts[k].y) >= 0.35F) {
+        emit_line(scene, pts[k].x, pts[k].y, pts[k + 1U].x, pts[k + 1U].y, thick, color);
+      }
+    }
+    return;
+  }
+
+  // Straight 2-point dashed edge uses the SDF dashed_line shader directly; multi-segment curves use arc-length dashing.
+  if (pts.size() == 2U) {
+    emit_dashed_line(scene, pts[0].x, pts[0].y, pts[1].x, pts[1].y, thick, color, 5.0F, 3.8F);
+    return;
+  }
+  constexpr float kDash = 5.0F;
+  constexpr float kGap = 3.8F;
+  constexpr float kPeriod = kDash + kGap;
+  float phase = 0.0F;
+  for (std::size_t k = 0U; k + 1U < pts.size(); ++k) {
+    const Pt a = pts[k];
+    const Pt b = pts[k + 1U];
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float len = std::hypot(dx, dy);
+    if (len < 0.25F) {
+      continue;
+    }
+    // Use native dashed_line on long straight runs so straight rails stay pixel-crisp and emit dashed_line primitives.
+    if (len >= 24.0F) {
+      emit_dashed_line(scene, a.x, a.y, b.x, b.y, thick, color, kDash, kGap);
+      phase = std::fmod(phase + len, kPeriod);
+      continue;
+    }
+    float pos = 0.0F;
+    while (pos < len - 0.05F) {
+      const float in_period = std::fmod(phase, kPeriod);
+      const bool drawing = in_period < kDash;
+      const float rem = drawing ? (kDash - in_period) : (kPeriod - in_period);
+      const float step = std::min(rem, len - pos);
+      if (drawing && step > 0.35F) {
+        const float t0 = pos / len;
+        const float t1 = (pos + step) / len;
+        emit_line(scene, a.x + dx * t0, a.y + dy * t0, a.x + dx * t1, a.y + dy * t1, thick, color);
+      }
+      pos += step;
+      phase = std::fmod(phase + step, kPeriod);
+    }
+  }
+}
+
+[[nodiscard]] std::vector<Pt> sample_cubic_bezier(Pt p0, Pt c1, Pt c2, Pt p3, int steps = 14) {
+  std::vector<Pt> out;
+  out.reserve(static_cast<std::size_t>(steps) + 1U);
+  for (int i = 0; i <= steps; ++i) {
+    const float t = static_cast<float>(i) / static_cast<float>(steps);
+    const float u = 1.0F - t;
+    const float b0 = u * u * u;
+    const float b1 = 3.0F * u * u * t;
+    const float b2 = 3.0F * u * t * t;
+    const float b3 = t * t * t;
+    out.push_back(Pt{
+        b0 * p0.x + b1 * c1.x + b2 * c2.x + b3 * p3.x,
+        b0 * p0.y + b1 * c1.y + b2 * c2.y + b3 * p3.y,
+    });
+  }
+  return out;
+}
+
+/// Convert an orthogonal or polyline corner list into a smooth path with rounded quadratic/circular corner fillets.
+[[nodiscard]] std::vector<Pt> sample_rounded_polyline(const std::vector<Pt>& corners, float max_r = 12.0F) {
+  if (corners.size() <= 2U) {
+    return corners;
+  }
+  std::vector<Pt> out;
+  out.reserve(corners.size() * 6U);
+  out.push_back(corners.front());
+  for (std::size_t i = 1U; i + 1U < corners.size(); ++i) {
+    const Pt prev = corners[i - 1U];
+    const Pt curr = corners[i];
+    const Pt next = corners[i + 1U];
+    const float d0 = std::hypot(curr.x - prev.x, curr.y - prev.y);
+    const float d1 = std::hypot(next.x - curr.x, next.y - curr.y);
+    const float r = std::min({max_r, d0 * 0.45F, d1 * 0.45F});
+    if (r < 1.5F) {
+      out.push_back(curr);
+      continue;
+    }
+    const Pt enter{curr.x - ((curr.x - prev.x) / d0) * r, curr.y - ((curr.y - prev.y) / d0) * r};
+    const Pt exit{curr.x + ((next.x - curr.x) / d1) * r, curr.y + ((next.y - curr.y) / d1) * r};
+    constexpr int kArcSteps = 6;
+    for (int s = 0; s <= kArcSteps; ++s) {
+      const float t = static_cast<float>(s) / static_cast<float>(kArcSteps);
+      const float u = 1.0F - t;
+      out.push_back(Pt{
+          u * u * enter.x + 2.0F * u * t * curr.x + t * t * exit.x,
+          u * u * enter.y + 2.0F * u * t * curr.y + t * t * exit.y,
+      });
+    }
+  }
+  out.push_back(corners.back());
+  return out;
+}
+
+enum class PortFace : std::uint8_t { right = 0, left, bottom, top };
+
+/// Exact shape-aware boundary port point along a cardinal face with perpendicular spread offset.
+[[nodiscard]] Pt shape_port_point(Rect box, NodeShape shape, PortFace face, float offset) noexcept {
+  const float cx = box.center_x();
+  const float cy = box.center_y();
+  const float hw = std::max(1.0F, box.w * 0.5F);
+  const float hh = std::max(1.0F, box.h * 0.5F);
+
+  if (shape == NodeShape::circle || shape == NodeShape::double_circle || shape == NodeShape::start_dot ||
+      shape == NodeShape::end_bullseye) {
+    const float r = std::min(hw, hh);
+    const float off = std::clamp(offset, -r * 0.65F, r * 0.65F);
+    const float reach = std::sqrt(std::max(0.0F, r * r - off * off));
+    switch (face) {
+      case PortFace::right:
+        return Pt{cx + reach, cy + off};
+      case PortFace::left:
+        return Pt{cx - reach, cy + off};
+      case PortFace::bottom:
+        return Pt{cx + off, cy + reach};
+      case PortFace::top:
+        return Pt{cx + off, cy - reach};
+    }
+  }
+
+  if (shape == NodeShape::diamond) {
+    switch (face) {
+      case PortFace::right: {
+        const float dy = std::clamp(offset, -hh * 0.48F, hh * 0.48F);
+        return Pt{cx + hw * (1.0F - std::abs(dy) / hh), cy + dy};
+      }
+      case PortFace::left: {
+        const float dy = std::clamp(offset, -hh * 0.48F, hh * 0.48F);
+        return Pt{cx - hw * (1.0F - std::abs(dy) / hh), cy + dy};
+      }
+      case PortFace::bottom: {
+        const float dx = std::clamp(offset, -hw * 0.48F, hw * 0.48F);
+        return Pt{cx + dx, cy + hh * (1.0F - std::abs(dx) / hw)};
+      }
+      case PortFace::top: {
+        const float dx = std::clamp(offset, -hw * 0.48F, hw * 0.48F);
+        return Pt{cx + dx, cy - hh * (1.0F - std::abs(dx) / hw)};
+      }
+    }
+  }
+
+  if (shape == NodeShape::stadium) {
+    const float r = std::min(hw, hh);
+    switch (face) {
+      case PortFace::right: {
+        const float dy = std::clamp(offset, -r * 0.65F, r * 0.65F);
+        const float dx = std::sqrt(std::max(0.0F, r * r - dy * dy));
+        return Pt{(box.x + box.w - r) + dx, cy + dy};
+      }
+      case PortFace::left: {
+        const float dy = std::clamp(offset, -r * 0.65F, r * 0.65F);
+        const float dx = std::sqrt(std::max(0.0F, r * r - dy * dy));
+        return Pt{(box.x + r) - dx, cy + dy};
+      }
+      case PortFace::bottom:
+        return Pt{std::clamp(cx + offset, box.x + r, box.x + box.w - r), box.y + box.h};
+      case PortFace::top:
+        return Pt{std::clamp(cx + offset, box.x + r, box.x + box.w - r), box.y};
+    }
+  }
+
+  const float top_pad = (shape == NodeShape::cylinder) ? std::min(13.0F, box.h * 0.28F) : std::min(8.0F, hh * 0.45F);
+  const float bot_pad = (shape == NodeShape::cylinder) ? std::min(9.0F, box.h * 0.20F) : std::min(8.0F, hh * 0.45F);
+  const float side_pad = std::min(10.0F, hw * 0.45F);
+  switch (face) {
+    case PortFace::right:
+      return Pt{box.x + box.w, std::clamp(cy + offset, box.y + top_pad, box.y + box.h - bot_pad)};
+    case PortFace::left:
+      return Pt{box.x, std::clamp(cy + offset, box.y + top_pad, box.y + box.h - bot_pad)};
+    case PortFace::bottom:
+      return Pt{std::clamp(cx + offset, box.x + side_pad, box.x + box.w - side_pad), box.y + box.h};
+    case PortFace::top:
+      return Pt{std::clamp(cx + offset, box.x + side_pad, box.x + box.w - side_pad), box.y};
+  }
+  return Pt{cx, cy};
 }
 
 /// Exact intersection of the ray from `origin` (inside `box`) toward `target` with the shape's outer border.
@@ -435,22 +662,22 @@ void emit_node_shape(DiagramScene& scene,
       emit_circle(scene, cx, cy, r.w * 0.5F, pal.accent_border);
       break;
     case NodeShape::end_bullseye:
-      emit_circle(scene, cx, cy, r.w * 0.5F, pal.canvas_bg, pal.accent_border, 1.65F);
+      emit_circle(scene, cx, cy, r.w * 0.5F, pal.canvas_bg, pal.accent_border, 1.5F);
       emit_circle(scene, cx, cy, r.w * 0.27F, pal.accent_border);
       break;
     case NodeShape::rect:
-      emit_rect(scene, r, 6.0F, pal.node_fill, pal.node_border, 1.25F);
+      emit_rect(scene, r, 7.0F, pal.node_fill, pal.node_border, 1.15F);
       break;
     case NodeShape::rounded:
-      emit_rect(scene, r, is_state_diagram ? 11.0F : 10.0F, pal.node_fill, pal.node_border, 1.25F);
+      emit_rect(scene, r, is_state_diagram ? 10.0F : 9.0F, pal.node_fill, pal.node_border, 1.15F);
       break;
     case NodeShape::stadium:
-      emit_rect(scene, r, r.h * 0.5F, pal.accent_fill, pal.accent_border, 1.3F);
+      emit_rect(scene, r, r.h * 0.5F, pal.accent_fill, pal.accent_border, 1.15F);
       break;
     case NodeShape::subroutine:
-      emit_rect(scene, r, 6.0F, pal.node_fill, pal.node_border, 1.25F);
-      emit_line(scene, r.x + 8.5F, r.y + 1.0F, r.x + 8.5F, r.y + r.h - 1.0F, 1.2F, pal.node_border);
-      emit_line(scene, r.x + r.w - 8.5F, r.y + 1.0F, r.x + r.w - 8.5F, r.y + r.h - 1.0F, 1.2F, pal.node_border);
+      emit_rect(scene, r, 7.0F, pal.node_fill, pal.node_border, 1.15F);
+      emit_line(scene, r.x + 8.5F, r.y + 1.0F, r.x + 8.5F, r.y + r.h - 1.0F, 1.1F, pal.node_border);
+      emit_line(scene, r.x + r.w - 8.5F, r.y + 1.0F, r.x + r.w - 8.5F, r.y + r.h - 1.0F, 1.1F, pal.node_border);
       break;
     case NodeShape::diamond: {
       const Pt top{cx, r.y};
@@ -461,10 +688,10 @@ void emit_node_shape(DiagramScene& scene,
       emit_triangle(scene, bottom.x, bottom.y, left.x, left.y, right.x, right.y, pal.decision_fill);
       // Seal shared midline against SDF 50%/50% anti-aliasing seam (opaque fill => 100% seamless).
       emit_line(scene, left.x + 2.5F, cy, right.x - 2.5F, cy, 2.0F, pal.decision_fill);
-      emit_line(scene, top.x, top.y, right.x, right.y, 1.3F, pal.decision_border);
-      emit_line(scene, right.x, right.y, bottom.x, bottom.y, 1.3F, pal.decision_border);
-      emit_line(scene, bottom.x, bottom.y, left.x, left.y, 1.3F, pal.decision_border);
-      emit_line(scene, left.x, left.y, top.x, top.y, 1.3F, pal.decision_border);
+      emit_line(scene, top.x, top.y, right.x, right.y, 1.15F, pal.decision_border);
+      emit_line(scene, right.x, right.y, bottom.x, bottom.y, 1.15F, pal.decision_border);
+      emit_line(scene, bottom.x, bottom.y, left.x, left.y, 1.15F, pal.decision_border);
+      emit_line(scene, left.x, left.y, top.x, top.y, 1.15F, pal.decision_border);
       break;
     }
     case NodeShape::hexagon: {
@@ -511,19 +738,19 @@ void emit_node_shape(DiagramScene& scene,
       emit_circle(scene, cx, cy, std::max(4.0F, r.w * 0.5F - 4.2F), Color{0, 0, 0, 0}, pal.accent_border, 1.2F);
       break;
     case NodeShape::cylinder: {
-      const float ry = std::min(7.0F, r.h * 0.18F);
-      // 1. Bottom rounded cap with border
-      emit_rect(scene, Rect{r.x, r.y + r.h - ry * 2.0F, r.w, ry * 2.0F}, ry, pal.storage_fill, pal.storage_border, 1.3F);
+      const float ry = std::min(5.5F, r.h * 0.15F);
+      // 1. Bottom rounded cap with crisp architectural border
+      emit_rect(scene, Rect{r.x, r.y + r.h - ry * 2.0F, r.w, ry * 2.0F}, ry, pal.storage_fill, pal.storage_border, 1.15F);
       // 2. Solid body covering top arc of bottom cap cleanly
-      emit_rect(scene, Rect{r.x + 0.65F, r.y + ry, std::max(1.0F, r.w - 1.3F), std::max(1.0F, r.h - ry * 2.0F + 0.6F)},
+      emit_rect(scene, Rect{r.x + 0.6F, r.y + ry, std::max(1.0F, r.w - 1.2F), std::max(1.0F, r.h - ry * 2.0F + 0.6F)},
                 0.0F,
                 pal.storage_fill);
       // 3. Left & right vertical walls
-      emit_line(scene, r.x + 0.65F, r.y + ry, r.x + 0.65F, r.y + r.h - ry, 1.3F, pal.storage_border);
-      emit_line(scene, r.x + r.w - 0.65F, r.y + ry, r.x + r.w - 0.65F, r.y + r.h - ry, 1.3F, pal.storage_border);
-      // 4. Top cap slightly tinted for subtle 3D drum depth
-      const Color top_fill = lerp_color(pal.storage_fill, pal.storage_border, 0.12F);
-      emit_rect(scene, Rect{r.x, r.y, r.w, ry * 2.0F}, ry, top_fill, pal.storage_border, 1.3F);
+      emit_line(scene, r.x + 0.6F, r.y + ry, r.x + 0.6F, r.y + r.h - ry, 1.15F, pal.storage_border);
+      emit_line(scene, r.x + r.w - 0.6F, r.y + ry, r.x + r.w - 0.6F, r.y + r.h - ry, 1.15F, pal.storage_border);
+      // 4. Top cap gently tinted for clean drum depth
+      const Color top_fill = lerp_color(pal.storage_fill, pal.storage_border, 0.10F);
+      emit_rect(scene, Rect{r.x, r.y, r.w, ry * 2.0F}, ry, top_fill, pal.storage_border, 1.15F);
       break;
     }
   }
@@ -742,8 +969,8 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
         ln.h = 22.0F;
         break;
       case NodeShape::diamond:
-        ln.w = std::max(88.0F, tw + th * 0.85F + 36.0F);
-        ln.h = std::max(54.0F, th + tw * 0.36F + 26.0F);
+        ln.w = std::max(106.0F, tw + 58.0F);
+        ln.h = std::max(54.0F, th + 38.0F);
         break;
       case NodeShape::circle: {
         const float d = std::max(52.0F, std::hypot(tw, th) + 22.0F);
@@ -927,7 +1154,8 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     max_layer = std::max(max_layer, lnodes[i].layer);
   }
 
-  // Phase 3: Insert dummy routing waypoints for edges spanning > 1 layer.
+  // Phase 3: Insert dummy routing waypoints for forward edges spanning > 1 layer.
+  // Long back-edges (`le.reversed`) route cleanly along a dedicated outer bus so they never distort inner layer alignment.
   for (auto& le : ledges) {
     if (le.is_self_loop) {
       continue;
@@ -935,7 +1163,7 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     const std::size_t u = le.reversed ? le.dst : le.src;
     const std::size_t v = le.reversed ? le.src : le.dst;
     le.chain.push_back(u);
-    if (lnodes[v].layer > lnodes[u].layer + 1) {
+    if (!le.reversed && lnodes[v].layer > lnodes[u].layer + 1) {
       const std::string common_sg = (lnodes[u].subgraph_id == lnodes[v].subgraph_id) ? lnodes[u].subgraph_id : std::string{};
       for (int L = lnodes[u].layer + 1; L < lnodes[v].layer; ++L) {
         const std::size_t didx = lnodes.size();
@@ -1058,20 +1286,20 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     layer_thick[L] = std::max(layer_thick[L], 16.0F);
   }
 
-  // Compute inter-layer gaps considering edge labels and subgraph title openings.
-  std::vector<float> layer_gap(layer_count, horizontal ? 46.0F : 40.0F);
+  // Compute inter-layer gaps considering forward edge labels and subgraph entry/exit boundaries.
+  std::vector<float> layer_gap(layer_count, horizontal ? 54.0F : 44.0F);
   for (const auto& le : ledges) {
-    if (le.is_self_loop || le.label_wt.lines.empty() || le.chain.size() < 2U) {
+    if (le.is_self_loop || le.reversed || le.label_wt.lines.empty() || le.chain.size() < 2U) {
       continue;
     }
     const std::size_t mid_seg = (le.chain.size() - 1U) / 2U;
     const std::size_t L = static_cast<std::size_t>(std::min(lnodes[le.chain[mid_seg]].layer, lnodes[le.chain[mid_seg + 1U]].layer));
     if (L + 1U < layer_count) {
-      const float needed = horizontal ? (le.label_wt.width + 28.0F) : (le.label_wt.height + 30.0F);
+      const float needed = horizontal ? (le.label_wt.width + 36.0F) : (le.label_wt.height + 32.0F);
       layer_gap[L] = std::max(layer_gap[L], needed);
     }
   }
-  // Extra gap when a subgraph begins on layer L+1 (or ends on layer L).
+  // Extra breathing room when a subgraph begins on layer L+1 or ends on layer L.
   std::vector<std::unordered_set<std::string>> layer_sgs(layer_count);
   for (std::size_t L = 0U; L < layer_count; ++L) {
     for (const std::size_t i : layers[L]) {
@@ -1088,8 +1316,16 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
         break;
       }
     }
+    if (!boundary) {
+      for (const auto& sg : layer_sgs[L]) {
+        if (!layer_sgs[L + 1U].contains(sg)) {
+          boundary = true;
+          break;
+        }
+      }
+    }
     if (boundary) {
-      layer_gap[L] += horizontal ? 24.0F : 32.0F;
+      layer_gap[L] += horizontal ? 24.0F : 30.0F;
     }
   }
 
@@ -1136,13 +1372,34 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     }
   }
 
-  // Iterative neighbor alignment with strict non-overlapping left/right constraint enforcement.
+  // Iterative neighbor alignment with strict non-overlapping constraint enforcement & exact barycenter centering.
   auto enforce_layer_separation = [&](std::size_t L) {
     const auto& bucket = layers[L];
     if (bucket.size() <= 1U) {
       return;
     }
-    // Forward push
+    // Capture desired barycenter target before separation packing so packing never drifts downward.
+    float target_sum = 0.0F;
+    int target_cnt = 0;
+    for (const std::size_t u : bucket) {
+      if (!up_adj[u].empty() || !down_adj[u].empty()) {
+        float nb_sum = 0.0F;
+        int nb_cnt = 0;
+        for (const std::size_t nb : up_adj[u]) {
+          nb_sum += lnodes[nb].secondary;
+          ++nb_cnt;
+        }
+        for (const std::size_t nb : down_adj[u]) {
+          nb_sum += lnodes[nb].secondary;
+          ++nb_cnt;
+        }
+        target_sum += nb_sum / static_cast<float>(nb_cnt);
+        ++target_cnt;
+      }
+    }
+    const float desired_center = (target_cnt > 0) ? (target_sum / static_cast<float>(target_cnt)) : 0.0F;
+
+    // Forward push to guarantee minimum sibling gaps without overlap.
     for (std::size_t k = 1U; k < bucket.size(); ++k) {
       const std::size_t prev = bucket[k - 1U];
       const std::size_t cur = bucket[k];
@@ -1151,27 +1408,12 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
         lnodes[cur].secondary = min_s;
       }
     }
-    // Re-center around average displacement so layout stays balanced
-    float shift = 0.0F;
-    for (std::size_t k = 0U; k < bucket.size(); ++k) {
-      const std::size_t u = bucket[k];
-      if (!up_adj[u].empty() || !down_adj[u].empty()) {
-        float target = 0.0F;
-        int cnt = 0;
-        for (const std::size_t nb : up_adj[u]) {
-          target += lnodes[nb].secondary;
-          ++cnt;
-        }
-        for (const std::size_t nb : down_adj[u]) {
-          target += lnodes[nb].secondary;
-          ++cnt;
-        }
-        shift += (target / static_cast<float>(cnt) - lnodes[u].secondary);
-      }
-    }
-    shift /= static_cast<float>(bucket.size());
+    // Re-center the packed bucket's span midpoint directly onto the desired barycenter so branches stay symmetric.
+    const float lo = lnodes[bucket.front()].secondary - node_sec(bucket.front()) * 0.5F;
+    const float hi = lnodes[bucket.back()].secondary + node_sec(bucket.back()) * 0.5F;
+    const float shift = desired_center - (lo + hi) * 0.5F;
     for (const std::size_t u : bucket) {
-      lnodes[u].secondary += shift * 0.35F;
+      lnodes[u].secondary += shift;
     }
   };
 
@@ -1307,48 +1549,102 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     }
   }
 
+  // Spread forward fan-out / fan-in ports smoothly per node sorted by opposite endpoint so arrows never collide.
+  std::vector<std::vector<std::size_t>> node_fwd_out(real_count);
+  std::vector<std::vector<std::size_t>> node_fwd_in(real_count);
+  for (std::size_t ei = 0U; ei < ledges.size(); ++ei) {
+    const LayoutEdge& le = ledges[ei];
+    if (le.is_self_loop || le.reversed) {
+      continue;
+    }
+    const auto& grp = pair_groups[PairKey{std::min(le.src, le.dst), std::max(le.src, le.dst)}];
+    if (grp.size() > 1U) {
+      continue;
+    }
+    if (le.src < real_count && !le.src_sg.has_value()) {
+      node_fwd_out[le.src].push_back(ei);
+    }
+    if (le.dst < real_count && !le.dst_sg.has_value()) {
+      node_fwd_in[le.dst].push_back(ei);
+    }
+  }
+  auto edge_port_offset = [&](const std::vector<std::size_t>& list, std::size_t ei, float face_span, bool sort_by_dst) -> float {
+    if (list.size() <= 1U) {
+      return 0.0F;
+    }
+    std::vector<std::size_t> sorted = list;
+    std::ranges::stable_sort(sorted, [&](std::size_t a, std::size_t b) {
+      const Rect& ra = lnodes[sort_by_dst ? ledges[a].dst : ledges[a].src].rect;
+      const Rect& rb = lnodes[sort_by_dst ? ledges[b].dst : ledges[b].src].rect;
+      return horizontal ? (ra.center_y() < rb.center_y()) : (ra.center_x() < rb.center_x());
+    });
+    const auto it = std::ranges::find(sorted, ei);
+    const std::size_t rank = (it != sorted.end()) ? static_cast<std::size_t>(it - sorted.begin()) : 0U;
+    const float spacing = std::min(12.0F, (face_span * 0.48F) / static_cast<float>(sorted.size() - 1U));
+    return (static_cast<float>(rank) - 0.5F * static_cast<float>(sorted.size() - 1U)) * spacing;
+  };
+
+  auto place_edge_label = [&](Pt mid, const WrappedText& wt, float parallel_offset, Pt seg_dir) {
+    if (wt.lines.empty()) {
+      return;
+    }
+    const float pw = wt.width + 12.0F;
+    const float ph = wt.height + 5.0F;
+    float pill_cx = mid.x;
+    float pill_cy = mid.y;
+    if (std::abs(parallel_offset) > 0.1F) {
+      const float push = (parallel_offset > 0.0F ? 1.0F : -1.0F) * (ph * 0.48F + 2.0F);
+      pill_cx += (-seg_dir.y) * push;
+      pill_cy += (seg_dir.x) * push;
+    }
+    Rect pill{pill_cx - pw * 0.5F, pill_cy - ph * 0.5F, pw, ph};
+    for (int attempt = 0; attempt < 6; ++attempt) {
+      bool hit = false;
+      for (const auto& prev : edge_labels) {
+        if (pill.expanded(2.0F, 2.0F).intersects(prev.pill)) {
+          pill.y += (attempt % 2 == 0) ? (ph + 4.0F) : -(ph + 4.0F) * static_cast<float>(attempt);
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        break;
+      }
+    }
+    edge_labels.push_back(PendingEdgeLabel{.pill = pill, .wt = wt});
+  };
+
+  int back_lane_idx = 0;
   for (std::size_t ei = 0U; ei < ledges.size(); ++ei) {
     const LayoutEdge& le = ledges[ei];
     const FlowEdge& fe = fc.edges[le.orig_idx];
-    const float stroke_w = (fe.style == EdgeStyle::thick) ? 2.4F : 1.5F;
+    const float stroke_w = (fe.style == EdgeStyle::thick) ? 1.85F : 1.25F;
 
     if (le.is_self_loop) {
       const Rect& nr = lnodes[le.src].rect;
       const float loop_out = 28.0F;
-      std::vector<Pt> pts;
+      std::vector<Pt> corners;
       if (horizontal) {
-        const float x0 = nr.center_x() - 8.0F;
-        const float x1 = nr.center_x() + 8.0F;
+        const float x0 = nr.center_x() - 10.0F;
+        const float x1 = nr.center_x() + 10.0F;
         const float y_base = nr.y + nr.h;
-        pts = {Pt{x0, y_base}, Pt{x0, y_base + loop_out}, Pt{x1, y_base + loop_out}, Pt{x1, y_base}};
+        corners = {Pt{x0, y_base}, Pt{x0, y_base + loop_out}, Pt{x1, y_base + loop_out}, Pt{x1, y_base}};
       } else {
-        const float y0 = nr.center_y() - 8.0F;
-        const float y1 = nr.center_y() + 8.0F;
+        const float y0 = nr.center_y() - 10.0F;
+        const float y1 = nr.center_y() + 10.0F;
         const float x_base = nr.x + nr.w;
-        pts = {Pt{x_base, y0}, Pt{x_base + loop_out, y0}, Pt{x_base + loop_out, y1}, Pt{x_base, y1}};
+        corners = {Pt{x_base, y0}, Pt{x_base + loop_out, y0}, Pt{x_base + loop_out, y1}, Pt{x_base, y1}};
       }
-      for (std::size_t k = 0U; k + 1U < pts.size(); ++k) {
-        Pt a = pts[k];
-        Pt b = pts[k + 1U];
-        if (k + 2U == pts.size() && fe.end_arrow == ArrowHead::normal) {
-          const float dx = b.x - a.x;
-          const float dy = b.y - a.y;
-          const float d = std::hypot(dx, dy);
-          if (d > 6.0F) {
-            b.x -= (dx / d) * 6.0F;
-            b.y -= (dy / d) * 6.0F;
-          }
-        }
-        emit_styled_segment(scene, a, b, fe.style, pal.edge_stroke);
-      }
-      const Pt last_a = pts[pts.size() - 2U];
-      const Pt last_b = pts.back();
+      const std::vector<Pt> smooth = sample_rounded_polyline(corners, 9.0F);
+      emit_polyline_styled(scene, smooth, fe.style, pal.edge_stroke, 0.0F, fe.end_arrow == ArrowHead::normal ? 5.5F : 0.0F);
+      const Pt last_a = corners[corners.size() - 2U];
+      const Pt last_b = corners.back();
       const float d = std::max(1e-4F, std::hypot(last_b.x - last_a.x, last_b.y - last_a.y));
       emit_arrowhead(scene, last_b, Pt{(last_b.x - last_a.x) / d, (last_b.y - last_a.y) / d}, fe.end_arrow, pal.edge_stroke, stroke_w);
       if (!le.label_wt.lines.empty()) {
-        const Pt mid{(pts[1].x + pts[2].x) * 0.5F, (pts[1].y + pts[2].y) * 0.5F};
+        const Pt mid{(corners[1].x + corners[2].x) * 0.5F, (corners[1].y + corners[2].y) * 0.5F};
         const float pw = le.label_wt.width + 12.0F;
-        const float ph = le.label_wt.height + 6.0F;
+        const float ph = le.label_wt.height + 5.0F;
         const Rect pill = horizontal ? Rect{mid.x - pw * 0.5F, mid.y + 4.0F, pw, ph}
                                      : Rect{mid.x + 6.0F, mid.y - ph * 0.5F, pw, ph};
         edge_labels.push_back(PendingEdgeLabel{.pill = pill, .wt = le.label_wt});
@@ -1365,133 +1661,213 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
       continue;
     }
 
-    // Parallel offset when multiple edges connect the same pair of endpoints.
-    float parallel_offset = 0.0F;
     const auto& grp = pair_groups[PairKey{std::min(le.src, le.dst), std::max(le.src, le.dst)}];
-    if (grp.size() > 1U) {
-      const auto it = std::ranges::find(grp, ei);
-      const std::size_t rank = (it != grp.end()) ? static_cast<std::size_t>(it - grp.begin()) : 0U;
-      parallel_offset = (static_cast<float>(rank) - 0.5F * static_cast<float>(grp.size() - 1U)) * 16.0F;
-      // Consistent orientation relative to canonical (min->max) direction.
-      if (le.src > le.dst) {
-        parallel_offset = -parallel_offset;
-      }
-    }
-
     const Rect src_rect = (le.src_sg.has_value() && sg_valid[*le.src_sg]) ? sg_rects[*le.src_sg] : lnodes[ordered_chain.front()].rect;
     const NodeShape src_shape = le.src_sg.has_value() ? NodeShape::rect : lnodes[ordered_chain.front()].shape;
     const Rect dst_rect = (le.dst_sg.has_value() && sg_valid[*le.dst_sg]) ? sg_rects[*le.dst_sg] : lnodes[ordered_chain.back()].rect;
     const NodeShape dst_shape = le.dst_sg.has_value() ? NodeShape::rect : lnodes[ordered_chain.back()].shape;
 
-    std::vector<Pt> pts;
-    pts.reserve(ordered_chain.size());
-    pts.push_back(Pt{src_rect.center_x(), src_rect.center_y()});
-    for (std::size_t k = 1U; k + 1U < ordered_chain.size(); ++k) {
-      const Rect& dr = lnodes[ordered_chain[k]].rect;
-      pts.push_back(Pt{dr.center_x(), dr.center_y()});
-    }
-    pts.push_back(Pt{dst_rect.center_x(), dst_rect.center_y()});
+    // 2A. Dedicated clean rounded-corner outer bus for cycle back-edges (never slices through subgraphs or nodes).
+    if (le.reversed && grp.size() == 1U) {
+      std::vector<Pt> corners;
+      Pt label_mid{};
+      if (horizontal) {
+        const float span_x0 = std::min(src_rect.x, dst_rect.x) - 10.0F;
+        const float span_x1 = std::max(src_rect.x + src_rect.w, dst_rect.x + dst_rect.w) + 10.0F;
+        float top_bound = std::min(src_rect.y, dst_rect.y);
+        for (std::size_t i = 0U; i < real_count; ++i) {
+          const Rect& r = lnodes[i].rect;
+          if (r.x + r.w >= span_x0 && r.x <= span_x1) {
+            top_bound = std::min(top_bound, r.y);
+          }
+        }
+        for (std::size_t s = 0U; s < fc.subgraphs.size(); ++s) {
+          if (sg_valid[s] && sg_rects[s].x + sg_rects[s].w >= span_x0 && sg_rects[s].x <= span_x1) {
+            top_bound = std::min(top_bound, sg_rects[s].y);
+          }
+        }
+        const float lane_y = top_bound - 22.0F - static_cast<float>(back_lane_idx++) * 24.0F;
+        // Shift horizontal back-edge vertical drops cleanly past any subgraph title sitting above the target port.
+        auto clear_sg_title_offset = [&](Rect nr, NodeShape nsh) -> float {
+          const float cx = nr.center_x();
+          float off = 0.0F;
+          for (std::size_t s = 0U; s < fc.subgraphs.size(); ++s) {
+            if (!sg_valid[s] || fc.subgraphs[s].title.empty()) {
+              continue;
+            }
+            const Rect& sr = sg_rects[s];
+            if (sr.y < nr.y && sr.y + sr.h > nr.y) {
+              const float tw = measurer.advance(fc.subgraphs[s].title, type::meta, FontStyle::semibold);
+              const float tx0 = sr.x + 8.0F;
+              const float tx1 = sr.x + 12.0F + tw + 8.0F;
+              if (cx + off >= tx0 && cx + off <= tx1) {
+                const float max_off = (nsh == NodeShape::stadium) ? std::max(0.0F, nr.w * 0.5F - nr.h * 0.5F)
+                                                                  : std::max(0.0F, nr.w * 0.5F - 12.0F);
+                const float needed = tx1 - cx;
+                if (needed <= max_off) {
+                  off = needed;
+                } else {
+                  off = max_off;
+                }
+              }
+            }
+          }
+          return off;
+        };
+        const Pt p0 = shape_port_point(src_rect, src_shape, PortFace::top, clear_sg_title_offset(src_rect, src_shape));
+        const Pt p3 = shape_port_point(dst_rect, dst_shape, PortFace::top, clear_sg_title_offset(dst_rect, dst_shape));
+        corners = {p0, Pt{p0.x, lane_y}, Pt{p3.x, lane_y}, p3};
+        label_mid = Pt{(p0.x + p3.x) * 0.5F, lane_y};
+      } else {
+        const float span_y0 = std::min(src_rect.y, dst_rect.y) - 10.0F;
+        const float span_y1 = std::max(src_rect.y + src_rect.h, dst_rect.y + dst_rect.h) + 10.0F;
+        float right_bound = std::max(src_rect.x + src_rect.w, dst_rect.x + dst_rect.w);
+        for (std::size_t i = 0U; i < real_count; ++i) {
+          const Rect& r = lnodes[i].rect;
+          if (r.y + r.h >= span_y0 && r.y <= span_y1) {
+            right_bound = std::max(right_bound, r.x + r.w);
+          }
+        }
+        for (std::size_t s = 0U; s < fc.subgraphs.size(); ++s) {
+          if (sg_valid[s] && sg_rects[s].y + sg_rects[s].h >= span_y0 && sg_rects[s].y <= span_y1) {
+            right_bound = std::max(right_bound, sg_rects[s].x + sg_rects[s].w);
+          }
+        }
+        const float lane_x = right_bound + 24.0F + static_cast<float>(back_lane_idx++) * 24.0F;
+        const Pt p0 = shape_port_point(src_rect, src_shape, PortFace::right, 0.0F);
+        const Pt p3 = shape_port_point(dst_rect, dst_shape, PortFace::right, 0.0F);
+        corners = {p0, Pt{lane_x, p0.y}, Pt{lane_x, p3.y}, p3};
+        label_mid = Pt{lane_x, (p0.y + p3.y) * 0.5F};
+      }
 
-    // Apply perpendicular offset for parallel / bidirectional edges.
-    if (std::abs(parallel_offset) > 0.1F) {
-      const float dx = pts.back().x - pts.front().x;
-      const float dy = pts.back().y - pts.front().y;
+      const std::vector<Pt> smooth = sample_rounded_polyline(corners, 12.0F);
+      emit_polyline_styled(scene,
+                           smooth,
+                           fe.style,
+                           pal.edge_stroke,
+                           fe.start_arrow == ArrowHead::normal ? 5.5F : 0.0F,
+                           fe.end_arrow == ArrowHead::normal ? 5.5F : 0.0F);
+      if (fe.start_arrow != ArrowHead::none) {
+        const Pt dir = horizontal ? Pt{0.0F, 1.0F} : Pt{-1.0F, 0.0F};
+        emit_arrowhead(scene, corners.front(), dir, fe.start_arrow, pal.edge_stroke, stroke_w);
+      }
+      if (fe.end_arrow != ArrowHead::none) {
+        const Pt dir = horizontal ? Pt{0.0F, 1.0F} : Pt{-1.0F, 0.0F};
+        emit_arrowhead(scene, corners.back(), dir, fe.end_arrow, pal.edge_stroke, stroke_w);
+      }
+      place_edge_label(label_mid, le.label_wt, 0.0F, Pt{1.0F, 0.0F});
+      continue;
+    }
+
+    // 2B. Parallel / bidirectional pair (e.g. `Streaming <-> ToolWait`): crisp separated parallel tracks.
+    if (grp.size() > 1U) {
+      const auto it = std::ranges::find(grp, ei);
+      const std::size_t rank = (it != grp.end()) ? static_cast<std::size_t>(it - grp.begin()) : 0U;
+      float parallel_offset = (static_cast<float>(rank) - 0.5F * static_cast<float>(grp.size() - 1U)) * 15.0F;
+      if (le.src > le.dst) {
+        parallel_offset = -parallel_offset;
+      }
+
+      Pt p0{src_rect.center_x(), src_rect.center_y()};
+      Pt p1{dst_rect.center_x(), dst_rect.center_y()};
+      const float dx = p1.x - p0.x;
+      const float dy = p1.y - p0.y;
       const float d = std::max(1e-4F, std::hypot(dx, dy));
       const float nx = -dy / d;
       const float ny = dx / d;
-      for (auto& pt : pts) {
-        pt.x += nx * parallel_offset;
-        pt.y += ny * parallel_offset;
+      p0.x += nx * parallel_offset;
+      p0.y += ny * parallel_offset;
+      p1.x += nx * parallel_offset;
+      p1.y += ny * parallel_offset;
+      p0 = clip_ray_to_shape(src_rect, src_shape, p0, p1);
+      p1 = clip_ray_to_shape(dst_rect, dst_shape, p1, p0);
+
+      emit_polyline_styled(scene,
+                           {p0, p1},
+                           fe.style,
+                           pal.edge_stroke,
+                           fe.start_arrow == ArrowHead::normal ? 5.5F : 0.0F,
+                           fe.end_arrow == ArrowHead::normal ? 5.5F : 0.0F);
+      const float sd = std::max(1e-4F, std::hypot(p1.x - p0.x, p1.y - p0.y));
+      const Pt udir{(p1.x - p0.x) / sd, (p1.y - p0.y) / sd};
+      if (fe.start_arrow != ArrowHead::none) {
+        emit_arrowhead(scene, p0, Pt{-udir.x, -udir.y}, fe.start_arrow, pal.edge_stroke, stroke_w);
       }
+      if (fe.end_arrow != ArrowHead::none) {
+        emit_arrowhead(scene, p1, udir, fe.end_arrow, pal.edge_stroke, stroke_w);
+      }
+      place_edge_label(Pt{(p0.x + p1.x) * 0.5F, (p0.y + p1.y) * 0.5F}, le.label_wt, parallel_offset, udir);
+      continue;
     }
 
-    // Clip first and last waypoints to exact shape borders (preserving parallel track offset).
-    const Pt start_border = clip_ray_to_shape(src_rect, src_shape, pts.front(), pts[1]);
-    const Pt end_border = clip_ray_to_shape(dst_rect, dst_shape, pts.back(), pts[pts.size() - 2U]);
-    pts.front() = start_border;
-    pts.back() = end_border;
+    // 2C. Standard forward edge: cardinal port spreading + silky Cubic Bezier S-curve (or smooth multi-hop curve).
+    const PortFace out_face = horizontal ? (reversed_axis ? PortFace::left : PortFace::right)
+                                         : (reversed_axis ? PortFace::top : PortFace::bottom);
+    const PortFace in_face = horizontal ? (reversed_axis ? PortFace::right : PortFace::left)
+                                        : (reversed_axis ? PortFace::bottom : PortFace::top);
+    const float out_off = (!le.src_sg.has_value() && le.src < real_count)
+                              ? edge_port_offset(node_fwd_out[le.src], ei, horizontal ? src_rect.h : src_rect.w, true)
+                              : 0.0F;
+    const float in_off = (!le.dst_sg.has_value() && le.dst < real_count)
+                             ? edge_port_offset(node_fwd_in[le.dst], ei, horizontal ? dst_rect.h : dst_rect.w, false)
+                             : 0.0F;
 
-    // Emit line segments (shortening tips slightly under filled arrowheads so caps stay crisp).
-    for (std::size_t k = 0U; k + 1U < pts.size(); ++k) {
-      Pt a = pts[k];
-      Pt b = pts[k + 1U];
-      const float dx = b.x - a.x;
-      const float dy = b.y - a.y;
-      const float d = std::hypot(dx, dy);
-      if (d < 0.5F) {
-        continue;
+    const Pt p_start = shape_port_point(src_rect, src_shape, out_face, out_off);
+    const Pt p_end = shape_port_point(dst_rect, dst_shape, in_face, in_off);
+    const Pt axis_dir = horizontal ? Pt{reversed_axis ? -1.0F : 1.0F, 0.0F}
+                                   : Pt{0.0F, reversed_axis ? -1.0F : 1.0F};
+
+    std::vector<Pt> curve_pts;
+    Pt label_mid{};
+    if (ordered_chain.size() == 2U) {
+      const float primary_span = horizontal ? std::abs(p_end.x - p_start.x) : std::abs(p_end.y - p_start.y);
+      const float cross_span = horizontal ? std::abs(p_end.y - p_start.y) : std::abs(p_end.x - p_start.x);
+      if (cross_span < 1.5F) {
+        curve_pts = {p_start, p_end};
+        label_mid = Pt{(p_start.x + p_end.x) * 0.5F, (p_start.y + p_end.y) * 0.5F};
+      } else {
+        const float ctrl = std::clamp(primary_span * 0.50F, 18.0F, 72.0F);
+        const Pt c1{p_start.x + axis_dir.x * ctrl, p_start.y + axis_dir.y * ctrl};
+        const Pt c2{p_end.x - axis_dir.x * ctrl, p_end.y - axis_dir.y * ctrl};
+        curve_pts = sample_cubic_bezier(p_start, c1, c2, p_end, 14);
+        label_mid = curve_pts[curve_pts.size() / 2U];
       }
-      const float ux = dx / d;
-      const float uy = dy / d;
-      if (k == 0U && fe.start_arrow == ArrowHead::normal && d > 7.0F) {
-        a.x += ux * 6.5F;
-        a.y += uy * 6.5F;
+    } else {
+      // Multi-layer forward edge through dummy waypoints: smooth rounded polyline with orthogonal end ports.
+      std::vector<Pt> raw;
+      raw.reserve(ordered_chain.size() + 2U);
+      raw.push_back(p_start);
+      for (std::size_t k = 1U; k + 1U < ordered_chain.size(); ++k) {
+        const Rect& dr = lnodes[ordered_chain[k]].rect;
+        raw.push_back(Pt{dr.center_x(), dr.center_y()});
       }
-      if (k + 2U == pts.size() && fe.end_arrow == ArrowHead::normal && d > 7.0F) {
-        b.x -= ux * 6.5F;
-        b.y -= uy * 6.5F;
-      }
-      emit_styled_segment(scene, a, b, fe.style, pal.edge_stroke);
+      raw.push_back(p_end);
+      curve_pts = sample_rounded_polyline(raw, 14.0F);
+      label_mid = curve_pts[curve_pts.size() / 2U];
     }
 
-    // Emit start / end arrowheads.
-    if (fe.start_arrow != ArrowHead::none) {
-      const float dx = pts[0].x - pts[1].x;
-      const float dy = pts[0].y - pts[1].y;
+    emit_polyline_styled(scene,
+                         curve_pts,
+                         fe.style,
+                         pal.edge_stroke,
+                         fe.start_arrow == ArrowHead::normal ? 5.5F : 0.0F,
+                         fe.end_arrow == ArrowHead::normal ? 5.5F : 0.0F);
+
+    if (fe.start_arrow != ArrowHead::none && curve_pts.size() >= 2U) {
+      const float dx = curve_pts[0].x - curve_pts[1].x;
+      const float dy = curve_pts[0].y - curve_pts[1].y;
       const float d = std::max(1e-4F, std::hypot(dx, dy));
-      emit_arrowhead(scene, pts[0], Pt{dx / d, dy / d}, fe.start_arrow, pal.edge_stroke, stroke_w);
+      emit_arrowhead(scene, curve_pts.front(), Pt{dx / d, dy / d}, fe.start_arrow, pal.edge_stroke, stroke_w);
     }
-    if (fe.end_arrow != ArrowHead::none) {
-      const Pt prev = pts[pts.size() - 2U];
-      const Pt tip = pts.back();
+    if (fe.end_arrow != ArrowHead::none && curve_pts.size() >= 2U) {
+      const Pt prev = curve_pts[curve_pts.size() - 2U];
+      const Pt tip = curve_pts.back();
       const float dx = tip.x - prev.x;
       const float dy = tip.y - prev.y;
       const float d = std::max(1e-4F, std::hypot(dx, dy));
       emit_arrowhead(scene, tip, Pt{dx / d, dy / d}, fe.end_arrow, pal.edge_stroke, stroke_w);
     }
-
-    // Place edge label on the longest segment midpoint.
-    if (!le.label_wt.lines.empty()) {
-      std::size_t best_seg = 0U;
-      float best_len = -1.0F;
-      for (std::size_t k = 0U; k + 1U < pts.size(); ++k) {
-        const float len = std::hypot(pts[k + 1U].x - pts[k].x, pts[k + 1U].y - pts[k].y);
-        if (len > best_len) {
-          best_len = len;
-          best_seg = k;
-        }
-      }
-      const Pt mid{(pts[best_seg].x + pts[best_seg + 1U].x) * 0.5F,
-                   (pts[best_seg].y + pts[best_seg + 1U].y) * 0.5F};
-      const float pw = le.label_wt.width + 12.0F;
-      const float ph = le.label_wt.height + 6.0F;
-      float pill_cx = mid.x;
-      float pill_cy = mid.y;
-      if (std::abs(parallel_offset) > 0.1F) {
-        const float sdx = pts[best_seg + 1U].x - pts[best_seg].x;
-        const float sdy = pts[best_seg + 1U].y - pts[best_seg].y;
-        const float sd = std::max(1e-4F, std::hypot(sdx, sdy));
-        const float push = (parallel_offset > 0.0F ? 1.0F : -1.0F) * (ph * 0.45F + 2.0F);
-        pill_cx += (-sdy / sd) * push;
-        pill_cy += (sdx / sd) * push;
-      }
-      Rect pill{pill_cx - pw * 0.5F, pill_cy - ph * 0.5F, pw, ph};
-      // Nudge away from any previously placed edge label pill.
-      for (int attempt = 0; attempt < 6; ++attempt) {
-        bool hit = false;
-        for (const auto& prev : edge_labels) {
-          if (pill.expanded(2.0F, 2.0F).intersects(prev.pill)) {
-            pill.y += (attempt % 2 == 0) ? (ph + 4.0F) : -(ph + 4.0F) * static_cast<float>(attempt);
-            hit = true;
-            break;
-          }
-        }
-        if (!hit) {
-          break;
-        }
-      }
-      edge_labels.push_back(PendingEdgeLabel{.pill = pill, .wt = le.label_wt});
-    }
+    place_edge_label(label_mid, le.label_wt, 0.0F, axis_dir);
   }
 
   // 3. Real nodes (drawn AFTER edges so opaque fills cleanly cover edge entry stubs).
@@ -2037,54 +2413,54 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
     const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0x0D1016);
     return DiagramPalette{
         .canvas_bg = solid_bg,
-        .node_fill = hex(0x161C2A),
-        .node_border = hex(0x313C58),
-        .accent_fill = hex(0x1E2648),
-        .accent_border = accent.a > 0.1F ? accent : hex(0x6E7CF5),
-        .decision_fill = hex(0x282115),
-        .decision_border = hex(0xD99E2E),
-        .storage_fill = hex(0x132822),
-        .storage_border = hex(0x34D399),
-        .subgraph_fill = hex(0x131824, 0.76F),
-        .subgraph_border = hex(0x27314A),
-        .edge_stroke = hex(0x8896B3),
+        .node_fill = hex(0x151A26),
+        .node_border = hex(0x2E374E),
+        .accent_fill = hex(0x1B213D),
+        .accent_border = accent.a > 0.1F ? lerp_color(hex(0x6C7AE0), accent, 0.25F) : hex(0x6C7AE0),
+        .decision_fill = hex(0x211D16),
+        .decision_border = hex(0xA68953),
+        .storage_fill = hex(0x13221D),
+        .storage_border = hex(0x469278),
+        .subgraph_fill = hex(0x111622, 0.82F),
+        .subgraph_border = hex(0x232C42),
+        .edge_stroke = hex(0x7B88A4),
         .edge_label_bg = solid_bg,
         .edge_label_border = Color{0, 0, 0, 0},
-        .note_fill = hex(0x262014),
-        .note_border = hex(0xB88726),
-        .fragment_fill = hex(0x131824, 0.54F),
-        .fragment_border = hex(0x2D3752),
-        .fragment_tag_bg = hex(0x222B52),
+        .note_fill = hex(0x221E16),
+        .note_border = hex(0x9E824B),
+        .fragment_fill = hex(0x111622, 0.58F),
+        .fragment_border = hex(0x28324A),
+        .fragment_tag_bg = hex(0x1E2646),
         .fragment_tag_fg = hex(0xB4BEFF),
         .text = hex(0xEEF2FA),
-        .muted = hex(0x9BA6C0),
+        .muted = hex(0x94A0BA),
     };
   }
 
   const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0xFFFFFF);
   return DiagramPalette{
       .canvas_bg = solid_bg,
-      .node_fill = hex(0xF8F9FD),
-      .node_border = hex(0xCBD3E4),
-      .accent_fill = hex(0xEEF1FF),
-      .accent_border = accent.a > 0.1F ? accent : hex(0x5664DC),
-      .decision_fill = hex(0xFFF9EC),
-      .decision_border = hex(0xD97706),
-      .storage_fill = hex(0xECFAF4),
-      .storage_border = hex(0x0D9468),
-      .subgraph_fill = hex(0xF6F8FC, 0.72F),
-      .subgraph_border = hex(0xDCE2EF),
-      .edge_stroke = hex(0x6B7791),
+      .node_fill = hex(0xFFFFFF),
+      .node_border = hex(0xCFD6E4),
+      .accent_fill = hex(0xF3F5FF),
+      .accent_border = accent.a > 0.1F ? lerp_color(hex(0x8894E6), accent, 0.25F) : hex(0x8894E6),
+      .decision_fill = hex(0xFBF8F1),
+      .decision_border = hex(0xC9A469),
+      .storage_fill = hex(0xF2FAF6),
+      .storage_border = hex(0x5DA88E),
+      .subgraph_fill = hex(0xF7F9FC, 0.82F),
+      .subgraph_border = hex(0xE1E6F0),
+      .edge_stroke = hex(0x7B869E),
       .edge_label_bg = solid_bg,
       .edge_label_border = Color{0, 0, 0, 0},
-      .note_fill = hex(0xFFFBEB),
-      .note_border = hex(0xDFAA42),
-      .fragment_fill = hex(0xF6F8FC, 0.62F),
-      .fragment_border = hex(0xD5DCEB),
-      .fragment_tag_bg = hex(0xECEFFE),
-      .fragment_tag_fg = hex(0x414DC4),
-      .text = hex(0x151924),
-      .muted = hex(0x586278),
+      .note_fill = hex(0xFBF8F1),
+      .note_border = hex(0xCFAF74),
+      .fragment_fill = hex(0xF7F9FC, 0.65F),
+      .fragment_border = hex(0xDCE2EE),
+      .fragment_tag_bg = hex(0xEEF0FD),
+      .fragment_tag_fg = hex(0x4A56C4),
+      .text = hex(0x161B26),
+      .muted = hex(0x5E687E),
   };
 }
 

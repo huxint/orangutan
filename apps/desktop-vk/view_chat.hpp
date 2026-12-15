@@ -61,6 +61,10 @@ struct ChatViewState {
   bool reduce_motion{false};
   float last_col_w{0.0F};
   std::string last_conversation_id{};
+  std::string scroll_anchor_id{};
+  float scroll_anchor_rel_y{0.0F};
+  float scroll_anchor_ratio{0.0F};
+  bool scroll_anchor_by_ratio{false};
   std::array<float, 6> pet_bounces{};
 };
 
@@ -81,6 +85,7 @@ struct ChatCallbacks {
   SendKey send_key{SendKey::enter};
   StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   MessageDetails message_details{MessageDetails::hover};
+  float stable_chat_w{0.0F};  ///< Target settled chat pane width so pane slides never trigger multi-frame re-wrap storms.
 };
 
 /// Immediately converge all active streaming text reveals (e.g. on Stop/Cancel or Reduce Motion).

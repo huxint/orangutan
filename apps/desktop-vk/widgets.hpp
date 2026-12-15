@@ -195,6 +195,7 @@ struct UiCtx {
   float dpr{1.0F};
   float time_sec{0.0F};
   float dt_sec{0.016F};
+  bool window_resizing{false};
 
   float mouse_x{-1.0F};
   float mouse_y{-1.0F};
@@ -284,10 +285,17 @@ struct UiCtx {
     return motion != nullptr ? motion->spring(id, target, preset, snap_if_new) : target;
   }
 
-  /// Evaluate a pixel-coordinate spring animation settling within 0.25px, returning target when unbound.
+  /// Evaluate a pixel-coordinate spring animation settling within 0.25px, snapping 1:1 during live window resize.
   [[nodiscard]] float
   spring_px(std::uint64_t id, float target, SpringPreset preset = kSpringResize, bool snap_if_new = true) const noexcept {
-    return motion != nullptr ? motion->spring_px(id, target, preset, snap_if_new) : target;
+    if (motion == nullptr) {
+      return target;
+    }
+    if (window_resizing) {
+      motion->snap_spring(id, target);
+      return target;
+    }
+    return motion->spring_px(id, target, preset, snap_if_new);
   }
 
   /// Evaluate a keyed frame-rate-independent exponential smoother, returning target when unbound.

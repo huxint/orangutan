@@ -1367,27 +1367,28 @@ bool VkRenderer::sync_swapchain(std::uint32_t width, std::uint32_t height) {
   return recreate_swapchain(width, height);
 }
 
-bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color) {
+VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color) {
   if (offscreen_ || device_ == VK_NULL_HANDLE) {
-    return false;
+    return PresentStatus::error;
   }
   if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE) {
     int pw = 0;
     int ph = 0;
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
     if (pw <= 0 || ph <= 0) {
-      return true;
+      return PresentStatus::skipped;
     }
     if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
-      return false;
+      return PresentStatus::error;
     }
+    return PresentStatus::resized;
   }
 
   auto& f = frames_[frame_index_];
   vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
 
   if (!ensure_atlas_resources(atlas)) {
-    return false;
+    return PresentStatus::error;
   }
   if (atlas.dirty() && atlas_initialized_) {
     // Synchronize the other in-flight frame before overwriting the shared atlas staging buffer.
@@ -1406,27 +1407,23 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
     int ph = 0;
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
     if (pw <= 0 || ph <= 0) {
-      return true;
+      return PresentStatus::skipped;
     }
     if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
-      return false;
+      return PresentStatus::error;
     }
-    acq = vk_.acquire_next_image_khr(device_,
-                                     swapchain_,
-                                     std::numeric_limits<std::uint64_t>::max(),
-                                     f.image_available,
-                                     VK_NULL_HANDLE,
-                                     &img_index);
+    // Never submit a DrawList laid out for the previous swapchain size into the new extent.
+    return PresentStatus::resized;
   }
   if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
     swapchain_dirty_ = true;
-    return acq == VK_ERROR_OUT_OF_DATE_KHR;
+    return PresentStatus::skipped;
   }
 
   const auto& insts = dl.instances();
   const auto count = static_cast<std::uint32_t>(insts.size());
   if (count > 0 && !ensure_instance_capacity(f, count)) {
-    return false;
+    return PresentStatus::error;
   }
 
   vk_.reset_fences(device_, 1, &f.in_flight);
@@ -1529,7 +1526,7 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   si.signalSemaphoreCount = 1;
   si.pSignalSemaphores = &present_sem;
   if (vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight) != VK_SUCCESS) {
-    return false;
+    return PresentStatus::error;
   }
 
   VkPresentInfoKHR pi{};
@@ -1553,7 +1550,7 @@ bool VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_
   }
 
   frame_index_ = (frame_index_ + 1U) % kFramesInFlight;
-  return true;
+  return PresentStatus::ok;
 }
 
 bool VkRenderer::render_offscreen_png(const DrawList& dl,

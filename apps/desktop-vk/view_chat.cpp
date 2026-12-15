@@ -1394,11 +1394,25 @@ void render_chat_view(UiCtx& ctx,
   }();
 
   const float side_margin = std::clamp(area.w * 0.045F, 12.0F, 24.0F);
-  const float col_max_w = std::min(kMaxTimelineWidth, std::max(240.0F, area.w - side_margin * 2.0F));
+  const float avail_col_w = std::min(kMaxTimelineWidth, std::max(240.0F, area.w - side_margin * 2.0F));
+  // Lock Markdown measure to the settled target pane width during sidebar/inspector glides so text never re-wraps
+  // across intermediate frames; always clamp within the visible pane so nothing overflows.
+  const float stable_w = [&]() noexcept -> float {
+    if (cbs.stable_chat_w <= 1.0F) {
+      return avail_col_w;
+    }
+    const float stable_margin = std::clamp(cbs.stable_chat_w * 0.045F, 12.0F, 24.0F);
+    const float target_col_w = std::min(kMaxTimelineWidth, std::max(240.0F, cbs.stable_chat_w - stable_margin * 2.0F));
+    return std::min(avail_col_w, target_col_w);
+  }();
+  const float col_max_w = std::round(stable_w);
   const float target_col_x = area.x + (area.w - col_max_w) * 0.5F;
   constexpr std::uint64_t kChatColXId = widget_id("chat.col_x");
-  if (conv_switched && ctx.motion != nullptr) {
-    ctx.motion->snap_spring(kChatColXId, target_col_x);
+  if (conv_switched) {
+    state.scroll_anchor_id.clear();
+    if (ctx.motion != nullptr) {
+      ctx.motion->snap_spring(kChatColXId, target_col_x);
+    }
   }
   const float raw_col_x = ctx.spring_px(kChatColXId, target_col_x, kSpringResize, true);
   const float min_col_x = area.x + side_margin;
@@ -1501,10 +1515,52 @@ void render_chat_view(UiCtx& ctx,
 
   const float total_content_h = cursor_y + bottom_content_pad;
   state.scroll.set_bounds(total_content_h, timeline_rect.h);
-  if (col_resized && state.scroll.pinned_to_bottom) {
-    state.scroll.scroll_to_bottom(true);
+  if (col_resized) {
+    if (state.scroll.pinned_to_bottom) {
+      state.scroll.scroll_to_bottom(true);
+    } else if (!state.scroll_anchor_id.empty()) {
+      // Browser-style scroll anchoring: lock the exact visible message at its previous screen Y so reflow above never jumps.
+      for (const auto& it : items) {
+        if (it.msg->id == state.scroll_anchor_id) {
+          const float desired_y = state.scroll_anchor_by_ratio
+                                      ? (it.content_y + state.scroll_anchor_ratio * it.content_h)
+                                      : (it.content_y - state.scroll_anchor_rel_y);
+          state.scroll.scroll_to(desired_y, true);
+          break;
+        }
+      }
+    }
   }
   state.scroll.step(ctx.dt_sec);
+
+  // Capture the scroll anchor for future resizes: prefer the first message whose top lies inside the viewport;
+  // fall back to proportional offset when a single tall message fills the entire viewport.
+  state.scroll_anchor_id.clear();
+  state.scroll_anchor_by_ratio = false;
+  if (!items.empty()) {
+    const float sy = state.scroll.scroll_y;
+    const float sy_end = sy + timeline_rect.h;
+    const MeasuredItem* top_in_view = nullptr;
+    const MeasuredItem* spanning = nullptr;
+    for (const auto& it : items) {
+      if (it.content_y >= sy - 4.0F && it.content_y <= sy_end) {
+        top_in_view = &it;
+        break;
+      }
+      if (spanning == nullptr && it.content_y + it.content_h > sy + 8.0F) {
+        spanning = &it;
+      }
+    }
+    if (top_in_view != nullptr) {
+      state.scroll_anchor_id = top_in_view->msg->id;
+      state.scroll_anchor_rel_y = top_in_view->content_y - sy;
+      state.scroll_anchor_by_ratio = false;
+    } else if (spanning != nullptr && spanning->content_h > 1.0F) {
+      state.scroll_anchor_id = spanning->msg->id;
+      state.scroll_anchor_ratio = std::clamp((sy - spanning->content_y) / spanning->content_h, 0.0F, 1.0F);
+      state.scroll_anchor_by_ratio = true;
+    }
+  }
 
   // -------------------------------------------------------------------------
   // 3. Render Clipped Scrollable Timeline

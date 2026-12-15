@@ -2254,9 +2254,10 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE_FALSE(std::ranges::any_of(laid.blocks[3]->decor,
                                       [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::circle; }));
 
-    // Open booktabs table emits zero outer box/header rect, clean horizontal row hairlines, hover-only MD/TSV actions,
-    // flush-left first column, and right-aligned numeric column 1.
+    // Open booktabs table expands flush across the reading column (zero right dead space), emits clean horizontal
+    // row hairlines only, floats MD/TSV copy actions cleanly above the header row, and right-aligns numeric column 1.
     const auto& tbl_blk = *laid.blocks[4];
+    REQUIRE(tbl_blk.width == Catch::Approx(420.0F).margin(1.0F));
     REQUIRE(std::ranges::none_of(tbl_blk.decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::rect;
     }));
@@ -2264,10 +2265,11 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
       return d.kind == md::LaidDecor::Kind::divider;
     }) == 2);
     REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_md && a.hover_only;
+      return a.kind == md::LaidAction::Kind::copy_table_md && a.hover_only && a.rect.y < 0.0F;
     }));
     REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.hover_only && a.payload.contains("Render\t0.9ms");
+      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.hover_only && a.rect.y < 0.0F &&
+             a.payload.contains("Render\t0.9ms");
     }));
     const auto it_col0 = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Item"; });
     REQUIRE(it_col0 != tbl_blk.runs.end());
@@ -2276,6 +2278,7 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     const auto it_hdr = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Latency"; });
     REQUIRE(it_num != tbl_blk.runs.end());
     REQUIRE(it_hdr != tbl_blk.runs.end());
+    REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(420.0F).margin(1.5F));
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
   }
 }
@@ -3071,6 +3074,26 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
     const DiagramScene rl = layout_mermaid(rl_diag, pal, measurer);
     check_scene_well_formed(rl);
     REQUIRE(find_box(rl, "Start").center_x() > find_box(rl, "End").center_x());
+
+    // Cycle back-edge (`E -. cache .-> A`) routes along a dedicated outer bus cleanly above subgraph borders
+    // without distorting inner node symmetry.
+    const MermaidDiagram cyc_diag = parse_mermaid(
+        "flowchart LR\n"
+        "  subgraph p[Pipeline]\n"
+        "    A([In]) --> B{Check}\n"
+        "    B -->|Yes| C[Fast]\n"
+        "    B -->|No| D[Slow]\n"
+        "  end\n"
+        "  C & D --> E[(GPU)]\n"
+        "  E -. cache .-> A\n");
+    const DiagramScene cyc = layout_mermaid(cyc_diag, pal, measurer);
+    check_scene_well_formed(cyc);
+    REQUIRE(cyc.container_boxes.size() == 1U);
+    const Rect sg_box = cyc.container_boxes[0].rect;
+    const auto cache_lbl = std::ranges::find_if(cyc.labels, [](const DiagramLabel& l) { return l.text == "cache"; });
+    REQUIRE(cache_lbl != cyc.labels.end());
+    REQUIRE(cache_lbl->box.y + cache_lbl->box.h <= sg_box.y + 2.0F);
+    REQUIRE(find_box(cyc, "A").center_y() == Catch::Approx(find_box(cyc, "E").center_y()).margin(6.0F));
   }
 
   SECTION("State diagram lays out composite state enclosure and start/end pseudostates cleanly") {
