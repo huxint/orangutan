@@ -269,10 +269,10 @@ struct Theme {
       .red_soft = hex(0xFFF0F3),
       .amber = hex(0xD97706),
       .amber_soft = hex(0xFEF7E6),
-      .code_bg = hex(0xFFFFFF),
-      .code_header = hex(0xF5F7FC),
-      .code_border = hex(0xDFE5F1),
-      .inline_code_bg = hex(0xECEFF8),
+      .code_bg = hex(0xF5F6FA),
+      .code_header = hex(0xEFF1F7),
+      .code_border = hex(0xE4E8F1),
+      .inline_code_bg = hex(0xF0F2F7),
       .syntax =
           SyntaxPalette{
               .plain = hex(0x1E2433),
@@ -347,10 +347,10 @@ struct Theme {
       .red_soft = hex(0x381B25),
       .amber = hex(0xFBBF24),
       .amber_soft = hex(0x332917),
-      .code_bg = hex(0x111520),
-      .code_header = hex(0x181E2D),
-      .code_border = hex(0x293247),
-      .inline_code_bg = hex(0x232A40),
+      .code_bg = hex(0x141925),
+      .code_header = hex(0x19202F),
+      .code_border = hex(0x242C40),
+      .inline_code_bg = hex(0x1C2232),
       .syntax =
           SyntaxPalette{
               .plain = hex(0xE4E8F4),

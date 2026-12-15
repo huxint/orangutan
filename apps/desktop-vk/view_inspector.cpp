@@ -247,8 +247,7 @@ struct AgentStatusInfo {
   s.paragraph_spacing = 5.0F;
   s.block_spacing = 7.0F;
   s.list_indent = 16.0F;
-  s.card_shadows = false;
-  s.heading_rules = false;
+  s.canvas_bg = th.surface;
   return s;
 }
 

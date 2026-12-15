@@ -50,17 +50,8 @@ void draw_decor(UiCtx& ctx,
     case LaidDecor::Kind::rect:
       ctx.dl.rect(r, d.radius, fill, border, d.border_w);
       break;
-    case LaidDecor::Kind::rect_radii:
-      ctx.dl.rect_radii(r, d.aux[0], d.aux[1], d.aux[2], d.aux[3], fill, border, d.border_w);
-      break;
-    case LaidDecor::Kind::shadow:
-      ctx.dl.shadow(r, d.radius, d.aux[0], d.aux[1], fill);
-      break;
     case LaidDecor::Kind::divider:
       ctx.dl.divider(r.x, r.y, r.w, fill, std::max(1.0F, r.h));
-      break;
-    case LaidDecor::Kind::vdivider:
-      ctx.dl.vdivider(r.x, r.y, r.h, fill, std::max(1.0F, r.w));
       break;
     case LaidDecor::Kind::circle:
       ctx.dl.circle(r.center_x(), r.center_y(), r.w * 0.5F, fill, border, d.border_w);
@@ -219,7 +210,8 @@ void draw_run_with_reveal(UiCtx& ctx,
                           std::uint64_t doc_key,
                           const PaintReveal& reveal,
                           Color color) {
-  const float rx = ox + run.box.x + (run.role == RunRole::inline_code ? 5.0F : (run.role == RunRole::footnote_ref ? 2.0F : 0.0F));
+  const float rx =
+      ox + run.box.x + (run.role == RunRole::inline_code ? 3.5F : (run.role == RunRole::footnote_ref ? 2.0F : 0.0F));
   const float baseline = oy + run.baseline;
 
   const bool eligible = (reveal.tracker != nullptr) && (run.plain_end > run.plain_begin) &&
@@ -243,7 +235,7 @@ void draw_run_with_reveal(UiCtx& ctx,
 
 [[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
   if (role == RunRole::inline_code) {
-    return 5.0F;
+    return 3.5F;
   }
   if (role == RunRole::footnote_ref) {
     return 2.0F;
@@ -617,9 +609,9 @@ float paint_markdown(UiCtx& ctx,
 
     // Horizontally scrolled interior (e.g. wide GFM tables, display math, Mermaid diagrams, scroll_group == 1)
     if (has_hscroll) {
-      const float top_in = std::max(1.0F, blk.scroll_clip_top);
+      const float top_in = std::max(0.0F, blk.scroll_clip_top);
       const Rect inner_clip{
-          x + 1.0F, by + top_in, std::max(0.0F, blk.scroll_viewport_w - 2.0F), std::max(0.0F, blk.height - top_in - 1.0F)};
+          x, by + top_in, std::max(0.0F, blk.scroll_viewport_w), std::max(0.0F, blk.height - top_in)};
       ctx.push_clip(inner_clip);
       for (const auto& d : blk.decor) {
         if (d.scroll_group != 1U) {
@@ -640,18 +632,10 @@ float paint_markdown(UiCtx& ctx,
           continue;
         }
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-        if (run.role == RunRole::inline_code && decor_a > 0.002F) {
-          ctx.dl.rect(r,
-                      4.5F,
-                      run.bg.with_alpha(run.bg.a * decor_a),
-                      run.border.with_alpha(run.border.a * decor_a),
-                      run.border.a > 0.01F ? 1.0F : 0.0F);
-        } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
-          ctx.dl.rect(r,
-                      3.5F,
-                      run.bg.with_alpha(run.bg.a * decor_a),
-                      run.border.with_alpha(run.border.a * decor_a),
-                      run.border.a > 0.01F ? 1.0F : 0.0F);
+        if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
+          ctx.dl.rect(r, 4.0F, run.bg.with_alpha(run.bg.a * decor_a));
+        } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
+          ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
         }
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -669,7 +653,7 @@ float paint_markdown(UiCtx& ctx,
             }
           }
           if (decor_a > 0.002F) {
-            const float ul_a = (link_hov ? 0.92F : 0.30F) * decor_a;
+            const float ul_a = (link_hov ? 0.90F : 0.26F) * decor_a;
             ctx.dl.divider(r.x, by + run.baseline + 2.5F, r.w, col.with_alpha(col.a * ul_a), 1.0F);
           }
         }
@@ -683,10 +667,13 @@ float paint_markdown(UiCtx& ctx,
           ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
       ctx.pop_clip();
 
-      // Edge scroll fade indicators + clickable edge nudge affordances
+      // Seamless canvas edge fade + clickable nudge affordances
+      const Color fade_base = style.canvas_bg.a > 0.01F ? style.canvas_bg : th.bg;
       if (scroll_x > 1.0F) {
-        const Rect left_edge{x + 1.0F, by + top_in, 16.0F, std::max(0.0F, blk.height - top_in - 1.0F)};
-        ctx.dl.rect(left_edge, 0.0F, style.code_bg.with_alpha(0.65F));
+        const float fh = std::max(0.0F, blk.height - top_in);
+        const Rect left_edge{x, by + top_in, 16.0F, fh};
+        ctx.dl.rect(Rect{x, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.86F));
+        ctx.dl.rect(Rect{x + 8.0F, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.40F));
         if (options.set_table_scroll_x) {
           const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
           const float target_sx = std::max(0.0F, scroll_x - nudge);
@@ -695,11 +682,10 @@ float paint_markdown(UiCtx& ctx,
         }
       }
       if (scroll_x < max_scroll_x - 1.0F) {
-        const Rect right_edge{x + blk.scroll_viewport_w - 17.0F,
-                              by + top_in,
-                              16.0F,
-                              std::max(0.0F, blk.height - top_in - 1.0F)};
-        ctx.dl.rect(right_edge, 0.0F, style.code_bg.with_alpha(0.65F));
+        const float fh = std::max(0.0F, blk.height - top_in);
+        const Rect right_edge{x + blk.scroll_viewport_w - 16.0F, by + top_in, 16.0F, fh};
+        ctx.dl.rect(Rect{right_edge.x, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.40F));
+        ctx.dl.rect(Rect{right_edge.x + 8.0F, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.86F));
         if (options.set_table_scroll_x) {
           const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
           const float target_sx = std::min(max_scroll_x, scroll_x + nudge);
@@ -719,18 +705,10 @@ float paint_markdown(UiCtx& ctx,
         continue;
       }
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-      if (run.role == RunRole::inline_code && decor_a > 0.002F) {
-        ctx.dl.rect(r,
-                    4.5F,
-                    run.bg.with_alpha(run.bg.a * decor_a),
-                    run.border.with_alpha(run.border.a * decor_a),
-                    run.border.a > 0.01F ? 1.0F : 0.0F);
-      } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
-        ctx.dl.rect(r,
-                    3.5F,
-                    run.bg.with_alpha(run.bg.a * decor_a),
-                    run.border.with_alpha(run.border.a * decor_a),
-                    run.border.a > 0.01F ? 1.0F : 0.0F);
+      if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
+        ctx.dl.rect(r, 4.0F, run.bg.with_alpha(run.bg.a * decor_a));
+      } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
+        ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
       }
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -749,7 +727,7 @@ float paint_markdown(UiCtx& ctx,
           }
         }
         if (decor_a > 0.002F) {
-          const float ul_a = (link_hov ? 0.92F : 0.30F) * decor_a;
+          const float ul_a = (link_hov ? 0.90F : 0.26F) * decor_a;
           ctx.dl.divider(r.x, by + run.baseline + 2.5F, r.w, col.with_alpha(col.a * ul_a), 1.0F);
         }
       }
@@ -760,16 +738,18 @@ float paint_markdown(UiCtx& ctx,
     }
     draw_math_glyphs(ctx, blk, x, by, clip, 0U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
 
-    // Streaming unclosed code block pulse indicator in header
+    // Streaming unclosed code block pulse indicator beside language label
     if (blk.is_streaming_code && !blk.runs.empty()) {
       ctx.request_frame(FrameDemand::ambient);
       const float pulse = 0.42F + 0.58F * std::abs(std::sin(ctx.time_sec * 4.0F));
       const float dot_x = x + blk.runs[0].box.x + blk.runs[0].box.w + 10.0F;
-      const float dot_y = by + blk.runs[0].box.h * 0.5F;
+      const float dot_y = by + blk.runs[0].box.center_y();
       ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent.with_alpha(pulse));
     }
 
-    // Interactive actions (buttons & links)
+    // Interactive actions (borderless ghost controls & links)
+    const float blk_vis_t =
+        ctx.smooth(widget_id("md.blk.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
     for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
       const LaidAction& act = blk.actions[ai];
       const float ax = act.scroll_group == 1U ? (x - scroll_x) : x;
@@ -781,45 +761,62 @@ float paint_markdown(UiCtx& ctx,
       const std::uint64_t act_key = widget_id("md.act", (options.doc_key ^ (bi * 1315423911ULL) ^ (ai * 2654435761ULL)));
       switch (act.kind) {
         case LaidAction::Kind::copy_code: {
-          const bool hov = ctx.is_hovered(r);
+          const float vis = act.hover_only ? blk_vis_t : 1.0F;
+          if (vis <= 0.01F) {
+            break;
+          }
+          const bool hov = (!act.hover_only || blk_hovered) && ctx.is_hovered(r);
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
-          const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
-                                                : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
-          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover;
-          const Color border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F + 0.16F * ht}
-                                               : lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
-          const Color fg = lerp_color(style.muted, style.text, ht);
-          ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, hov_bg, ht), border, 1.0F);
-          ctx.dl.icon(IconKind::copy, r.x + 12.0F, r.center_y(), 11.5F, fg);
-          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 22.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
-          ctx.add_hit(
-              r,
-              [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
-                if (ai < blk_ptr->actions.size() && copy_fn) {
-                  copy_fn(blk_ptr->actions[ai].payload);
-                }
-                if (toast_fn) {
-                  toast_fn("Copied code");
-                }
-              },
-              CursorKind::pointer);
+          if (act.hover_only) {
+            const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
+            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
+            const Color bg = lerp_color(base_bg, hov_bg, ht);
+            ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * vis));
+          } else if (ht > 0.01F) {
+            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
+            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
+          }
+          const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(act.hover_only ? 0.90F : 0.72F);
+          const Color fg = lerp_color(rest_fg, style.text, ht);
+          const Color draw_fg = fg.with_alpha(fg.a * vis);
+          ctx.dl.icon(IconKind::copy, r.x + 11.0F, r.center_y(), 11.5F, draw_fg);
+          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
+          if (!act.hover_only || blk_hovered) {
+            ctx.add_hit(
+                r,
+                [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                  if (ai < blk_ptr->actions.size() && copy_fn) {
+                    copy_fn(blk_ptr->actions[ai].payload);
+                  }
+                  if (toast_fn) {
+                    toast_fn("Copied code");
+                  }
+                },
+                CursorKind::pointer);
+          }
           break;
         }
         case LaidAction::Kind::copy_table_md:
         case LaidAction::Kind::copy_table_tsv: {
-          const float vis_t = ctx.smooth(widget_id("md.tbl.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
-          if (vis_t <= 0.01F) {
+          if (blk_vis_t <= 0.01F) {
             break;
           }
           const bool hov = blk_hovered && ctx.is_hovered(r);
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
-          const Color bg = lerp_color(style.code_bg.with_alpha(0.94F), th.accent_soft, ht).with_alpha(vis_t);
-          const Color brd = lerp_color(style.table_border, th.accent_line, ht).with_alpha(vis_t);
-          const Color fg = lerp_color(style.muted, th.accent, ht).with_alpha(vis_t);
-          ctx.dl.rect(r, 5.0F, bg, brd, 1.0F);
-          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.94F);
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.accent_soft;
+          const Color bg = lerp_color(base_bg, hov_bg, ht);
+          const Color fg = lerp_color(style.muted, style.on_accent ? style.text : th.accent, ht);
+          ctx.dl.rect(r, 5.0F, bg.with_alpha(bg.a * blk_vis_t));
+          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         r.x + (r.w - lw) * 0.5F,
+                                         r.y,
+                                         r.h,
+                                         act.label,
+                                         type::meta,
+                                         fg.with_alpha(fg.a * blk_vis_t),
+                                         FontStyle::medium);
           if (blk_hovered) {
             const bool is_md = (act.kind == LaidAction::Kind::copy_table_md);
             ctx.add_hit(
@@ -841,29 +838,24 @@ float paint_markdown(UiCtx& ctx,
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
           const bool is_footer = (r.h >= 28.0F);
           if (is_footer) {
-            ctx.dl.rect_radii(r,
-                              0.0F,
-                              0.0F,
-                              9.0F,
-                              9.0F,
-                              lerp_color(style.code_header.with_alpha(0.92F), th.hover, ht));
-            ctx.dl.divider(r.x, r.y, r.w, style.code_border, 1.0F);
-          } else {
-            const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
-                                                  : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
-            const Color border = lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
-            ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, th.hover, ht), border, 1.0F);
+            if (ht > 0.01F) {
+              const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.10F} : th.hover;
+              ctx.dl.rect_radii(r, 0.0F, 0.0F, 8.0F, 8.0F, hov_bg.with_alpha(hov_bg.a * ht));
+            }
+          } else if (ht > 0.01F) {
+            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
+            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
           }
-          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
-          const Color fg = lerp_color(style.muted, th.accent, ht);
+          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
+          const Color fg = lerp_color(style.muted.with_alpha(0.78F), style.on_accent ? style.text : th.accent, ht);
           if (is_footer) {
             const float total_w = lw + 16.0F;
             const float sx = r.center_x() - total_w * 0.5F;
             ctx.dl.icon(IconKind::chevron_down, sx + 5.0F, r.center_y(), 10.0F, fg);
-            ctx.atlas.draw_text_centered_y(ctx.dl, sx + 14.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+            ctx.atlas.draw_text_centered_y(ctx.dl, sx + 14.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           } else {
             ctx.atlas.draw_text_centered_y(
-                ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+                ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           }
           if (options.on_toggle_code_collapse) {
             ctx.add_hit(
@@ -899,19 +891,25 @@ float paint_markdown(UiCtx& ctx,
           break;
         }
         case LaidAction::Kind::copy_math: {
-          const float vis_t = ctx.smooth(widget_id("md.math.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
-          if (vis_t <= 0.01F) {
+          if (blk_vis_t <= 0.01F) {
             break;
           }
           const bool hov = blk_hovered && ctx.is_hovered(r);
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
-          const Color bg = lerp_color(style.code_header.with_alpha(0.95F), th.accent_soft, ht).with_alpha(vis_t);
-          const Color brd = lerp_color(style.code_border, th.accent_line, ht).with_alpha(vis_t);
-          const Color fg = lerp_color(style.muted, th.accent, ht).with_alpha(vis_t);
-          ctx.dl.rect(r, 5.0F, bg, brd, 1.0F);
-          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.accent_soft;
+          const Color bg = lerp_color(base_bg, hov_bg, ht);
+          const Color fg = lerp_color(style.muted, style.on_accent ? style.text : th.accent, ht);
+          ctx.dl.rect(r, 5.0F, bg.with_alpha(bg.a * blk_vis_t));
+          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         r.x + (r.w - lw) * 0.5F,
+                                         r.y,
+                                         r.h,
+                                         act.label,
+                                         type::meta,
+                                         fg.with_alpha(fg.a * blk_vis_t),
+                                         FontStyle::medium);
           if (blk_hovered) {
             ctx.add_hit(
                 r,
@@ -931,20 +929,36 @@ float paint_markdown(UiCtx& ctx,
           if (!options.on_toggle_code_collapse) {
             break;
           }
-          const bool hov = ctx.is_hovered(r);
+          const float vis = act.hover_only ? blk_vis_t : 1.0F;
+          if (vis <= 0.01F) {
+            break;
+          }
+          const bool hov = (!act.hover_only || blk_hovered) && ctx.is_hovered(r);
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
-          const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
-                                                : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
-          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover;
-          const Color border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F + 0.16F * ht}
-                                               : lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
-          const Color fg = lerp_color(style.muted, style.text, ht);
-          ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, hov_bg, ht), border, 1.0F);
+          if (act.hover_only) {
+            const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
+            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
+            const Color bg = lerp_color(base_bg, hov_bg, ht);
+            ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * vis));
+          } else if (ht > 0.01F) {
+            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
+            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
+          }
+          const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(act.hover_only ? 0.90F : 0.72F);
+          const Color fg = lerp_color(rest_fg, style.text, ht);
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
-          ctx.add_hit(
-              r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         r.x + (r.w - lw) * 0.5F,
+                                         r.y,
+                                         r.h,
+                                         act.label,
+                                         type::meta,
+                                         fg.with_alpha(fg.a * vis),
+                                         FontStyle::medium);
+          if (!act.hover_only || blk_hovered) {
+            ctx.add_hit(
+                r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
+          }
           break;
         }
       }

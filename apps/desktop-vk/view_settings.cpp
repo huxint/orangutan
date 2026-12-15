@@ -645,6 +645,7 @@ void render_page_chat(UiCtx& ctx,
   style.code_line_numbers = prefs.code_line_numbers;
   style.collapse_long_code = prefs.collapse_long_code;
   style.upgraded_tables = true;
+  style.canvas_bg = th.surface;
   const float inner_w = std::max(120.0F, w - 28.0F);
   const float md_h = md::measure_markdown(ctx.atlas, md_cache, kChatPreviewMarkdown, style, inner_w);
   const Rect preview_card{x, y, w, md_h + 24.0F};

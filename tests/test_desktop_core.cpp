@@ -2202,22 +2202,25 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
 
     const md::Document diff_doc = md::parse("```diff\n-old\n+new\n```\n");
     const md::DocLayout diff_layout = md::layout_markdown(diff_doc, style, 400.0F, measurer, cache);
-    // Card + top-only rounded header + 2 diff row tint rects (without decorative left stripe bars).
+    // Single borderless surface + 2 diff row tint rects (no outer border, no header divider, no left stripe bars).
     const auto surface_count = std::ranges::count_if(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::rect || d.kind == md::LaidDecor::Kind::rect_radii;
+      return d.kind == md::LaidDecor::Kind::rect;
     });
-    REQUIRE(surface_count >= 4);
-    REQUIRE(std::ranges::any_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::rect_radii && d.aux[0] > 0.0F && d.aux[1] > 0.0F && d.aux[2] == 0.0F &&
-             d.aux[3] == 0.0F;
+    REQUIRE(surface_count == 3);
+    REQUIRE(std::ranges::all_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.border_w == 0.0F;
+    }));
+    REQUIRE(std::ranges::none_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::divider;
     }));
     REQUIRE_FALSE(std::ranges::any_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::rect && d.rect.w > 0.0F && d.rect.w < 6.0F;
     }));
   }
 
-  SECTION("GFM alerts, quotes, rules, and upgraded tables emit clean bar-free decor and copy actions") {
-    const md::Document doc = md::parse("> [!TIP]\n> Fast layout.\n\n"
+  SECTION("GFM alerts, quotes, rules, headings, and tables embed framelessly with zero outer boxes") {
+    const md::Document doc = md::parse("# Heading One\n\n"
+                                       "> [!TIP]\n> Fast layout.\n\n"
                                        "> Plain quote.\n\n"
                                        "---\n\n"
                                        "| Item | Latency |\n"
@@ -2225,41 +2228,50 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
                                        "| Render | 0.9ms |\n"
                                        "| Shape | 0.3ms |\n");
     const md::DocLayout laid = md::layout_markdown(doc, style, 420.0F, measurer, cache);
-    REQUIRE(laid.blocks.size() == 4U);
+    REQUIRE(laid.blocks.size() == 5U);
 
-    // Alert block has icon decor, non-selectable title run, and a single clean card frame (no vertical left bar).
-    REQUIRE(std::ranges::any_of(laid.blocks[0]->decor, [](const md::LaidDecor& d) {
+    // Headings render purely typographically with zero horizontal divider rules.
+    REQUIRE(laid.blocks[0]->decor.empty());
+
+    // Alert block renders as a hanging-icon editorial callout with zero box rect or vertical bar.
+    REQUIRE(std::ranges::any_of(laid.blocks[1]->decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::sparkles;
     }));
-    REQUIRE(std::ranges::count_if(laid.blocks[0]->decor,
-                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }) == 1);
-    REQUIRE(std::ranges::any_of(laid.blocks[0]->runs, [](const md::LaidRun& r) {
+    REQUIRE(std::ranges::none_of(laid.blocks[1]->decor,
+                                 [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }));
+    REQUIRE(std::ranges::any_of(laid.blocks[1]->runs, [](const md::LaidRun& r) {
       return r.role == md::RunRole::alert_title && r.text == "Tip" && !r.selectable;
     }));
 
-    // Plain blockquote uses a single surface frame with zero narrow decorative left bar.
-    REQUIRE(std::ranges::count_if(laid.blocks[1]->decor,
-                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }) == 1);
+    // Plain blockquote uses pure indentation with zero box rect and zero vertical bar.
+    REQUIRE(laid.blocks[2]->decor.empty());
+    REQUIRE_FALSE(laid.blocks[2]->runs.empty());
+    REQUIRE(laid.blocks[2]->runs.front().box.x >= 14.0F);
 
     // Thematic break renders a single crisp hairline divider with no ornamental dots.
-    REQUIRE(std::ranges::count_if(laid.blocks[2]->decor,
+    REQUIRE(std::ranges::count_if(laid.blocks[3]->decor,
                                   [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::divider; }) == 1);
-    REQUIRE_FALSE(std::ranges::any_of(laid.blocks[2]->decor,
+    REQUIRE_FALSE(std::ranges::any_of(laid.blocks[3]->decor,
                                       [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::circle; }));
 
-    // Upgraded table emits top-only header radii, MD + TSV copy actions, and right-aligns numeric column 1.
-    const auto& tbl_blk = *laid.blocks[3];
-    REQUIRE(std::ranges::any_of(tbl_blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::rect_radii && d.aux[0] > 0.0F && d.aux[1] > 0.0F && d.aux[2] == 0.0F &&
-             d.aux[3] == 0.0F;
+    // Open booktabs table emits zero outer box/header rect, clean horizontal row hairlines, hover-only MD/TSV actions,
+    // flush-left first column, and right-aligned numeric column 1.
+    const auto& tbl_blk = *laid.blocks[4];
+    REQUIRE(std::ranges::none_of(tbl_blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect;
+    }));
+    REQUIRE(std::ranges::count_if(tbl_blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::divider;
+    }) == 2);
+    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::copy_table_md && a.hover_only;
     }));
     REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_md;
+      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.hover_only && a.payload.contains("Render\t0.9ms");
     }));
-    REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_table_tsv && a.payload.contains("Render\t0.9ms");
-    }));
-    // Right-aligned numeric cell "0.9ms" starts to the right of column 1's left edge.
+    const auto it_col0 = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Item"; });
+    REQUIRE(it_col0 != tbl_blk.runs.end());
+    REQUIRE(it_col0->box.x == Catch::Approx(0.0F));
     const auto it_num = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "0.9ms"; });
     const auto it_hdr = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Latency"; });
     REQUIRE(it_num != tbl_blk.runs.end());
@@ -2721,8 +2733,13 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
     const auto& blk = *wide.blocks[0];
     REQUIRE_FALSE(blk.math_glyphs.empty());
     REQUIRE(blk.scroll_content_w == Catch::Approx(blk.scroll_viewport_w));
+    // Frameless display math: zero outer card border rect around equation.
+    REQUIRE(std::ranges::none_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect && d.border_w > 0.0F;
+    }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_math && a.label == "Copy TeX" && a.payload.contains("\\tag{1}");
+      return a.kind == md::LaidAction::Kind::copy_math && a.hover_only && a.label == "Copy TeX" &&
+             a.payload.contains("\\tag{1}");
     }));
     REQUIRE(md::extract_plain_text(wide, 0U, wide.total_plain_bytes).contains("\\sum_{i=1}^{n}"));
 
@@ -3141,14 +3158,18 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::line;
     }));
+    // Native frameless embed: zero permanent chrome header badge or divider; node labels render directly.
+    REQUIRE(std::ranges::none_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::divider;
+    }));
     REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) {
-      return r.text == "mermaid · flowchart";
+      return r.text == "Prompt";
     }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.label == "Source";
+      return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.hover_only && a.label == "Source";
     }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_code && a.payload.contains("flowchart LR");
+      return a.kind == md::LaidAction::Kind::copy_code && a.hover_only && a.payload.contains("flowchart LR");
     }));
     REQUIRE(md::extract_plain_text(diag_layout, 0U, diag_layout.total_plain_bytes).contains("flowchart LR"));
 
@@ -3165,7 +3186,7 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     }));
   }
 
-  SECTION("Wide Mermaid diagram enables horizontal scroll_group == 1 below header") {
+  SECTION("Wide Mermaid diagram enables horizontal scroll_group == 1 with frameless full-height clip") {
     const md::Document doc = md::parse(
         "```mermaid\n"
         "flowchart LR\n"
@@ -3174,7 +3195,8 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     const md::DocLayout narrow = md::layout_markdown(doc, style, 260.0F, measurer, cache);
     REQUIRE(narrow.blocks.size() == 1U);
     REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
-    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(34.0F));
+    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(0.0F));
+    REQUIRE(std::ranges::all_of(narrow.blocks[0]->actions, [](const md::LaidAction& a) { return a.hover_only; }));
     REQUIRE(std::ranges::any_of(narrow.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.scroll_group == 1U && d.kind == md::LaidDecor::Kind::triangle;
     }));
@@ -3429,14 +3451,14 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     }
   }
 
-  SECTION("MarkdownStyle::style_hash reflects syntax palette and checkbox/border colors") {
+  SECTION("MarkdownStyle::style_hash reflects syntax palette, canvas, accent, and control colors") {
     md::MarkdownStyle s1 = md::MarkdownStyle::for_agent(light_theme());
     md::MarkdownStyle s2 = s1;
     s2.syntax.comment = hex(0x123456);
     REQUIRE(s1.style_hash() != s2.style_hash());
 
     md::MarkdownStyle s3 = s1;
-    s3.inline_code_border = hex(0x654321);
+    s3.canvas_bg = hex(0x654321);
     REQUIRE(s1.style_hash() != s3.style_hash());
 
     md::MarkdownStyle s4 = s1;
@@ -3444,7 +3466,7 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     REQUIRE(s1.style_hash() != s4.style_hash());
 
     md::MarkdownStyle s5 = s1;
-    s5.table_stripe_bg = hex(0x112233, 0.25F);
+    s5.accent = hex(0x112233);
     REQUIRE(s1.style_hash() != s5.style_hash());
 
     md::MarkdownStyle s6 = s1;
@@ -3452,20 +3474,8 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     REQUIRE(s1.style_hash() != s6.style_hash());
 
     md::MarkdownStyle s7 = s1;
-    s7.shadow_color = hex(0x778899, 0.4F);
+    s7.inline_code_bg = hex(0x778899);
     REQUIRE(s1.style_hash() != s7.style_hash());
-
-    md::MarkdownStyle s8 = s1;
-    s8.top_highlight = hex(0xAABBCC, 0.2F);
-    REQUIRE(s1.style_hash() != s8.style_hash());
-
-    md::MarkdownStyle s9 = s1;
-    s9.card_shadows = !s1.card_shadows;
-    REQUIRE(s1.style_hash() != s9.style_hash());
-
-    md::MarkdownStyle s10 = s1;
-    s10.heading_rules = !s1.heading_rules;
-    REQUIRE(s1.style_hash() != s10.style_hash());
   }
 }
 

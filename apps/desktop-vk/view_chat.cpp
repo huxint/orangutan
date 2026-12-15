@@ -610,28 +610,26 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
   }
 
   if (msg.kind == ChatItemKind::message) {
-    const float max_bubble_w = std::clamp(col_w - 64.0F, 180.0F, 640.0F);
-    constexpr float kPadX = 16.0F;
-    constexpr float kPadY = 13.0F;
+    const float max_body_w = std::clamp(col_w - 48.0F, 180.0F, 660.0F);
     if (!msg.quoted_text.empty()) {
-      item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_bubble_w - kPadX * 2.0F);
+      item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_body_w);
     }
     MessageRender& cached =
-        resolve_message_render(state, atlas, md_cache, agent_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec);
+        resolve_message_render(state, atlas, md_cache, agent_md_style, msg, max_body_w, time_sec);
     item.cached_md = &cached;
     const float inner_w = std::max(cached.layout.width, item.quote.width);
-    item.bubble_w = std::clamp(inner_w + kPadX * 2.0F, 128.0F, max_bubble_w);
+    item.bubble_w = std::clamp(inner_w, 120.0F, max_body_w);
     const float body_h = std::max(cached.layout.height, 18.0F);
-    const float raw_bubble_h = kPadY * 2.0F + (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
+    const float raw_body_h = (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
     if (msg.streaming && motion != nullptr && !state.reduce_motion) {
       item.bubble_h =
-          motion->spring(widget_id("chat.stream.h", widget_id(msg.id)), raw_bubble_h, kSpringCrisp, true);
+          motion->spring(widget_id("chat.stream.h", widget_id(msg.id)), raw_body_h, kSpringCrisp, true);
     } else {
-      item.bubble_h = raw_bubble_h;
+      item.bubble_h = raw_body_h;
     }
-    const float telemetry_h = msg.ctx_used_tokens > 0U ? 16.0F : 0.0F;
-    const float reactions_h = msg.reactions.empty() ? 0.0F : 26.0F;
-    item.content_h = 22.0F + item.bubble_h + telemetry_h + reactions_h + 12.0F;
+    const float telemetry_h = msg.ctx_used_tokens > 0U ? 18.0F : 0.0F;
+    const float reactions_h = msg.reactions.empty() ? 0.0F : 28.0F;
+    item.content_h = 24.0F + item.bubble_h + telemetry_h + reactions_h + 18.0F;
     return item;
   }
 
@@ -738,7 +736,7 @@ void draw_floating_hover_bar(UiCtx& ctx,
   const float max_bx = std::max(bar.bubble.x + 8.0F, bar.bubble.x + bar.bubble.w - bar_w - 8.0F);
   const float preferred_bx = std::max(bar.bubble.x + 8.0F, bar.header_right_x + 10.0F);
   const float bx = std::clamp(preferred_bx, bar.bubble.x + 8.0F, max_bx);
-  const float by = std::max(bar.bubble.y - 16.0F, min_y) + (1.0F - bar.alpha) * 3.0F;
+  const float by = std::max(bar.bubble.y - 26.0F, min_y) + (1.0F - bar.alpha) * 3.0F;
   const Rect pill{bx, by, bar_w, kBarH};
 
   const float prev_opacity = ctx.dl.opacity();
@@ -1632,7 +1630,7 @@ void render_chat_view(UiCtx& ctx,
         continue;
       }
 
-      // ---- Agent Message Bubble (Left avatar + speaker + GFM Markdown + telemetry + hover bar) ----
+      // ---- Agent Message (Left avatar + speaker + seamless natively embedded GFM Markdown) ----
       if (msg.kind == ChatItemKind::message) {
         const auto& prof = companion_profile(msg.speaker);
         const auto sp_idx = static_cast<std::size_t>(msg.speaker);
@@ -1640,7 +1638,7 @@ void render_chat_view(UiCtx& ctx,
         const CompanionMood mood = msg.streaming ? CompanionMood::thinking : CompanionMood::idle;
 
         const float av_cx = col_x + 14.0F;
-        const float av_cy = screen_y + 18.0F;
+        const float av_cy = screen_y + 15.0F;
         draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, msg.speaker, mood, cbs.animate_companions, bounce, false);
         ctx.add_hit(
             Rect{av_cx - 15.0F, av_cy - 15.0F, 30.0F, 30.0F},
@@ -1675,32 +1673,21 @@ void render_chat_view(UiCtx& ctx,
           draw_badge(ctx, hx, screen_y + 0.5F, "Stopped", th.panel, th.muted, type::meta, th.line_soft);
         }
 
-        const Rect bubble{msg_x, screen_y + 22.0F, item.bubble_w, item.bubble_h};
-        const Color bubble_border = th.dark ? th.line : th.line_soft;
-        ctx.dl.rect(bubble, 14.0F, th.bubble_agent, bubble_border, 1.0F);
-        if (th.dark && bubble.w > 36.0F) {
-          ctx.dl.divider(bubble.x + 14.0F,
-                         bubble.y + 1.0F,
-                         bubble.w - 28.0F,
-                         th.top_highlight.with_alpha(th.top_highlight.a * 0.55F),
-                         1.0F);
-        }
-
-        float body_y = bubble.y + 13.0F;
+        // Seamless native embed directly onto canvas: zero outer bubble box, zero border.
+        const Rect body_rect{msg_x, screen_y + 24.0F, item.bubble_w, item.bubble_h};
+        float body_y = body_rect.y;
         if (item.quote.height > 0.0F) {
-          const Rect qr{bubble.x + 16.0F, body_y, bubble.w - 32.0F, item.quote.height};
-          const Color quote_bg = th.dark ? lerp_color(th.bubble_quote, th.raised, 0.35F)
-                                         : lerp_color(th.bubble_quote, th.accent_soft, 0.22F);
-          const Color quote_border = th.line.with_alpha(0.85F);
+          const Rect qr{body_rect.x, body_y, std::min(body_rect.w, item.quote.width), item.quote.height};
+          const Color quote_bg = th.panel.with_alpha(th.dark ? 0.72F : 0.78F);
           draw_quote_card(ctx,
                           qr,
                           msg.quoted_sender,
                           item.quote,
                           quote_bg,
-                          quote_border,
-                          th.accent,
-                          th.text,
-                          th.subtext);
+                          Color{0.0F, 0.0F, 0.0F, 0.0F},
+                          th.muted,
+                          th.subtext,
+                          th.muted);
           body_y += item.quote.height + 10.0F;
         }
 
@@ -1710,30 +1697,32 @@ void render_chat_view(UiCtx& ctx,
           }
           const auto paint_opts = build_message_paint_options(
               state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec, cbs.stream_reveal);
-          ctx.push_clip(bubble);
-          md::paint_markdown(ctx, item.cached_md->layout, agent_md_style, bubble.x + 16.0F, body_y, paint_opts);
           if (msg.streaming) {
-            draw_streaming_caret(ctx, item.cached_md->layout, bubble.x + 16.0F, body_y);
+            ctx.push_clip(Rect{body_rect.x - 2.0F, body_rect.y - 2.0F, body_rect.w + 4.0F, body_rect.h + 6.0F});
           }
-          ctx.pop_clip();
+          md::paint_markdown(ctx, item.cached_md->layout, agent_md_style, body_rect.x, body_y, paint_opts);
+          if (msg.streaming) {
+            draw_streaming_caret(ctx, item.cached_md->layout, body_rect.x, body_y);
+            ctx.pop_clip();
+          }
         }
 
-        // Hover zone covers bubble + top floating bar margin + footer telemetry + bottom-right copy icon
+        // Hover zone covers speaker header + message body + footer telemetry + side copy icon
         const std::uint64_t msg_hash = widget_id(msg.id);
-        const Rect hover_zone{bubble.x - 4.0F, bubble.y - 22.0F, bubble.w + 38.0F, bubble.h + 44.0F};
+        const Rect hover_zone{body_rect.x - 4.0F, screen_y - 2.0F, body_rect.w + 38.0F, body_rect.h + 68.0F};
         const float bar_alpha =
             ctx.smooth(widget_id("chat.hover_bar", msg_hash), ctx.is_hovered(hover_zone) ? 1.0F : 0.0F, 18.0F);
         if (bar_alpha > 0.01F) {
           pending_hover_bars.push_back(PendingHoverBar{
               .msg = &msg,
-              .bubble = bubble,
+              .bubble = body_rect,
               .header_right_x = hx,
               .alpha = bar_alpha,
               .msg_hash = msg_hash,
           });
 
-          // Bottom-right outside subtle copy button (Cumora Screenshot 3)
-          const Rect side_copy{bubble.x + bubble.w + 6.0F, bubble.y + bubble.h - 24.0F, 24.0F, 24.0F};
+          // Bottom-right subtle copy button
+          const Rect side_copy{body_rect.x + body_rect.w + 8.0F, body_rect.y + body_rect.h - 22.0F, 24.0F, 24.0F};
           if (side_copy.x + side_copy.w <= area.x + area.w - 10.0F) {
             const float prev_op = ctx.dl.opacity();
             ctx.dl.set_opacity(prev_op * bar_alpha);
@@ -1757,7 +1746,7 @@ void render_chat_view(UiCtx& ctx,
           }
         }
 
-        float foot_y = bubble.y + bubble.h + 4.0F;
+        float foot_y = body_rect.y + body_rect.h + 6.0F;
         // Whisper-quiet micro-metadata: 457K · 99.7% cache (respects hover vs always preference with zero reflow)
         if (const std::string tel = format_telemetry(msg); !tel.empty()) {
           const float meta_alpha = (cbs.message_details == MessageDetails::always) ? 1.0F : bar_alpha;

@@ -704,10 +704,7 @@ void render_memory_view(UiCtx& ctx,
 
       const auto title_m =
           ctx.atlas.draw_wrapped(ctx.dl, doc_x, ry, note.title, type::heading, th.text, doc_w, FontStyle::bold);
-      ry += title_m.height + 14.0F;
-
-      ctx.dl.divider(doc_x, ry, doc_w, th.line_soft, 1.0F);
-      ry += 18.0F;
+      ry += title_m.height + 16.0F;
 
       if (note.body.empty()) {
         ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Empty note", type::body, th.muted, FontStyle::italic);

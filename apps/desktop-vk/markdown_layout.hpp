@@ -33,27 +33,17 @@ struct MarkdownStyle {
   bool code_line_numbers{true};
   bool collapse_long_code{true};
   bool upgraded_tables{true};
-  bool card_shadows{true};
-  bool heading_rules{true};
 
+  Color canvas_bg{};
   Color text{};
   Color muted{};
   Color link{};
+  Color accent{};
   Color inline_code_bg{};
   Color inline_code_fg{};
-  Color inline_code_border{};
   Color code_bg{};
-  Color code_header{};
-  Color code_border{};
-  Color quote_bar{};
-  Color quote_bg{};
-  Color table_border{};
-  Color table_header_bg{};
-  Color table_stripe_bg{};
   Color rule_color{};
   Color bullet_accent{};
-  Color shadow_color{};
-  Color top_highlight{};
   Color checkbox_checked_bg{};
   Color checkbox_checked_fg{};
   Color checkbox_border{};
@@ -110,8 +100,7 @@ struct LaidRun {
   FontStyle font{FontStyle::regular};
   RunRole role{RunRole::text};
   Color color{};
-  Color bg{};                 ///< Chip background (inline_code / footnote_ref).
-  Color border{};             ///< Optional chip border.
+  Color bg{};                   ///< Optional soft borderless highlight (inline_code).
   std::string text{};
   std::string url{};            ///< Link target or footnote label.
   std::uint32_t plain_begin{0};
@@ -123,10 +112,7 @@ struct LaidRun {
 struct LaidDecor {
   enum class Kind : std::uint8_t {
     rect = 0,
-    rect_radii,
-    shadow,
     divider,
-    vdivider,
     circle,
     checkbox,
     icon,
@@ -140,7 +126,7 @@ struct LaidDecor {
   };
   Kind kind{Kind::rect};
   Rect rect{};
-  std::array<float, 6> aux{};  ///< Per-kind payload: radii [tl,tr,br,bl], shadow [blur,dy], or local coords.
+  std::array<float, 6> aux{};  ///< Per-kind local payload (line/triangle coords, arc angles, dash lengths).
   float radius{0.0F};
   Color fill{};
   Color border{};
@@ -168,6 +154,7 @@ struct LaidAction {
   std::string payload{};
   std::string label{};
   std::uint8_t scroll_group{0};
+  bool hover_only{false};
 };
 
 struct LaidBlock {
@@ -175,7 +162,7 @@ struct LaidBlock {
   float height{0.0F};              ///< Exact block height.
   float scroll_content_w{0.0F};    ///< > scroll_viewport_w when horizontally scrollable (e.g. wide table/diagram).
   float scroll_viewport_w{0.0F};
-  float scroll_clip_top{1.0F};     ///< Local top Y offset for horizontal scroll viewport & edge fades.
+  float scroll_clip_top{0.0F};     ///< Local top Y offset for horizontal scroll viewport & edge fades.
   bool is_paragraph{false};
   bool is_streaming_code{false};
   std::string footnote_label{};      ///< Non-empty for FootnoteDef target blocks.

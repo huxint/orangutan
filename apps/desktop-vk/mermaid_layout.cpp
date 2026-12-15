@@ -1261,7 +1261,7 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
       continue;
     }
     const Rect& sr = sg_rects[s];
-    emit_rect(scene, sr, is_state ? 12.0F : 10.0F, pal.subgraph_fill, pal.subgraph_border, 1.15F);
+    emit_rect(scene, sr, is_state ? 12.0F : 10.0F, pal.subgraph_fill, pal.subgraph_border, 1.0F);
     if (!fc.subgraphs[s].title.empty()) {
       if (is_state) {
         emit_line(scene, sr.x + 1.0F, sr.y + 26.0F, sr.x + sr.w - 1.0F, sr.y + 26.0F, 1.0F, pal.subgraph_border);
@@ -1524,9 +1524,24 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     }
   }
 
-  // 4. Edge label opaque pill badges + text (drawn cleanly over edges).
+  // 4. Edge label knockout badges + text (borderless unless palette explicitly supplies a stroke).
+  // Match the exact surface directly beneath each label (canvas or enclosing subgraph) so zero patch edges show.
+  const Color sg_opaque = lerp_color(pal.canvas_bg, pal.subgraph_fill.with_alpha(1.0F), pal.subgraph_fill.a);
   for (const auto& el : edge_labels) {
-    emit_rect(scene, el.pill, 5.0F, pal.edge_label_bg, pal.edge_label_border, 1.0F);
+    bool inside_sg = false;
+    for (std::size_t s = 0U; s < fc.subgraphs.size(); ++s) {
+      if (sg_valid[s] && sg_rects[s].contains(el.pill.center_x(), el.pill.center_y())) {
+        inside_sg = true;
+        break;
+      }
+    }
+    const Color knockout_bg = (inside_sg && pal.edge_label_border.a <= 0.01F) ? sg_opaque : pal.edge_label_bg;
+    emit_rect(scene,
+              el.pill,
+              4.0F,
+              knockout_bg,
+              pal.edge_label_border,
+              pal.edge_label_border.a > 0.01F ? 1.0F : 0.0F);
     emit_centered_lines(scene,
                         el.wt,
                         el.pill.center_x(),
@@ -1796,7 +1811,7 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
     const float fy1 = frag_bot_y[fi];
     const Rect fr{fx0, fy0, std::max(120.0F, fx1 - fx0), std::max(28.0F, fy1 - fy0)};
 
-    emit_rect(scene, fr, 6.0F, pal.fragment_fill, pal.fragment_border, 1.15F);
+    emit_rect(scene, fr, 6.0F, pal.fragment_fill, pal.fragment_border, 1.0F);
     scene.container_boxes.push_back(DiagramContainerBox{.id = std::format("frag_{}", fi), .rect = fr});
 
     // Top-left tag pill (`alt`, `loop`, `opt`, ...)
@@ -2006,7 +2021,7 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
         .subgraph_border = hex(0xFFFFFF, 0.35F),
         .edge_stroke = hex(0xFFFFFF, 0.78F),
         .edge_label_bg = solid_base,
-        .edge_label_border = hex(0xFFFFFF, 0.28F),
+        .edge_label_border = Color{0, 0, 0, 0},
         .note_fill = hex(0x5C579E),
         .note_border = hex(0xFDE68A, 0.75F),
         .fragment_fill = hex(0x283180, 0.35F),
@@ -2019,27 +2034,27 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
   }
 
   if (dark) {
-    const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0x111520);
+    const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0x0D1016);
     return DiagramPalette{
         .canvas_bg = solid_bg,
-        .node_fill = hex(0x1B2233),
-        .node_border = hex(0x3D4A6B),
-        .accent_fill = hex(0x21294E),
+        .node_fill = hex(0x161C2A),
+        .node_border = hex(0x313C58),
+        .accent_fill = hex(0x1E2648),
         .accent_border = accent.a > 0.1F ? accent : hex(0x6E7CF5),
-        .decision_fill = hex(0x2E2517),
-        .decision_border = hex(0xE5A732),
-        .storage_fill = hex(0x142D26),
+        .decision_fill = hex(0x282115),
+        .decision_border = hex(0xD99E2E),
+        .storage_fill = hex(0x132822),
         .storage_border = hex(0x34D399),
-        .subgraph_fill = hex(0x171D2C, 0.78F),
-        .subgraph_border = hex(0x323D59),
-        .edge_stroke = hex(0x8D9BB8),
-        .edge_label_bg = hex(0x181E2E),
-        .edge_label_border = hex(0x333E5A),
-        .note_fill = hex(0x2B2416),
-        .note_border = hex(0xC69128),
-        .fragment_fill = hex(0x171D2D, 0.58F),
-        .fragment_border = hex(0x3B4666),
-        .fragment_tag_bg = hex(0x252F59),
+        .subgraph_fill = hex(0x131824, 0.76F),
+        .subgraph_border = hex(0x27314A),
+        .edge_stroke = hex(0x8896B3),
+        .edge_label_bg = solid_bg,
+        .edge_label_border = Color{0, 0, 0, 0},
+        .note_fill = hex(0x262014),
+        .note_border = hex(0xB88726),
+        .fragment_fill = hex(0x131824, 0.54F),
+        .fragment_border = hex(0x2D3752),
+        .fragment_tag_bg = hex(0x222B52),
         .fragment_tag_fg = hex(0xB4BEFF),
         .text = hex(0xEEF2FA),
         .muted = hex(0x9BA6C0),
@@ -2049,24 +2064,24 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
   const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0xFFFFFF);
   return DiagramPalette{
       .canvas_bg = solid_bg,
-      .node_fill = hex(0xF9FAFE),
-      .node_border = hex(0xC6CEE0),
-      .accent_fill = hex(0xEDF0FF),
+      .node_fill = hex(0xF8F9FD),
+      .node_border = hex(0xCBD3E4),
+      .accent_fill = hex(0xEEF1FF),
       .accent_border = accent.a > 0.1F ? accent : hex(0x5664DC),
-      .decision_fill = hex(0xFFF8E7),
+      .decision_fill = hex(0xFFF9EC),
       .decision_border = hex(0xD97706),
-      .storage_fill = hex(0xE9F9F2),
+      .storage_fill = hex(0xECFAF4),
       .storage_border = hex(0x0D9468),
-      .subgraph_fill = hex(0xF4F6FC, 0.78F),
-      .subgraph_border = hex(0xCFD6E7),
-      .edge_stroke = hex(0x64708A),
-      .edge_label_bg = hex(0xFFFFFF),
-      .edge_label_border = hex(0xD8DFEE),
+      .subgraph_fill = hex(0xF6F8FC, 0.72F),
+      .subgraph_border = hex(0xDCE2EF),
+      .edge_stroke = hex(0x6B7791),
+      .edge_label_bg = solid_bg,
+      .edge_label_border = Color{0, 0, 0, 0},
       .note_fill = hex(0xFFFBEB),
-      .note_border = hex(0xE2A93B),
-      .fragment_fill = hex(0xF5F7FC, 0.65F),
-      .fragment_border = hex(0xC9D1E4),
-      .fragment_tag_bg = hex(0xE9ECFD),
+      .note_border = hex(0xDFAA42),
+      .fragment_fill = hex(0xF6F8FC, 0.62F),
+      .fragment_border = hex(0xD5DCEB),
+      .fragment_tag_bg = hex(0xECEFFE),
       .fragment_tag_fg = hex(0x414DC4),
       .text = hex(0x151924),
       .muted = hex(0x586278),
