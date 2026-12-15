@@ -16,19 +16,21 @@
 
 #include <catch2/catch_all.hpp>
 
-#include "desktop_model.hpp"
-#include "desktop_prefs.hpp"
-#include "markdown_ast.hpp"
-#include "markdown_layout.hpp"
-#include "math_ast.hpp"
-#include "math_layout.hpp"
-#include "mermaid_ast.hpp"
-#include "mermaid_layout.hpp"
-#include "motion.hpp"
-#include "settings_registry.hpp"
-#include "stream_reveal.hpp"
-#include "text_editor.hpp"
-#include "text_shaping.hpp"
+#include "doc/markdown_ast.hpp"
+#include "doc/markdown_layout.hpp"
+#include "doc/math_ast.hpp"
+#include "doc/math_layout.hpp"
+#include "doc/mermaid_ast.hpp"
+#include "doc/mermaid_layout.hpp"
+#include "model/companion.hpp"
+#include "model/parallel_run_ops.hpp"
+#include "model/prefs.hpp"
+#include "model/settings_registry.hpp"
+#include "model/types.hpp"
+#include "text/text_shaping.hpp"
+#include "ui/motion.hpp"
+#include "ui/stream_reveal.hpp"
+#include "ui/text_editor.hpp"
 
 namespace md = orangutan::vkui::md;
 using orangutan::vkui::ByteRange;
@@ -1660,21 +1662,25 @@ TEST_CASE("Theme elevation tokens, WCAG AA ink contrast, and concentric radii sa
   const Theme lt = light_theme();
   const Theme dt = dark_theme();
 
-  // Monotonic surface stratification: Light descends bg > sidebar > rail; Dark ascends bg < rail < sidebar < surface < raised.
-  REQUIRE(rel_lum(lt.bg) > rel_lum(lt.sidebar));
-  REQUIRE(rel_lum(lt.sidebar) > rel_lum(lt.rail));
-  REQUIRE(rel_lum(dt.bg) < rel_lum(dt.rail));
-  REQUIRE(rel_lum(dt.rail) < rel_lum(dt.sidebar));
-  REQUIRE(rel_lum(dt.sidebar) < rel_lum(dt.surface));
-  REQUIRE(rel_lum(dt.surface) < rel_lum(dt.raised));
+  // Architectural sheet elevation stratification:
+  // Outer chrome (bg/sidebar/rail) is unified; Light lifts sheets above chrome (surface > panel > bg);
+  // Dark ascends monotonically (bg < surface < panel < raised).
+  REQUIRE(rel_lum(lt.surface) > rel_lum(lt.panel));
+  REQUIRE(rel_lum(lt.panel) > rel_lum(lt.bg));
+  REQUIRE(rel_lum(dt.bg) < rel_lum(dt.surface));
+  REQUIRE(rel_lum(dt.surface) < rel_lum(dt.panel));
+  REQUIRE(rel_lum(dt.panel) < rel_lum(dt.raised));
 
-  // WCAG AA >= 4.5:1 contrast for primary text, subtext, and muted inks on both primary canvas and sidebar.
+  // WCAG AA >= 4.5:1 contrast for primary text, subtext, and muted inks on both primary sheet and outer chrome.
+  REQUIRE(contrast(lt.text, lt.surface) >= 12.0);
   REQUIRE(contrast(lt.text, lt.bg) >= 12.0);
-  REQUIRE(contrast(lt.subtext, lt.sidebar) >= 7.0);
-  REQUIRE(contrast(lt.muted, lt.bg) >= 4.5);
+  REQUIRE(contrast(lt.subtext, lt.surface) >= 7.0);
+  REQUIRE(contrast(lt.subtext, lt.bg) >= 7.0);
+  REQUIRE(contrast(lt.muted, lt.surface) >= 4.5);
+  REQUIRE(contrast(dt.text, dt.surface) >= 12.0);
   REQUIRE(contrast(dt.text, dt.bg) >= 12.0);
-  REQUIRE(contrast(dt.subtext, dt.sidebar) >= 7.0);
-  REQUIRE(contrast(dt.muted, dt.sidebar) >= 4.5);
+  REQUIRE(contrast(dt.subtext, dt.surface) >= 7.0);
+  REQUIRE(contrast(dt.muted, dt.surface) >= 4.5);
 
   // Concentric inner radii obey R_inner = max(min_r, R_outer - inset).
   REQUIRE(concentric_radius(14.0F, 6.0F) == Catch::Approx(8.0F));

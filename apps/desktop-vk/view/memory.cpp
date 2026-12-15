@@ -1,0 +1,489 @@
+#include "view/memory.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "ui/widgets.hpp"
+#include "view/draw.hpp"
+
+namespace orangutan::vkui {
+namespace {
+
+constexpr std::uint64_t kMemScrollId = widget_id("view.memory.scroll");
+constexpr std::uint64_t kMemListScrollId = widget_id("view.memory.list_scroll");
+constexpr std::uint64_t kMemSplitterId = widget_id("view.memory.splitter");
+constexpr std::uint64_t kMemDetailEnterId = widget_id("view.memory.detail_enter");
+constexpr std::uint64_t kMemSearchEditorId = widget_id("view.memory.search");
+constexpr std::uint64_t kMemTitleEditorId = widget_id("view.memory.new_title");
+constexpr std::uint64_t kMemBodyEditorId = widget_id("view.memory.new_body");
+constexpr float kSubBarHeight = 38.0F;
+
+[[nodiscard]] bool contains_icase(std::string_view haystack, std::string_view needle) {
+  return icontains(haystack, needle);
+}
+
+[[nodiscard]] std::string flatten_preview(std::string_view body) {
+  std::string out;
+  out.reserve(std::min<std::size_t>(body.size(), 160U));
+  bool prev_space = true;
+  for (const char ch : body) {
+    if (out.size() >= 156U) break;
+    if (ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ') {
+      if (!prev_space) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    if (out.empty() && (ch == '#' || ch == '-' || ch == '*' || ch == '>')) continue;
+    out.push_back(ch);
+    prev_space = false;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
+}  // namespace
+
+TextEditor* active_editor(MemoryViewState& state, std::uint64_t focus_id) {
+  if (focus_id == kMemSearchEditorId) {
+    return &state.search_editor;
+  }
+  if (state.creating_note) {
+    if (focus_id == kMemTitleEditorId) {
+      return &state.title_editor;
+    }
+    if (focus_id == kMemBodyEditorId) {
+      return &state.body_editor;
+    }
+  }
+  return nullptr;
+}
+
+void render_memory_view(UiCtx& ctx,
+                        AgentBridge& bridge,
+                        const AgentSnapshot& snap,
+                        Rect area,
+                        MemoryViewState& state,
+                        md::MarkdownCache& md_cache,
+                        std::function<void(std::uint64_t)> on_set_focus) {
+  if (area.w <= 40.0F || area.h <= 40.0F) {
+    return;
+  }
+
+  const Theme& th = ctx.theme;
+  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
+
+  const std::string_view query = state.search_editor.text();
+  std::vector<const MemoryNoteView*> matched;
+  matched.reserve(snap.notes.size());
+  for (const auto& note : snap.notes) {
+    if (state.scope_filter == 1 && note.scope != "personal") {
+      continue;
+    }
+    if (state.scope_filter == 2 && note.scope != "shared") {
+      continue;
+    }
+    if (!query.empty() && !contains_icase(note.title, query) && !contains_icase(note.body, query)) {
+      continue;
+    }
+    matched.push_back(&note);
+  }
+
+  const MemoryNoteView* selected_note = nullptr;
+  for (const MemoryNoteView* np : matched) {
+    if (np->id == state.selected_note_id) {
+      selected_note = np;
+      break;
+    }
+  }
+  if (selected_note == nullptr && !matched.empty()) {
+    selected_note = matched.front();
+    state.selected_note_id = selected_note->id;
+  } else if (matched.empty()) {
+    state.selected_note_id.clear();
+  }
+
+  // Unified draggable vertical splitter (220..420px left pane, default 280px)
+  const float min_left = std::min(220.0F, area.w * 0.36F);
+  const float max_left = std::max(min_left, std::min(420.0F, area.w - 300.0F));
+  const VerticalSplitterSpec split_spec{
+      .id = kMemSplitterId,
+      .bounds = area,
+      .default_size = 280.0F,
+      .min_size = min_left,
+      .max_size = max_left,
+      .anchor_right = false,
+  };
+  const VerticalSplitterResult split_res = begin_vertical_splitter(ctx, split_spec, state.left_width, true);
+  const float splitter_x = split_res.divider_x;
+
+  const Rect left_pane{area.x + 10.0F,
+                       area.y + 4.0F,
+                       std::max(40.0F, splitter_x - area.x - 14.0F),
+                       std::max(40.0F, area.h - 14.0F)};
+  const Rect right_pane{splitter_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), area.h};
+
+  // -------------------------------------------------------------------------
+  // Left Pane: Inset Rounded Tonal Panel (Scope Filter + Search + Note List)
+  // -------------------------------------------------------------------------
+  ctx.dl.rect(left_pane, 10.0F, th.panel);
+
+  constexpr float kInset = 10.0F;
+  const float ctrl_w = std::max(40.0F, left_pane.w - kInset * 2.0F);
+  constexpr std::array<std::string_view, 3> kScopeFilters{"All", "Personal", "Shared"};
+  const Rect scope_rect{left_pane.x + kInset, left_pane.y + kInset, ctrl_w, 28.0F};
+  draw_segmented_control(
+      ctx,
+      scope_rect,
+      kScopeFilters,
+      std::clamp(state.scope_filter, 0, 2),
+      [&state](int idx) { state.scope_filter = idx; },
+      type::label);
+
+  const Rect search_rect{left_pane.x + kInset, scope_rect.y + scope_rect.h + 8.0F, ctrl_w, 30.0F};
+  draw_search_input(ctx,
+                    search_rect,
+                    state.search_editor,
+                    kMemSearchEditorId,
+                    "Search…",
+                    ctx.active_focus_id == kMemSearchEditorId,
+                    [on_set_focus]() {
+                      if (on_set_focus) {
+                        on_set_focus(kMemSearchEditorId);
+                      }
+                    });
+
+  const float list_top = search_rect.y + search_rect.h + 8.0F;
+
+  const Rect list_vp{left_pane.x,
+                     list_top,
+                     left_pane.w,
+                     std::max(0.0F, left_pane.y + left_pane.h - list_top - 4.0F)};
+  state.list_scroll.step(ctx.dt_sec);
+  ctx.push_clip(list_vp);
+
+  constexpr float kNoteRowH = 62.0F;
+  float ly = list_vp.y - state.list_scroll.scroll_y;
+  const float list_start_y = ly;
+
+  if (matched.empty()) {
+    ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                 list_vp.x + 16.0F,
+                                 ly + 16.0F,
+                                 std::max(40.0F, list_vp.w - 32.0F),
+                                 snap.notes.empty() ? "No notes yet" : "No matching notes",
+                                 type::ui,
+                                 th.muted);
+    ly += 44.0F;
+  } else {
+    for (std::size_t i = 0U; i < matched.size(); ++i) {
+      const MemoryNoteView& note = *matched[i];
+      const bool selected = !state.creating_note && (note.id == state.selected_note_id);
+
+      if (ly + kNoteRowH >= list_vp.y - 4.0F && ly <= list_vp.y + list_vp.h + 4.0F) {
+        const Rect row_r{list_vp.x, ly, list_vp.w, kNoteRowH};
+        const bool hovered = ctx.is_hovered(row_r);
+
+        if (selected) {
+          const Rect sel_box{row_r.x + 6.0F, row_r.y + 3.0F, std::max(24.0F, row_r.w - 12.0F), row_r.h - 6.0F};
+          ctx.dl.rect(sel_box, 8.0F, th.selected);
+        } else if (hovered) {
+          const Rect hov_box{row_r.x + 6.0F, row_r.y + 3.0F, std::max(24.0F, row_r.w - 12.0F), row_r.h - 6.0F};
+          ctx.dl.rect(hov_box, 8.0F, th.hover.with_alpha(0.68F));
+        }
+
+        const bool is_shared = (note.scope == "shared");
+        const Color scope_col = is_shared ? th.accent : th.green;
+        const std::string_view scope_lbl = is_shared ? "Shared" : "Personal";
+        const float scope_tw = ctx.atlas.measure_text(scope_lbl, type::meta, FontStyle::medium);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       row_r.x + row_r.w - 14.0F - scope_tw,
+                                       row_r.y + 10.0F,
+                                       20.0F,
+                                       scope_lbl,
+                                       type::meta,
+                                       scope_col.with_alpha(0.88F),
+                                       FontStyle::medium);
+
+        const float title_x = row_r.x + 14.0F;
+        const float title_avail = std::max(32.0F, row_r.w - 14.0F - scope_tw - 24.0F);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       title_x,
+                                       row_r.y + 10.0F,
+                                       20.0F,
+                                       note.title,
+                                       type::ui,
+                                       selected ? th.selected_text : th.text,
+                                       FontStyle::semibold,
+                                       title_avail,
+                                       true);
+
+        const std::string preview = note.body.empty() ? "Empty" : flatten_preview(note.body);
+        ctx.atlas.draw_text_ellipsis(ctx.dl,
+                                     title_x,
+                                     row_r.y + 34.0F,
+                                     std::max(32.0F, row_r.w - 28.0F),
+                                     preview,
+                                     type::label,
+                                     th.muted,
+                                     note.body.empty() ? FontStyle::italic : FontStyle::regular);
+
+        ctx.add_hit(
+            row_r,
+            [&state, motion = ctx.motion, id = note.id]() {
+              if (state.selected_note_id != id) {
+                state.selected_note_id = id;
+                if (motion != nullptr) {
+                  motion->snap_spring(kMemDetailEnterId, 0.0F);
+                }
+              }
+              state.creating_note = false;
+              state.scroll.scroll_to(0.0F, true);
+            },
+            CursorKind::pointer);
+      }
+      ly += kNoteRowH;
+    }
+  }
+
+  ly += 12.0F;
+  ctx.pop_clip();
+
+  state.list_scroll.set_bounds(ly - list_start_y, list_vp.h);
+  ctx.register_scroll_region(list_vp, &state.list_scroll);
+  draw_scrollbar(ctx, list_vp, state.list_scroll, kMemListScrollId);
+
+  // -------------------------------------------------------------------------
+  // Right Pane: Clean 38px Action Bar + Full-Height Markdown Reader / Editor
+  // -------------------------------------------------------------------------
+  if (right_pane.w > 40.0F) {
+    const ContentColumn col =
+        smooth_content_column(ctx, widget_id("memory.detail.col_x"), right_pane, 740.0F, 16.0F, 44.0F, 10.0F);
+    const float pad_x = col.pad_x;
+    const float doc_w = std::max(180.0F, col.w);
+    const float doc_x = std::round(col.x);
+
+    if (state.creating_note) {
+      const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     dhead.x + 20.0F,
+                                     dhead.y,
+                                     dhead.h,
+                                     "New note",
+                                     type::ui,
+                                     th.text,
+                                     FontStyle::semibold);
+      constexpr std::array<std::string_view, 2> kNewScopes{"Personal", "Shared"};
+      const float scope_seg_w = std::min(156.0F, std::max(116.0F, dhead.w * 0.25F));
+      draw_segmented_control(
+          ctx,
+          Rect{dhead.x + dhead.w - 14.0F - scope_seg_w, dhead.y + (kSubBarHeight - 26.0F) * 0.5F, scope_seg_w, 26.0F},
+          kNewScopes,
+          std::clamp(state.new_scope_idx, 0, 1),
+          [&state](int idx) { state.new_scope_idx = idx; },
+          type::meta);
+
+      const Rect body_vp{right_pane.x,
+                         dhead.y + kSubBarHeight,
+                         right_pane.w,
+                         std::max(0.0F, right_pane.h - kSubBarHeight)};
+      state.scroll.step(ctx.dt_sec);
+      ctx.push_clip(body_vp);
+
+      float ry = body_vp.y + 24.0F - state.scroll.scroll_y;
+      const float start_ry = ry;
+
+      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Title", type::label, th.subtext, FontStyle::medium);
+      ry += 20.0F;
+      draw_text_box(
+          ctx,
+          Rect{doc_x, ry, doc_w, 34.0F},
+          state.title_editor,
+          kMemTitleEditorId,
+          "Note title",
+          ctx.active_focus_id == kMemTitleEditorId,
+          [on_set_focus]() {
+            if (on_set_focus) {
+              on_set_focus(kMemTitleEditorId);
+            }
+          },
+          type::ui);
+      ry += 48.0F;
+
+      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Content", type::label, th.subtext, FontStyle::medium);
+      ry += 20.0F;
+      const float body_h = std::clamp(body_vp.h - 200.0F, 160.0F, 380.0F);
+      draw_text_box(
+          ctx,
+          Rect{doc_x, ry, doc_w, body_h},
+          state.body_editor,
+          kMemBodyEditorId,
+          "Markdown…",
+          ctx.active_focus_id == kMemBodyEditorId,
+          [on_set_focus]() {
+            if (on_set_focus) {
+              on_set_focus(kMemBodyEditorId);
+            }
+          },
+          type::ui);
+      ry += body_h + 16.0F;
+
+      const bool can_save = !trim_copy(state.title_editor.text()).empty();
+      draw_button(
+          ctx,
+          Rect{doc_x + doc_w - 92.0F, ry, 92.0F, 30.0F},
+          "Save",
+          ButtonVariant::primary,
+          [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+            const std::string title = trim_copy(state.title_editor.text());
+            const std::string body = trim_copy(state.body_editor.text());
+            if (title.empty()) {
+              return;
+            }
+            const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
+            bridge.add_memory_note(title, body, scope);
+            state.title_editor.clear();
+            state.body_editor.clear();
+            state.creating_note = false;
+            if (toast_fn) {
+              toast_fn("Note saved");
+            }
+          },
+          IconKind::check,
+          can_save);
+      draw_button(ctx, Rect{doc_x + doc_w - 174.0F, ry, 74.0F, 30.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
+        state.creating_note = false;
+      });
+
+      ry += 52.0F;
+      ctx.pop_clip();
+
+      state.scroll.set_bounds(ry - start_ry + 24.0F, body_vp.h);
+      ctx.register_scroll_region(body_vp, &state.scroll);
+      draw_scrollbar(ctx, body_vp, state.scroll, kMemScrollId);
+    } else if (selected_note == nullptr) {
+      ctx.push_clip(right_pane);
+      const float cy = right_pane.y + right_pane.h * 0.46F;
+      const std::string_view empty_msg = snap.notes.empty() ? "No notes yet" : "No matching notes";
+      const float mw = ctx.atlas.measure_text(empty_msg, type::ui, FontStyle::regular);
+      ctx.atlas.draw_text(ctx.dl, right_pane.center_x() - mw * 0.5F, cy, empty_msg, type::ui, th.muted);
+      ctx.pop_clip();
+    } else {
+      const MemoryNoteView& note = *selected_note;
+      const bool is_shared = (note.scope == "shared");
+
+      // Borderless 38px action bar: scope tag on left, Copy + Delete on right (title lives strictly as H1 below).
+      const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
+
+      draw_badge(ctx,
+                 dhead.x + pad_x,
+                 dhead.center_y() - 9.5F,
+                 is_shared ? "Shared" : "Personal",
+                 is_shared ? th.accent_soft : th.green_soft,
+                 is_shared ? th.accent : th.green,
+                 type::meta);
+
+      constexpr float kCopyBtnW = 72.0F;
+      const std::string copy_payload = note.body.empty() ? note.title : std::format("{}\n\n{}", note.title, note.body);
+      draw_button(
+          ctx,
+          Rect{dhead.x + dhead.w - 14.0F - 26.0F - 6.0F - kCopyBtnW,
+               dhead.y + (kSubBarHeight - 26.0F) * 0.5F,
+               kCopyBtnW,
+               26.0F},
+          "Copy",
+          ButtonVariant::secondary,
+          [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, copy_payload]() {
+            if (copy_fn) {
+              copy_fn(copy_payload);
+            }
+            if (toast_fn) {
+              toast_fn("Copied");
+            }
+          },
+          IconKind::copy);
+
+      draw_icon_button(
+          ctx,
+          Rect{dhead.x + dhead.w - 14.0F - 26.0F, dhead.y + (kSubBarHeight - 26.0F) * 0.5F, 26.0F, 26.0F},
+          IconKind::trash,
+          [&bridge, &state, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
+            bridge.delete_memory_note(id, scope);
+            if (state.selected_note_id == id) {
+              state.selected_note_id.clear();
+            }
+            if (toast_fn) {
+              toast_fn("Note deleted");
+            }
+          },
+          "Delete",
+          false,
+          13.5F);
+
+      const Rect reader_vp{right_pane.x,
+                           dhead.y + kSubBarHeight,
+                           right_pane.w,
+                           std::max(0.0F, right_pane.h - kSubBarHeight)};
+      state.scroll.step(ctx.dt_sec);
+      ctx.push_clip(reader_vp);
+
+      const float enter_t = std::clamp(ctx.spring(kMemDetailEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+      const float enter_dy = (1.0F - enter_t) * 5.0F;
+      const float prev_op = ctx.dl.opacity();
+      if (enter_t < 0.999F) {
+        ctx.dl.set_opacity(prev_op * (0.55F + 0.45F * enter_t));
+      }
+
+      float ry = reader_vp.y + 26.0F + enter_dy - state.scroll.scroll_y;
+      const float start_ry = ry - enter_dy;
+
+      const auto title_m =
+          ctx.atlas.draw_wrapped(ctx.dl, doc_x, ry, note.title, type::heading, th.text, doc_w, FontStyle::bold);
+      ry += title_m.height + 16.0F;
+
+      if (note.body.empty()) {
+        ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Empty note", type::body, th.muted, FontStyle::italic);
+        ry += 28.0F;
+      } else {
+        md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
+        md_style.soft_break_as_newline = false;
+        md_style.base_font_size = type::body;
+        const float md_h = md::render_interactive_markdown(ctx,
+                                                           md_cache,
+                                                           note.body,
+                                                           md_style,
+                                                           doc_x,
+                                                           ry,
+                                                           doc_w,
+                                                           widget_id("mem.note", widget_id(note.id)),
+                                                           state.md_state,
+                                                           &state.scroll,
+                                                           (ry - start_ry) + 28.0F);
+        ry += md_h;
+      }
+
+      ry += 32.0F;
+      ctx.dl.set_opacity(prev_op);
+      draw_scroll_fade(ctx.dl, reader_vp, th.surface, state.scroll.scroll_y, 16.0F);
+      ctx.pop_clip();
+
+      state.scroll.set_bounds(ry - start_ry + 28.0F, reader_vp.h);
+      ctx.register_scroll_region(reader_vp, &state.scroll);
+      draw_scrollbar(ctx, reader_vp, state.scroll, kMemScrollId);
+    }
+  }
+
+  draw_vertical_splitter(ctx, split_spec, split_res, true);
+}
+
+}  // namespace orangutan::vkui
