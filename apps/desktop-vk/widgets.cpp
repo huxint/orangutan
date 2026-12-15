@@ -307,6 +307,22 @@ void UiCtx::open_url(std::string_view url) {
 // Shared Elevated Surfaces & Draggable Vertical Splitters
 // ---------------------------------------------------------------------------
 
+ContentColumn smooth_content_column(UiCtx& ctx,
+                                    std::uint64_t id,
+                                    Rect pane,
+                                    float max_w,
+                                    float min_pad,
+                                    float max_pad,
+                                    float scrollbar_reserve) noexcept {
+  ContentColumn col = compute_content_column(pane, max_w, min_pad, max_pad, scrollbar_reserve);
+  const float usable_w = std::max(0.0F, pane.w - scrollbar_reserve);
+  const float min_x = pane.x + col.pad_x;
+  const float max_x = std::max(min_x, pane.x + usable_w - col.pad_x - col.w);
+  const float anim_x = ctx.spring_px(id, col.x, kSpringResize, true);
+  col.x = std::round(std::clamp(anim_x, min_x, max_x));
+  return col;
+}
+
 void draw_elevated_surface(UiCtx& ctx,
                            Rect rect,
                            float radius,
@@ -381,12 +397,14 @@ VerticalSplitterResult begin_vertical_splitter(UiCtx& ctx,
   if (ctx.motion != nullptr) {
     const float prev_bounds_w = ctx.motion->peek_smooth(bounds_w_id).value_or(spec.bounds.w);
     ctx.motion->snap_smooth(bounds_w_id, spec.bounds.w);
-    if (std::abs(prev_bounds_w - spec.bounds.w) > 0.5F) {
-      // Track live window resizes 1:1 without rubber-band spring lag.
+    const float bounds_delta = std::abs(prev_bounds_w - spec.bounds.w);
+    if (bounds_delta > 0.5F && bounds_delta < 48.0F) {
+      // Track small continuous OS edge drags 1:1 without rubber-band lag, while allowing
+      // large discrete window jumps (maximize, restore, half-screen snap) to glide smoothly.
       ctx.motion->snap_spring(width_spring_id, target_size);
     }
   }
-  float anim_size = std::clamp(ctx.spring(width_spring_id, target_size, kSpringCrisp, true), min_s, max_s);
+  float anim_size = std::clamp(ctx.spring_px(width_spring_id, target_size, kSpringResize, true), min_s, max_s);
 
   auto compute_div_x = [&spec](float sz) noexcept -> float {
     return spec.anchor_right ? std::round(spec.bounds.x + spec.bounds.w - sz) : std::round(spec.bounds.x + sz);

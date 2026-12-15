@@ -50,8 +50,17 @@ void draw_decor(UiCtx& ctx,
     case LaidDecor::Kind::rect:
       ctx.dl.rect(r, d.radius, fill, border, d.border_w);
       break;
+    case LaidDecor::Kind::rect_radii:
+      ctx.dl.rect_radii(r, d.aux[0], d.aux[1], d.aux[2], d.aux[3], fill, border, d.border_w);
+      break;
+    case LaidDecor::Kind::shadow:
+      ctx.dl.shadow(r, d.radius, d.aux[0], d.aux[1], fill);
+      break;
     case LaidDecor::Kind::divider:
       ctx.dl.divider(r.x, r.y, r.w, fill, std::max(1.0F, r.h));
+      break;
+    case LaidDecor::Kind::vdivider:
+      ctx.dl.vdivider(r.x, r.y, r.h, fill, std::max(1.0F, r.w));
       break;
     case LaidDecor::Kind::circle:
       ctx.dl.circle(r.center_x(), r.center_y(), r.w * 0.5F, fill, border, d.border_w);
@@ -61,7 +70,7 @@ void draw_decor(UiCtx& ctx,
         ctx.dl.rect(r, d.radius, fill);
         ctx.dl.icon(IconKind::check, r.center_x(), r.center_y(), 10.0F, border);
       } else {
-        ctx.dl.rect(r, d.radius, Color{0.0F, 0.0F, 0.0F, 0.0F}, border, d.border_w);
+        ctx.dl.rect(r, d.radius, fill, border, d.border_w);
       }
       break;
     case LaidDecor::Kind::icon:
@@ -633,12 +642,16 @@ float paint_markdown(UiCtx& ctx,
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
         if (run.role == RunRole::inline_code && decor_a > 0.002F) {
           ctx.dl.rect(r,
-                      4.0F,
+                      4.5F,
                       run.bg.with_alpha(run.bg.a * decor_a),
                       run.border.with_alpha(run.border.a * decor_a),
                       run.border.a > 0.01F ? 1.0F : 0.0F);
         } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
-          ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
+          ctx.dl.rect(r,
+                      3.5F,
+                      run.bg.with_alpha(run.bg.a * decor_a),
+                      run.border.with_alpha(run.border.a * decor_a),
+                      run.border.a > 0.01F ? 1.0F : 0.0F);
         }
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -647,11 +660,17 @@ float paint_markdown(UiCtx& ctx,
           continue;
         }
         Color col = run.color;
-        if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
-          col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.4F);
-          ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
-          if (run.url != run.text) {
-            ctx.set_tooltip(r, run.url);
+        if (run.role == RunRole::link && !run.url.empty()) {
+          const bool link_hov = ctx.is_hovered(r);
+          if (link_hov) {
+            col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.45F);
+            if (run.url != run.text) {
+              ctx.set_tooltip(r, run.url);
+            }
+          }
+          if (decor_a > 0.002F) {
+            const float ul_a = (link_hov ? 0.92F : 0.30F) * decor_a;
+            ctx.dl.divider(r.x, by + run.baseline + 2.5F, r.w, col.with_alpha(col.a * ul_a), 1.0F);
           }
         }
         draw_run_with_reveal(
@@ -702,12 +721,16 @@ float paint_markdown(UiCtx& ctx,
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
       if (run.role == RunRole::inline_code && decor_a > 0.002F) {
         ctx.dl.rect(r,
-                    4.0F,
+                    4.5F,
                     run.bg.with_alpha(run.bg.a * decor_a),
                     run.border.with_alpha(run.border.a * decor_a),
                     run.border.a > 0.01F ? 1.0F : 0.0F);
       } else if (run.role == RunRole::footnote_ref && decor_a > 0.002F) {
-        ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
+        ctx.dl.rect(r,
+                    3.5F,
+                    run.bg.with_alpha(run.bg.a * decor_a),
+                    run.border.with_alpha(run.border.a * decor_a),
+                    run.border.a > 0.01F ? 1.0F : 0.0F);
       }
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
@@ -717,11 +740,17 @@ float paint_markdown(UiCtx& ctx,
       }
 
       Color col = run.color;
-      if (run.role == RunRole::link && !run.url.empty() && ctx.is_hovered(r)) {
-        col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.4F);
-        ctx.dl.divider(r.x, by + run.baseline + 2.0F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
-        if (run.url != run.text) {
-          ctx.set_tooltip(r, run.url);
+      if (run.role == RunRole::link && !run.url.empty()) {
+        const bool link_hov = ctx.is_hovered(r);
+        if (link_hov) {
+          col = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 1.0F} : lerp_color(run.color, th.accent_hover, 0.45F);
+          if (run.url != run.text) {
+            ctx.set_tooltip(r, run.url);
+          }
+        }
+        if (decor_a > 0.002F) {
+          const float ul_a = (link_hov ? 0.92F : 0.30F) * decor_a;
+          ctx.dl.divider(r.x, by + run.baseline + 2.5F, r.w, col.with_alpha(col.a * ul_a), 1.0F);
         }
       }
       draw_run_with_reveal(ctx, run, x, by, layout.block_plain_offset[bi], options.doc_key, options.reveal, col);
@@ -736,7 +765,7 @@ float paint_markdown(UiCtx& ctx,
       ctx.request_frame(FrameDemand::ambient);
       const float pulse = 0.42F + 0.58F * std::abs(std::sin(ctx.time_sec * 4.0F));
       const float dot_x = x + blk.runs[0].box.x + blk.runs[0].box.w + 10.0F;
-      const float dot_y = by + 15.0F;
+      const float dot_y = by + blk.runs[0].box.h * 0.5F;
       ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent.with_alpha(pulse));
     }
 
@@ -749,13 +778,18 @@ float paint_markdown(UiCtx& ctx,
         continue;
       }
 
+      const std::uint64_t act_key = widget_id("md.act", (options.doc_key ^ (bi * 1315423911ULL) ^ (ai * 2654435761ULL)));
       switch (act.kind) {
         case LaidAction::Kind::copy_code: {
           const bool hov = ctx.is_hovered(r);
-          const Color bg = hov ? (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover)
-                               : Color{0.0F, 0.0F, 0.0F, 0.0F};
-          const Color fg = hov ? style.text : style.muted;
-          ctx.dl.rect(r, 5.0F, bg);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
+          const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
+                                                : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover;
+          const Color border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F + 0.16F * ht}
+                                               : lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
+          const Color fg = lerp_color(style.muted, style.text, ht);
+          ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, hov_bg, ht), border, 1.0F);
           ctx.dl.icon(IconKind::copy, r.x + 12.0F, r.center_y(), 11.5F, fg);
           ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 22.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           ctx.add_hit(
@@ -773,38 +807,64 @@ float paint_markdown(UiCtx& ctx,
         }
         case LaidAction::Kind::copy_table_md:
         case LaidAction::Kind::copy_table_tsv: {
-          if (!blk_hovered) {
+          const float vis_t = ctx.smooth(widget_id("md.tbl.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
+          if (vis_t <= 0.01F) {
             break;
           }
-          const bool hov = ctx.is_hovered(r);
-          const Color bg = hov ? th.accent_soft : style.code_bg.with_alpha(0.92F);
-          const Color fg = hov ? th.accent : style.muted;
-          ctx.dl.rect(r, 4.0F, bg, style.table_border, 1.0F);
+          const bool hov = blk_hovered && ctx.is_hovered(r);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+          const Color bg = lerp_color(style.code_bg.with_alpha(0.94F), th.accent_soft, ht).with_alpha(vis_t);
+          const Color brd = lerp_color(style.table_border, th.accent_line, ht).with_alpha(vis_t);
+          const Color fg = lerp_color(style.muted, th.accent, ht).with_alpha(vis_t);
+          ctx.dl.rect(r, 5.0F, bg, brd, 1.0F);
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
           ctx.atlas.draw_text_centered_y(
               ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
-          const bool is_md = (act.kind == LaidAction::Kind::copy_table_md);
-          ctx.add_hit(
-              r,
-              [blk_ptr, ai, is_md, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
-                if (ai < blk_ptr->actions.size() && copy_fn) {
-                  copy_fn(blk_ptr->actions[ai].payload);
-                }
-                if (toast_fn) {
-                  toast_fn(is_md ? "Copied table as Markdown" : "Copied table as TSV");
-                }
-              },
-              CursorKind::pointer);
+          if (blk_hovered) {
+            const bool is_md = (act.kind == LaidAction::Kind::copy_table_md);
+            ctx.add_hit(
+                r,
+                [blk_ptr, ai, is_md, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                  if (ai < blk_ptr->actions.size() && copy_fn) {
+                    copy_fn(blk_ptr->actions[ai].payload);
+                  }
+                  if (toast_fn) {
+                    toast_fn(is_md ? "Copied table as Markdown" : "Copied table as TSV");
+                  }
+                },
+                CursorKind::pointer);
+          }
           break;
         }
         case LaidAction::Kind::toggle_code_collapse: {
           const bool hov = ctx.is_hovered(r);
-          ctx.dl.rect(r, 6.0F, hov ? th.hover : style.code_header.with_alpha(0.85F));
-          ctx.dl.divider(r.x, r.y, r.w, style.code_border, 1.0F);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
+          const bool is_footer = (r.h >= 28.0F);
+          if (is_footer) {
+            ctx.dl.rect_radii(r,
+                              0.0F,
+                              0.0F,
+                              9.0F,
+                              9.0F,
+                              lerp_color(style.code_header.with_alpha(0.92F), th.hover, ht));
+            ctx.dl.divider(r.x, r.y, r.w, style.code_border, 1.0F);
+          } else {
+            const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
+                                                  : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
+            const Color border = lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
+            ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, th.hover, ht), border, 1.0F);
+          }
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
-          const Color fg = hov ? th.accent : style.muted;
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          const Color fg = lerp_color(style.muted, th.accent, ht);
+          if (is_footer) {
+            const float total_w = lw + 16.0F;
+            const float sx = r.center_x() - total_w * 0.5F;
+            ctx.dl.icon(IconKind::chevron_down, sx + 5.0F, r.center_y(), 10.0F, fg);
+            ctx.atlas.draw_text_centered_y(ctx.dl, sx + 14.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          } else {
+            ctx.atlas.draw_text_centered_y(
+                ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
+          }
           if (options.on_toggle_code_collapse) {
             ctx.add_hit(
                 r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
@@ -839,27 +899,32 @@ float paint_markdown(UiCtx& ctx,
           break;
         }
         case LaidAction::Kind::copy_math: {
-          if (!blk_hovered) {
+          const float vis_t = ctx.smooth(widget_id("md.math.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
+          if (vis_t <= 0.01F) {
             break;
           }
-          const bool hov = ctx.is_hovered(r);
-          const Color bg = hov ? th.accent_soft : style.code_bg.with_alpha(0.94F);
-          const Color fg = hov ? th.accent : style.muted;
-          ctx.dl.rect(r, 4.0F, bg, style.code_border, 1.0F);
+          const bool hov = blk_hovered && ctx.is_hovered(r);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+          const Color bg = lerp_color(style.code_header.with_alpha(0.95F), th.accent_soft, ht).with_alpha(vis_t);
+          const Color brd = lerp_color(style.code_border, th.accent_line, ht).with_alpha(vis_t);
+          const Color fg = lerp_color(style.muted, th.accent, ht).with_alpha(vis_t);
+          ctx.dl.rect(r, 5.0F, bg, brd, 1.0F);
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::semibold);
           ctx.atlas.draw_text_centered_y(
               ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::semibold);
-          ctx.add_hit(
-              r,
-              [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
-                if (ai < blk_ptr->actions.size() && copy_fn) {
-                  copy_fn(blk_ptr->actions[ai].payload);
-                }
-                if (toast_fn) {
-                  toast_fn("Copied TeX");
-                }
-              },
-              CursorKind::pointer);
+          if (blk_hovered) {
+            ctx.add_hit(
+                r,
+                [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                  if (ai < blk_ptr->actions.size() && copy_fn) {
+                    copy_fn(blk_ptr->actions[ai].payload);
+                  }
+                  if (toast_fn) {
+                    toast_fn("Copied TeX");
+                  }
+                },
+                CursorKind::pointer);
+          }
           break;
         }
         case LaidAction::Kind::toggle_mermaid_source: {
@@ -867,10 +932,14 @@ float paint_markdown(UiCtx& ctx,
             break;
           }
           const bool hov = ctx.is_hovered(r);
-          const Color bg = hov ? (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover)
-                               : Color{0.0F, 0.0F, 0.0F, 0.0F};
-          const Color fg = hov ? style.text : style.muted;
-          ctx.dl.rect(r, 5.0F, bg);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
+          const Color rest_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F}
+                                                : style.code_bg.with_alpha(th.dark ? 0.55F : 0.72F);
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : th.hover;
+          const Color border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F + 0.16F * ht}
+                                               : lerp_color(style.code_border.with_alpha(0.75F), th.line_strong, ht);
+          const Color fg = lerp_color(style.muted, style.text, ht);
+          ctx.dl.rect(r, 6.0F, lerp_color(rest_bg, hov_bg, ht), border, 1.0F);
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
           ctx.atlas.draw_text_centered_y(
               ctx.dl, r.x + (r.w - lw) * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);

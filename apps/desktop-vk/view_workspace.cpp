@@ -441,10 +441,11 @@ void render_memory_view(UiCtx& ctx,
         const bool hovered = ctx.is_hovered(row_r);
 
         if (selected) {
-          ctx.dl.rect(row_r, 0.0F, th.selected);
-          ctx.dl.rect(Rect{row_r.x, row_r.y + 8.0F, 2.5F, row_r.h - 16.0F}, 1.25F, th.accent);
+          const Rect sel_box{row_r.x + 6.0F, row_r.y + 3.0F, std::max(24.0F, row_r.w - 12.0F), row_r.h - 6.0F};
+          ctx.dl.rect(sel_box, 8.0F, th.selected, th.accent_line.with_alpha(th.dark ? 0.45F : 0.55F), 1.0F);
         } else if (hovered) {
-          ctx.dl.rect(row_r, 0.0F, th.sidebar_hover);
+          const Rect hov_box{row_r.x + 6.0F, row_r.y + 3.0F, std::max(24.0F, row_r.w - 12.0F), row_r.h - 6.0F};
+          ctx.dl.rect(hov_box, 8.0F, th.sidebar_hover);
         }
 
         if (i > 0U && !selected && !prev_selected) {
@@ -516,7 +517,8 @@ void render_memory_view(UiCtx& ctx,
   // Right Pane: Clean 38px Action Bar + Full-Height Markdown Reader / Editor
   // -------------------------------------------------------------------------
   if (right_pane.w > 40.0F) {
-    const ContentColumn col = compute_content_column(right_pane, 740.0F, 16.0F, 44.0F, 10.0F);
+    const ContentColumn col =
+        smooth_content_column(ctx, widget_id("memory.detail.col_x"), right_pane, 740.0F, 16.0F, 44.0F, 10.0F);
     const float pad_x = col.pad_x;
     const float doc_w = std::max(180.0F, col.w);
     const float doc_x = std::round(col.x);
@@ -796,7 +798,8 @@ void render_routines_view(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // Left Pane (56%): Triggers (fluid margins on narrow windows, centered max 760px on ultrawide)
   // -------------------------------------------------------------------------
-  const ContentColumn left_col = compute_content_column(left_pane, 760.0F, 14.0F, 28.0F, 10.0F);
+  const ContentColumn left_col =
+      smooth_content_column(ctx, widget_id("routines.left.col_x"), left_pane, 760.0F, 14.0F, 28.0F, 10.0F);
   const float left_x = std::round(left_col.x);
   const float left_w = std::max(120.0F, left_col.w);
   const float left_hdr_pad = std::max(14.0F, left_x - left_pane.x);
@@ -987,7 +990,8 @@ void render_routines_view(UiCtx& ctx,
 
   ctx.dl.rect(right_pane, 0.0F, th.sidebar);
 
-  const ContentColumn right_col = compute_content_column(right_pane, 560.0F, 14.0F, 24.0F, 10.0F);
+  const ContentColumn right_col =
+      smooth_content_column(ctx, widget_id("routines.right.col_x"), right_pane, 560.0F, 14.0F, 24.0F, 10.0F);
   const float qa_x = std::round(right_col.x);
   const float qa_w = std::max(80.0F, right_col.w);
   const float right_hdr_pad = std::max(14.0F, qa_x - right_pane.x);
@@ -1438,7 +1442,8 @@ void render_files_view(UiCtx& ctx,
         ctx.atlas.draw_text(ctx.dl, pvp.x + 24.0F, pvp.y + 20.0F + enter_dy, "Empty file", type::ui, th.muted, FontStyle::italic);
         content_h = 56.0F;
       } else if (lang.is_markdown) {
-        const ContentColumn md_col = compute_content_column(pvp, 820.0F, 16.0F, 40.0F, 12.0F);
+        const ContentColumn md_col =
+            smooth_content_column(ctx, widget_id("files.preview.col_x"), pvp, 820.0F, 16.0F, 40.0F, 12.0F);
         const float md_w = std::max(120.0F, md_col.w);
         const float md_x = std::round(md_col.x);
         const float md_y = pvp.y + 20.0F + enter_dy - state.preview_scroll.scroll_y;

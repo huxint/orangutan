@@ -20,6 +20,9 @@ constexpr float kTitlebarResizeMargin = 6.0F;
 
 constexpr std::uint64_t kThemeTransitionId = widget_id("app.theme_t");
 constexpr std::uint64_t kWindowFocusId = widget_id("win.focus");
+constexpr std::uint64_t kWindowCornerId = widget_id("win.corner_r");
+constexpr std::uint64_t kTitlebarWordmarkId = widget_id("titlebar.wordmark_t");
+constexpr std::uint64_t kTitlebarPillWId = widget_id("titlebar.pill_w");
 constexpr std::uint64_t kRailActiveYId = widget_id("rail.active_y");
 constexpr std::uint64_t kSidebarOpenId = widget_id("shell.sidebar_open");
 constexpr std::uint64_t kInspectorOpenId = widget_id("shell.inspector_open");
@@ -30,6 +33,8 @@ constexpr std::uint64_t kAccountMenuOpenId = widget_id("shell.account_menu.open"
 
 constexpr std::uint64_t kPaletteOpenId = widget_id("palette.open");
 constexpr std::uint64_t kPaletteSelYId = widget_id("palette.sel_y");
+constexpr std::uint64_t kPaletteCardWId = widget_id("palette.card_w");
+constexpr std::uint64_t kPaletteTopYId = widget_id("palette.top_y");
 constexpr std::uint64_t kPaletteSearchFocusId = widget_id("palette.search");
 constexpr std::uint64_t kPaletteScrollId = widget_id("palette.scroll");
 constexpr std::uint64_t kSettingsOpenId = widget_id("settings.open");
@@ -893,13 +898,7 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
           return &new_channel_editor_;
         }
       }
-      if (TextEditor* ed = active_editor(chat_state_, active_focus_id_)) {
-        return ed;
-      }
-      if (inspector_effectively_open()) {
-        return active_editor(inspector_state_, active_focus_id_);
-      }
-      return nullptr;
+      return active_editor(chat_state_, active_focus_id_);
     case NavView::agents:
       return active_editor(agents_state_, active_focus_id_);
     case NavView::tasks:
@@ -1273,13 +1272,6 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           chat_state_.replying_to_text.clear();
           return;
         }
-        if (inspector_effectively_open() && inspector_state_.creating_routine) {
-          inspector_state_.creating_routine = false;
-          inspector_state_.new_routine_title.clear();
-          inspector_state_.new_routine_trigger.clear();
-          active_focus_id_ = kChatComposerFocusId;
-          return;
-        }
         if (active_drawer_ != OverlayDrawer::none) {
           active_drawer_ = OverlayDrawer::none;
           return;
@@ -1430,11 +1422,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       }
       break;
     case KeyCode::tab:
-      if (active_focus_id_ == kInspectorRoutineTitleFocusId) {
-        active_focus_id_ = kInspectorRoutineTriggerFocusId;
-      } else if (active_focus_id_ == kInspectorRoutineTriggerFocusId) {
-        active_focus_id_ = kInspectorRoutineTitleFocusId;
-      } else if (!ed->is_single_line()) {
+      if (!ed->is_single_line()) {
         ed->insert_text("  ");
       }
       break;
@@ -1512,9 +1500,10 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
   ctx.dl.ring(brand.center_x(), brand.center_y(), 5.3F, 2.1F, th.on_accent.with_alpha(chrome_alpha));
 
   float left_end_x = brand.x + brand.w + 10.0F;
-  if (area.w >= 540.0F) {
-    const float wordmark_x = brand.x + brand.w + 9.0F;
-    const Color wm_col = lerp_color(th.muted, th.subtext, focus_t);
+  const float wordmark_t = ctx.smooth(kTitlebarWordmarkId, area.w >= 540.0F ? 1.0F : 0.0F, 18.0F);
+  if (wordmark_t > 0.01F) {
+    const float wordmark_x = brand.x + brand.w + 9.0F - (1.0F - wordmark_t) * 6.0F;
+    const Color wm_col = lerp_color(th.muted, th.subtext, focus_t).with_alpha(wordmark_t);
     const float wordmark_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                             wordmark_x,
                                                             area.y,
@@ -1523,7 +1512,7 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
                                                             type::label,
                                                             wm_col,
                                                             FontStyle::semibold);
-    left_end_x = wordmark_x + wordmark_w + 8.0F;
+    left_end_x = brand.x + brand.w + 10.0F + (wordmark_w + 7.0F) * wordmark_t;
   }
 
   // Right: 3 flush 42x36 native-feel SDF window control buttons (Minimize, Maximize/Restore, Close)
@@ -1594,10 +1583,12 @@ void DesktopApp::render_titlebar(UiCtx& ctx, Rect area) {
     }
   });
 
-  // Center: fluid Quick Command / Search Bar (scales naturally from 220px on compact to 420px on ultrawide)
+  // Center: fluid Quick Command / Search Bar (scales smoothly from 220px on compact to 420px on ultrawide)
   const float max_pill_w = std::max(0.0F, min_rect.x - left_end_x - 24.0F);
   const float ideal_pill_w = std::clamp(std::round(area.w * 0.28F), 220.0F, 420.0F);
-  const float pill_w = std::min(ideal_pill_w, max_pill_w);
+  const float target_pill_w = std::min(ideal_pill_w, max_pill_w);
+  const float anim_pill_w = ctx.spring_px(kTitlebarPillWId, target_pill_w, kSpringResize, true);
+  const float pill_w = std::min(std::round(anim_pill_w), max_pill_w);
   if (pill_w >= 112.0F) {
     constexpr float kPillH = 26.0F;
     const float ideal_x = area.x + std::round((area.w - pill_w) * 0.5F);
@@ -1752,16 +1743,10 @@ void DesktopApp::render_icon_rail(UiCtx& ctx, const AgentSnapshot& snap, Rect ar
     ctx.dl.rect(settings_btn, 9.0F, bg.with_alpha(std::max(settings_hover_t, settings_press_t)));
   }
 
-  // Pass 2: Spring-gliding 3px left accent pill and crisp active square
+  // Pass 2: Spring-gliding active rounded square (clean highlight without edge decorative bar)
   const float active_press_t = ctx.smooth(widget_id("rail.active.prs"), active_pressed ? 1.0F : 0.0F, 28.0F);
   const Rect gliding_btn{btn_x, active_cy - kBtnSize * 0.5F, kBtnSize, kBtnSize};
   const float rail_dim = settings_active ? 0.45F : 1.0F;
-  ctx.dl.rect_radii(Rect{area.x, gliding_btn.y + 8.0F, 3.0F, gliding_btn.h - 16.0F},
-                    0.0F,
-                    2.0F,
-                    2.0F,
-                    0.0F,
-                    th.accent.with_alpha(rail_dim));
   const Rect draw_gliding = active_press_t > 0.01F ? gliding_btn.inset(0.5F * active_press_t, 0.5F * active_press_t) : gliding_btn;
   ctx.dl.rect(draw_gliding,
               9.0F,
@@ -2241,29 +2226,31 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
 
   // Seamless drawer promotion when resizing from Compact/Medium back to a wider docked tier.
   if (active_drawer_ == OverlayDrawer::sidebar && size_class_ != WindowSizeClass::compact) {
+    const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
     active_drawer_ = OverlayDrawer::none;
     rendered_drawer_ = OverlayDrawer::none;
     motion_.snap_spring(kDrawerOpenId, 0.0F);
     if (sidebar_visible_) {
-      motion_.snap_spring(kSidebarOpenId, 1.0F);
+      motion_.snap_spring(kSidebarOpenId, promoted_t);
     }
   } else if (active_drawer_ == OverlayDrawer::inspector && size_class_ == WindowSizeClass::expanded) {
+    const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
     active_drawer_ = OverlayDrawer::none;
     rendered_drawer_ = OverlayDrawer::none;
     motion_.snap_spring(kDrawerOpenId, 0.0F);
     if (inspector_visible_) {
-      motion_.snap_spring(kInspectorOpenId, 1.0F);
+      motion_.snap_spring(kInspectorOpenId, promoted_t);
     }
   }
 
   // Spring-driven docked collapse/expand factors & unified draggable splitters.
   const float sidebar_open_t =
-      std::clamp(motion_.spring(kSidebarOpenId, docked_sidebar_target ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+      std::clamp(motion_.spring(kSidebarOpenId, docked_sidebar_target ? 1.0F : 0.0F, kSpringResize), 0.0F, 1.0F);
   const float inspector_open_t =
-      std::clamp(motion_.spring(kInspectorOpenId, docked_inspector_target ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+      std::clamp(motion_.spring(kInspectorOpenId, docked_inspector_target ? 1.0F : 0.0F, kSpringResize), 0.0F, 1.0F);
 
   const float drawer_open_t =
-      std::clamp(motion_.spring(kDrawerOpenId, active_drawer_ != OverlayDrawer::none ? 1.0F : 0.0F, kSpringCrisp),
+      std::clamp(motion_.spring(kDrawerOpenId, active_drawer_ != OverlayDrawer::none ? 1.0F : 0.0F, kSpringResize),
                  0.0F,
                  1.0F);
   if (active_drawer_ != OverlayDrawer::none) {
@@ -2334,11 +2321,24 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     ctx.mouse_y = -1.0F;
   }
 
-  // Render Pane 2 (Docked Chats Sidebar) clipped smoothly during spring slide
+  // Render Pane 2 (Docked Chats Sidebar) clipped smoothly with subtle opacity & seam depth during spring glide
   if (draw_sidebar && sidebar_clip.w >= 1.0F) {
     const Rect full_sidebar{canvas.x - (w.sidebar_w - sidebar_clip.w), canvas.y, w.sidebar_w, canvas.h};
+    const bool gliding = sidebar_open_t > 0.005F && sidebar_open_t < 0.995F;
+    const float prev_op = ctx.dl.opacity();
     ctx.push_clip(sidebar_clip);
+    if (gliding) {
+      ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * sidebar_open_t));
+    }
     render_chat_sidebar(ctx, snap, full_sidebar);
+    if (gliding) {
+      ctx.dl.set_opacity(prev_op);
+      const float seam_a = std::sin(sidebar_open_t * 3.14159265F) * (ctx.theme.dark ? 0.24F : 0.08F);
+      ctx.dl.rect_gradient_h(Rect{sidebar_clip.x + sidebar_clip.w - 10.0F, sidebar_clip.y, 10.0F, sidebar_clip.h},
+                             0.0F,
+                             Color{0.0F, 0.0F, 0.0F, 0.0F},
+                             Color{0.0F, 0.0F, 0.0F, seam_a});
+    }
     ctx.pop_clip();
   }
 
@@ -2398,7 +2398,8 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               }
               active_focus_id_ = kChatComposerFocusId;
             },
-        .on_open_routines_view = [this]() { set_view(NavView::routines); },
+        .on_open_memory_view = [this]() { set_view(NavView::memory); },
+        .on_open_files_view = [this]() { set_view(NavView::files); },
         .on_open_file =
             [this](const std::string& rel_path) {
               files_state_.selected_path = rel_path;
@@ -2406,26 +2407,48 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               files_state_.preview_scroll.scroll_to(0.0F, true);
               set_view(NavView::files);
             },
-        .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
         .animate_companions = animate_companions_,
     };
   };
 
-  // Render Pane 4 (Docked Right Context Inspector) clipped smoothly during spring slide
+  // Render Pane 4 (Docked Right Context Inspector) clipped smoothly with subtle opacity & seam depth during spring glide
   if (draw_inspector && inspector_clip.w >= 1.0F) {
     const Rect full_inspector{insp_div_x, canvas.y, w.inspector_w, canvas.h};
     const InspectorCallbacks insp_cbs = make_inspector_callbacks(false);
+    const bool gliding = inspector_open_t > 0.005F && inspector_open_t < 0.995F;
+    const float prev_op = ctx.dl.opacity();
     ctx.push_clip(inspector_clip);
+    if (gliding) {
+      ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * inspector_open_t));
+    }
     render_inspector_view(ctx, bridge_, snap, full_inspector, inspector_state_, md_cache_, insp_cbs);
+    if (gliding) {
+      ctx.dl.set_opacity(prev_op);
+      const float seam_a = std::sin(inspector_open_t * 3.14159265F) * (ctx.theme.dark ? 0.24F : 0.08F);
+      ctx.dl.rect_gradient_h(Rect{inspector_clip.x + 1.0F, inspector_clip.y, 10.0F, inspector_clip.h},
+                             0.0F,
+                             Color{0.0F, 0.0F, 0.0F, seam_a},
+                             Color{0.0F, 0.0F, 0.0F, 0.0F});
+    }
     ctx.pop_clip();
   }
 
   // Unified pixel-aligned hairlines with hover-intent accent rail & cursor-tracking grip capsule
   if (draw_sidebar && sidebar_clip.w >= 1.0F) {
+    const float prev_op = ctx.dl.opacity();
+    if (sidebar_open_t < 0.995F) {
+      ctx.dl.set_opacity(prev_op * sidebar_open_t);
+    }
     draw_vertical_splitter(ctx, sb_spec, sb_res, sb_interactive);
+    ctx.dl.set_opacity(prev_op);
   }
   if (draw_inspector && inspector_clip.w >= 1.0F) {
+    const float prev_op = ctx.dl.opacity();
+    if (inspector_open_t < 0.995F) {
+      ctx.dl.set_opacity(prev_op * inspector_open_t);
+    }
     draw_vertical_splitter(ctx, insp_spec, insp_res, insp_interactive);
+    ctx.dl.set_opacity(prev_op);
   }
 
   // Restore pointer state for floating responsive Slide-Over Drawer (Compact / Medium modes)
@@ -2903,8 +2926,11 @@ void DesktopApp::render_command_palette(UiCtx& ctx, const AgentSnapshot& snap) {
   constexpr float kRowGap = 2.0F;
   constexpr float kListPadY = 6.0F;
 
-  const float card_w = std::min(580.0F, std::max(280.0F, ctx.logical_w - 32.0F));
-  const float top_offset = std::round(std::clamp(ctx.logical_h * 0.11F, 44.0F, 88.0F));
+  const float target_card_w = std::min(580.0F, std::max(280.0F, ctx.logical_w - 32.0F));
+  const float target_top_offset = std::round(std::clamp(ctx.logical_h * 0.11F, 44.0F, 88.0F));
+  const float card_w =
+      std::min(ctx.logical_w - 24.0F, std::round(ctx.spring_px(kPaletteCardWId, target_card_w, kSpringResize, true)));
+  const float top_offset = std::round(ctx.spring_px(kPaletteTopYId, target_top_offset, kSpringResize, true));
   constexpr float kVisibleRows = 8.0F;
   constexpr float kIdealListH = kListPadY * 2.0F + kVisibleRows * kRowH + (kVisibleRows - 1.0F) * kRowGap;
   const float max_list_h =
@@ -3133,24 +3159,30 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     motion_.snap_spring(kSidebarOpenId, sidebar_is_docked(size_class_) ? 1.0F : 0.0F);
     motion_.snap_spring(kInspectorOpenId, inspector_is_docked(size_class_) ? 1.0F : 0.0F);
     motion_.snap_smooth(kChatHeaderSbToggleId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
+    const float init_win_r = (!is_window_maximized() && window_transparent_) ? kWindowCornerRadius : 0.0F;
+    motion_.snap_spring(kWindowCornerId, init_win_r);
   } else if (width_changed) {
     const WindowSizeClass next_sc = classify_window_width_hysteresis(logical_w, size_class_);
     if (next_sc != size_class_) {
+      // Smoothly glide docked panes & header toggle via kSpringResize across responsive breakpoints
+      // (hysteresis prevents edge-drag oscillation; seamless drawer promotion preserves slide continuity).
       size_class_ = next_sc;
-      // Snap docked panes & header toggle atomically on resize-driven breakpoint switches so
-      // window resizes / snaps never trigger multi-frame Markdown re-wrap or scroll jitter.
-      // Explicit user toggles (Ctrl+B / Ctrl+I / header buttons) remain spring-animated.
-      motion_.snap_spring(kSidebarOpenId, sidebar_is_docked(size_class_) ? 1.0F : 0.0F);
-      motion_.snap_spring(kInspectorOpenId, inspector_is_docked(size_class_) ? 1.0F : 0.0F);
-      motion_.snap_smooth(kChatHeaderSbToggleId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
       if (active_drawer_ == OverlayDrawer::sidebar && size_class_ != WindowSizeClass::compact) {
+        const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
         active_drawer_ = OverlayDrawer::none;
         rendered_drawer_ = OverlayDrawer::none;
         motion_.snap_spring(kDrawerOpenId, 0.0F);
+        if (sidebar_visible_) {
+          motion_.snap_spring(kSidebarOpenId, promoted_t);
+        }
       } else if (active_drawer_ == OverlayDrawer::inspector && size_class_ == WindowSizeClass::expanded) {
+        const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
         active_drawer_ = OverlayDrawer::none;
         rendered_drawer_ = OverlayDrawer::none;
         motion_.snap_spring(kDrawerOpenId, 0.0F);
+        if (inspector_visible_) {
+          motion_.snap_spring(kInspectorOpenId, promoted_t);
+        }
       }
     }
   }
@@ -3422,22 +3454,29 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   draw_tooltip_overlay(ctx);
   draw_toast_overlay(ctx);
 
-  // Crisp rounded outer shell border + GPU corner cutout when unmaximized (flush square when maximized/fullscreen)
-  if (!is_window_maximized() && logical_w > 2.0F && logical_h > 2.0F) {
-    const float win_r = window_transparent_ ? kWindowCornerRadius : 0.0F;
-    dl.set_window_corner_radius(win_r);
+  // Crisp rounded outer shell border + GPU corner cutout with smooth spring flatten/round on maximize/restore
+  const bool maximized = is_window_maximized();
+  const float target_win_r = (!maximized && window_transparent_) ? kWindowCornerRadius : 0.0F;
+  const float anim_win_r = std::clamp(motion_.spring_px(kWindowCornerId, target_win_r, kSpringResize, true),
+                                      0.0F,
+                                      kWindowCornerRadius);
+  if ((!maximized || anim_win_r > 0.2F) && logical_w > 2.0F && logical_h > 2.0F) {
+    dl.set_window_corner_radius(anim_win_r);
+    const float border_alpha = maximized ? std::clamp(anim_win_r / kWindowCornerRadius, 0.0F, 1.0F) : 1.0F;
     const float focus_t = motion_.peek_smooth(kWindowFocusId).value_or(window_focused_ ? 1.0F : 0.0F);
-    if (th.dark && logical_w > win_r * 2.0F + 8.0F) {
-      const float hl_inset = std::max(1.0F, win_r);
+    if (th.dark && logical_w > anim_win_r * 2.0F + 8.0F) {
+      const float hl_inset = std::max(1.0F, anim_win_r);
       dl.divider(hl_inset,
                  1.0F,
                  logical_w - hl_inset * 2.0F,
-                 th.top_highlight.with_alpha(th.top_highlight.a * (0.45F + 0.35F * focus_t)),
+                 th.top_highlight.with_alpha(th.top_highlight.a * (0.45F + 0.35F * focus_t) * border_alpha),
                  1.0F);
     }
-    const Color frame_col = lerp_color(th.line.with_alpha(0.80F), th.line_strong.with_alpha(0.90F), focus_t);
+    const Color frame_col =
+        lerp_color(th.line.with_alpha(0.80F), th.line_strong.with_alpha(0.90F), focus_t).with_alpha(
+            (0.80F + 0.10F * focus_t) * border_alpha);
     dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h},
-            win_r,
+            anim_win_r,
             Color{0.0F, 0.0F, 0.0F, 0.0F},
             frame_col,
             1.0F);

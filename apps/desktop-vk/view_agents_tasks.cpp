@@ -399,9 +399,8 @@ void render_agents_view(UiCtx& ctx,
     const float target_sel_y = static_cast<float>(sel_idx) * kRowH;
     const float anim_sel_y = ctx.spring(widget_id("agents.roster.sel_y"), target_sel_y, kSpringSnappy);
     if (selected != nullptr) {
-      const Rect sel_row{left_pane.x, list_start_y + anim_sel_y, left_pane.w, kRowH};
-      ctx.dl.rect(sel_row, 0.0F, th.selected);
-      ctx.dl.rect_radii(Rect{sel_row.x, sel_row.y + 10.0F, 3.0F, sel_row.h - 20.0F}, 0.0F, 2.0F, 2.0F, 0.0F, th.accent);
+      const Rect sel_row{left_pane.x + 8.0F, list_start_y + anim_sel_y + 3.0F, std::max(24.0F, left_pane.w - 16.0F), kRowH - 6.0F};
+      ctx.dl.rect(sel_row, 8.0F, th.selected, th.accent_line.with_alpha(th.dark ? 0.45F : 0.55F), 1.0F);
     }
 
     for (std::size_t i = 0U; i < snap.agents.size(); ++i) {
@@ -416,7 +415,8 @@ void render_agents_view(UiCtx& ctx,
       Color row_bg = is_selected ? th.selected : left_bg;
       if (!is_selected && hov_t > 0.005F) {
         row_bg = lerp_color(left_bg, hover_bg, hov_t);
-        ctx.dl.rect(row, 0.0F, row_bg);
+        const Rect hov_box{row.x + 8.0F, row.y + 3.0F, std::max(24.0F, row.w - 16.0F), row.h - 6.0F};
+        ctx.dl.rect(hov_box, 8.0F, row_bg);
       }
 
       const std::size_t slot = companion_slot(agent.id);
@@ -522,7 +522,8 @@ void render_agents_view(UiCtx& ctx,
       ctx.dl.set_opacity(prev_detail_op * (0.55F + 0.45F * detail_enter_t));
     }
 
-    const ContentColumn col = compute_content_column(right_pane, kAgentsDetailMaxWidth, 16.0F, 40.0F, 10.0F);
+    const ContentColumn col =
+        smooth_content_column(ctx, widget_id("agents.detail.col_x"), right_pane, kAgentsDetailMaxWidth, 16.0F, 40.0F, 10.0F);
     const float content_w = std::max(220.0F, col.w);
     const float ix = std::round(col.x);
     float iy = right_pane.y + 26.0F + detail_dy - state.scroll.scroll_y;
@@ -1185,7 +1186,6 @@ void render_tasks_view(UiCtx& ctx,
 
         const Rect appr_row{list_x, ly, list_vp.w, appr_h};
         ctx.dl.rect(appr_row, 0.0F, th.amber_soft.with_alpha(th.dark ? 0.22F : 0.34F));
-        ctx.dl.rect(Rect{appr_row.x, appr_row.y, 2.5F, appr_row.h}, 0.0F, th.amber);
         if (ctx.is_hovered(appr_row) && !appr.reason.empty()) {
           ctx.set_tooltip(appr_row, appr.reason);
         }
@@ -1305,10 +1305,11 @@ void render_tasks_view(UiCtx& ctx,
         const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
 
         if (is_selected) {
-          ctx.dl.rect(row, 0.0F, th.selected);
-          ctx.dl.rect(Rect{row.x, row.y, 2.5F, row.h}, 0.0F, th.accent);
+          const Rect sel_box{row.x + 6.0F, row.y + 3.0F, std::max(24.0F, row.w - 12.0F), row.h - 6.0F};
+          ctx.dl.rect(sel_box, 8.0F, th.selected, th.accent_line.with_alpha(th.dark ? 0.45F : 0.55F), 1.0F);
         } else if (hov_t > 0.005F) {
-          ctx.dl.rect(row, 0.0F, th.hover.with_alpha(0.72F * hov_t));
+          const Rect hov_box{row.x + 6.0F, row.y + 3.0F, std::max(24.0F, row.w - 12.0F), row.h - 6.0F};
+          ctx.dl.rect(hov_box, 8.0F, th.hover.with_alpha(0.72F * hov_t));
         }
 
         const float cx = row.x + 14.0F;
@@ -1417,7 +1418,8 @@ void render_tasks_view(UiCtx& ctx,
         ctx.dl.set_opacity(prev_detail_op * (0.55F + 0.45F * detail_enter_t));
       }
 
-      const ContentColumn col = compute_content_column(right_pane, kTasksDetailMaxWidth, 16.0F, 40.0F, 10.0F);
+      const ContentColumn col =
+          smooth_content_column(ctx, widget_id("tasks.detail.col_x"), right_pane, kTasksDetailMaxWidth, 16.0F, 40.0F, 10.0F);
       const float dx = std::round(col.x);
       const float dw = std::max(140.0F, col.w);
       float dy = right_pane.y + 20.0F + detail_dy;
@@ -1605,10 +1607,8 @@ void render_tasks_view(UiCtx& ctx,
       }
 
       if (!sel.summary.empty()) {
-        const auto sum_m =
-            ctx.atlas.measure_wrapped(sel.summary, type::ui, std::max(40.0F, dw - 14.0F), FontStyle::regular);
-        ctx.dl.rect(Rect{dx, my + 2.0F, 2.0F, std::max(12.0F, sum_m.height - 4.0F)}, 1.0F, th.accent_line);
-        ctx.atlas.draw_wrapped(ctx.dl, dx + 12.0F, my, sel.summary, type::ui, th.subtext, std::max(40.0F, dw - 14.0F));
+        const auto sum_m = ctx.atlas.measure_wrapped(sel.summary, type::ui, std::max(40.0F, dw), FontStyle::regular);
+        ctx.atlas.draw_wrapped(ctx.dl, dx, my, sel.summary, type::ui, th.subtext, std::max(40.0F, dw));
         my += sum_m.height + 16.0F;
       }
 

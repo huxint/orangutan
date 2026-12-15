@@ -345,11 +345,11 @@ measure_quote_card(FontAtlas& atlas, std::string_view sender, std::string_view t
   if (text.empty()) {
     return out;
   }
-  constexpr float kPadLeft = 18.0F;
+  constexpr float kPadLeft = 12.0F;
   constexpr float kPadRight = 12.0F;
-  constexpr float kPadY = 10.0F;
+  constexpr float kPadY = 9.0F;
   const float inner_w = std::max(40.0F, max_card_w - kPadLeft - kPadRight);
-  const float sender_w = sender.empty() ? 0.0F : atlas.measure_text(sender, type::label, FontStyle::semibold);
+  const float sender_w = sender.empty() ? 0.0F : (16.0F + atlas.measure_text(sender, type::label, FontStyle::semibold));
   const float sender_h = sender.empty() ? 0.0F : 16.0F;
   auto wrapped = atlas.wrap_text(text, type::label, inner_w, FontStyle::regular);
   if (wrapped.size() > 2U) {
@@ -378,24 +378,24 @@ void draw_quote_card(UiCtx& ctx,
                      Color bar_col,
                      Color sender_col,
                      Color body_col) {
-  constexpr float kPadLeft = 18.0F;
+  constexpr float kPadLeft = 12.0F;
   constexpr float kPadRight = 12.0F;
-  constexpr float kPadY = 10.0F;
+  constexpr float kPadY = 9.0F;
   ctx.dl.rect(r, 8.0F, bg, border, border.a > 0.001F ? 1.0F : 0.0F);
-  ctx.dl.rect(Rect{r.x + 8.0F, r.y + 9.0F, 2.5F, std::max(4.0F, r.h - 18.0F)}, 1.5F, bar_col);
 
   float y = r.y + kPadY;
   const float inner_w = std::max(20.0F, r.w - kPadLeft - kPadRight);
   if (!sender.empty()) {
+    ctx.dl.icon(IconKind::reply, r.x + kPadLeft + 5.5F, y + 8.0F, 11.0F, bar_col);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   r.x + kPadLeft,
+                                   r.x + kPadLeft + 16.0F,
                                    y,
                                    16.0F,
                                    sender,
                                    type::label,
                                    sender_col,
                                    FontStyle::semibold,
-                                   inner_w,
+                                   std::max(16.0F, inner_w - 16.0F),
                                    true);
     y += 19.0F;
   }
@@ -1370,7 +1370,8 @@ void render_chat_view(UiCtx& ctx,
   }
 
   // Reset scroll pinning and per-message layout cache cleanly when switching rooms.
-  if (state.last_conversation_id != snap.active_conversation_id) {
+  const bool conv_switched = (state.last_conversation_id != snap.active_conversation_id);
+  if (conv_switched) {
     state.last_conversation_id = snap.active_conversation_id;
     state.msg_cache.clear();
     state.scroll.scroll_to_bottom(true);
@@ -1396,7 +1397,15 @@ void render_chat_view(UiCtx& ctx,
 
   const float side_margin = std::clamp(area.w * 0.045F, 12.0F, 24.0F);
   const float col_max_w = std::min(kMaxTimelineWidth, std::max(240.0F, area.w - side_margin * 2.0F));
-  const float col_x = std::round(area.x + (area.w - col_max_w) * 0.5F);
+  const float target_col_x = area.x + (area.w - col_max_w) * 0.5F;
+  constexpr std::uint64_t kChatColXId = widget_id("chat.col_x");
+  if (conv_switched && ctx.motion != nullptr) {
+    ctx.motion->snap_spring(kChatColXId, target_col_x);
+  }
+  const float raw_col_x = ctx.spring_px(kChatColXId, target_col_x, kSpringResize, true);
+  const float min_col_x = area.x + side_margin;
+  const float max_col_x = std::max(min_col_x, area.x + area.w - side_margin - col_max_w);
+  const float col_x = std::round(std::clamp(raw_col_x, min_col_x, max_col_x));
   const bool col_resized = (state.last_col_w > 0.5F && std::abs(col_max_w - state.last_col_w) > 0.5F);
   state.last_col_w = col_max_w;
 
@@ -1667,8 +1676,15 @@ void render_chat_view(UiCtx& ctx,
         }
 
         const Rect bubble{msg_x, screen_y + 22.0F, item.bubble_w, item.bubble_h};
-        const Color bubble_border = th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F};
-        ctx.dl.rect(bubble, 14.0F, th.bubble_agent, bubble_border, th.dark ? 1.0F : 0.0F);
+        const Color bubble_border = th.dark ? th.line : th.line_soft;
+        ctx.dl.rect(bubble, 14.0F, th.bubble_agent, bubble_border, 1.0F);
+        if (th.dark && bubble.w > 36.0F) {
+          ctx.dl.divider(bubble.x + 14.0F,
+                         bubble.y + 1.0F,
+                         bubble.w - 28.0F,
+                         th.top_highlight.with_alpha(th.top_highlight.a * 0.55F),
+                         1.0F);
+        }
 
         float body_y = bubble.y + 13.0F;
         if (item.quote.height > 0.0F) {
@@ -2520,13 +2536,13 @@ void render_chat_view(UiCtx& ctx,
   float row_top = composer_rect.y + (has_quote_reply ? 8.0F : 5.0F);
   if (has_quote_reply) {
     const Rect qbar{composer_rect.x + 12.0F, row_top, composer_rect.w - 24.0F, 32.0F};
-    ctx.dl.rect(qbar, 10.0F, th.panel);
-    ctx.dl.rect(Rect{qbar.x + 6.0F, qbar.y + 6.0F, 2.5F, qbar.h - 12.0F}, 1.25F, th.accent);
+    ctx.dl.rect(qbar, 10.0F, th.panel, th.line_soft, 1.0F);
+    ctx.dl.icon(IconKind::reply, qbar.x + 14.0F, qbar.center_y(), 11.5F, th.accent);
 
     const std::string prefix = std::format("Replying to {}: ", state.replying_to_sender);
     const float pw = ctx.atlas.measure_text(prefix, type::label, FontStyle::semibold);
-    const float qx = qbar.x + 15.0F;
-    const float max_qw = std::max(40.0F, qbar.w - 44.0F);
+    const float qx = qbar.x + 25.0F;
+    const float max_qw = std::max(40.0F, qbar.w - 54.0F);
     ctx.atlas
         .draw_text_centered_y(ctx.dl, qx, qbar.y, qbar.h, prefix, type::label, th.accent, FontStyle::semibold, max_qw, true);
     if (pw < max_qw) {
@@ -2575,11 +2591,20 @@ void render_chat_view(UiCtx& ctx,
 
   const Rect send_btn{composer_rect.x + composer_rect.w - 37.0F, controls_cy - 15.0F, 30.0F, 30.0F};
   Rect model_chip_rect{};
-  if (show_model_chip) {
-    // 1. Clickable Model & Effort Chip
-    const Rect chip{send_btn.x - 8.0F - model_chip_w, controls_cy - 11.0F, model_chip_w, 22.0F};
+  const float chip_vis_t = ctx.smooth(widget_id("chat.composer.chip_vis"), show_model_chip ? 1.0F : 0.0F, 20.0F);
+  const float ring_vis_t =
+      ctx.smooth(widget_id("chat.composer.ring_vis"), (show_model_chip && show_ctx_ring) ? 1.0F : 0.0F, 20.0F);
+  const float comp_chip_w =
+      std::min(132.0F, ctx.atlas.measure_text(model_chip_text, type::meta, FontStyle::medium) + 26.0F);
+  if (chip_vis_t > 0.02F) {
+    // 1. Clickable Model & Effort Chip (smoothly fades across narrow resize widths)
+    const float prev_op = ctx.dl.opacity();
+    if (chip_vis_t < 0.995F) {
+      ctx.dl.set_opacity(prev_op * chip_vis_t);
+    }
+    const Rect chip{send_btn.x - 8.0F - comp_chip_w, controls_cy - 11.0F, comp_chip_w, 22.0F};
     model_chip_rect = chip;
-    const bool chip_hov = ctx.is_hovered(chip);
+    const bool chip_hov = show_model_chip && ctx.is_hovered(chip);
     const float chip_t =
         ctx.smooth(widget_id("chat.composer.model_chip"), (chip_hov || state.model_menu_open) ? 1.0F : 0.0F, 18.0F);
     const Color chip_bg = state.model_menu_open ? th.accent_soft : lerp_color(th.panel, th.hover, chip_t);
@@ -2606,65 +2631,74 @@ void render_chat_view(UiCtx& ctx,
                                   snap.settings.model_name,
                                   effort_label(snap.settings.reasoning_effort)));
     }
-    ctx.add_hit(
-        chip,
-        [&state]() {
-          state.model_menu_open = !state.model_menu_open;
-          if (state.model_menu_open) {
-            state.quick_prompt_menu_open = false;
-          }
-        },
-        CursorKind::pointer);
+    if (show_model_chip) {
+      ctx.add_hit(
+          chip,
+          [&state]() {
+            state.model_menu_open = !state.model_menu_open;
+            if (state.model_menu_open) {
+              state.quick_prompt_menu_open = false;
+            }
+          },
+          CursorKind::pointer);
+    }
+    ctx.dl.set_opacity(prev_op);
 
     // 2. Context Usage Progress Ring beside model chip (track latest main conversation message, not sub-run deltas)
-    if (show_ctx_ring) {
-    std::uint64_t ctx_used = 0U;
-    for (const auto& m : std::views::reverse(snap.messages)) {
-      if (m.kind == ChatItemKind::message && m.ctx_used_tokens > 0U) {
-        ctx_used = m.ctx_used_tokens;
-        break;
+    if (ring_vis_t > 0.02F) {
+      const float prev_ring_op = ctx.dl.opacity();
+      if (ring_vis_t < 0.995F) {
+        ctx.dl.set_opacity(prev_ring_op * ring_vis_t);
       }
-    }
-    if (ctx_used == 0U) {
+      std::uint64_t ctx_used = 0U;
       for (const auto& m : std::views::reverse(snap.messages)) {
-        if (m.ctx_used_tokens > 0U) {
+        if (m.kind == ChatItemKind::message && m.ctx_used_tokens > 0U) {
           ctx_used = m.ctx_used_tokens;
           break;
         }
       }
-    }
-    const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
-    const float ctx_ratio = std::clamp(static_cast<float>(static_cast<double>(ctx_used) / static_cast<double>(ctx_budget)),
-                                       0.0F,
-                                       1.0F);
-    const Rect ring_r{chip.x - 24.0F, controls_cy - 10.0F, 20.0F, 20.0F};
-    const bool ring_hov = ctx.is_hovered(ring_r);
-    const Color ring_fg = (ctx_ratio > 0.90F) ? th.red : ((ctx_ratio > 0.70F) ? th.amber : th.accent);
-    if (ring_hov) {
-      ctx.dl.circle(ring_r.center_x(), ring_r.center_y(), 10.0F, th.hover);
-    }
-    ctx.dl.progress_ring(ring_r.center_x(),
-                         ring_r.center_y(),
-                         6.5F,
-                         std::max(ctx_used > 0U ? 0.04F : 0.0F, ctx_ratio),
-                         2.0F,
-                         th.line_strong,
-                         ring_fg);
-    if (ring_hov) {
-      ctx.set_tooltip(ring_r,
-                      std::format("{} / {} tokens ({:.0f}%)",
-                                  format_tokens_compact(ctx_used),
-                                  format_tokens_compact(ctx_budget),
-                                  static_cast<double>(ctx_ratio) * 100.0));
-    }
-    ctx.add_hit(
-        ring_r,
-        [open_settings = cbs.on_open_model_settings]() {
-          if (open_settings) {
-            open_settings("context_budget");
+      if (ctx_used == 0U) {
+        for (const auto& m : std::views::reverse(snap.messages)) {
+          if (m.ctx_used_tokens > 0U) {
+            ctx_used = m.ctx_used_tokens;
+            break;
           }
-        },
-        CursorKind::pointer);
+        }
+      }
+      const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
+      const float ctx_ratio = std::clamp(
+          static_cast<float>(static_cast<double>(ctx_used) / static_cast<double>(ctx_budget)), 0.0F, 1.0F);
+      const Rect ring_r{chip.x - 24.0F, controls_cy - 10.0F, 20.0F, 20.0F};
+      const bool ring_hov = show_ctx_ring && ctx.is_hovered(ring_r);
+      const Color ring_fg = (ctx_ratio > 0.90F) ? th.red : ((ctx_ratio > 0.70F) ? th.amber : th.accent);
+      if (ring_hov) {
+        ctx.dl.circle(ring_r.center_x(), ring_r.center_y(), 10.0F, th.hover);
+      }
+      ctx.dl.progress_ring(ring_r.center_x(),
+                           ring_r.center_y(),
+                           6.5F,
+                           std::max(ctx_used > 0U ? 0.04F : 0.0F, ctx_ratio),
+                           2.0F,
+                           th.line_strong,
+                           ring_fg);
+      if (ring_hov) {
+        ctx.set_tooltip(ring_r,
+                        std::format("{} / {} tokens ({:.0f}%)",
+                                    format_tokens_compact(ctx_used),
+                                    format_tokens_compact(ctx_budget),
+                                    static_cast<double>(ctx_ratio) * 100.0));
+      }
+      ctx.dl.set_opacity(prev_ring_op);
+      if (show_ctx_ring) {
+        ctx.add_hit(
+            ring_r,
+            [open_settings = cbs.on_open_model_settings]() {
+              if (open_settings) {
+                open_settings("context_budget");
+              }
+            },
+            CursorKind::pointer);
+      }
     }
   }
 

@@ -1617,8 +1617,16 @@ void render_settings_sheet(UiCtx& ctx,
 
   const float margin_x = ctx.logical_w >= 860.0F ? 64.0F : 24.0F;
   const float margin_y = ctx.logical_h >= 620.0F ? 64.0F : 24.0F;
-  const float sheet_w = std::min(960.0F, std::max(320.0F, ctx.logical_w - margin_x));
-  const float sheet_h = std::min(640.0F, std::max(320.0F, ctx.logical_h - margin_y));
+  const float target_sheet_w = std::min(960.0F, std::max(320.0F, ctx.logical_w - margin_x));
+  const float target_sheet_h = std::min(640.0F, std::max(320.0F, ctx.logical_h - margin_y));
+  const float sheet_w = std::clamp(
+      std::round(ctx.spring_px(widget_id("settings.sheet_w"), target_sheet_w, kSpringResize, true)),
+      320.0F,
+      std::max(320.0F, ctx.logical_w - 20.0F));
+  const float sheet_h = std::clamp(
+      std::round(ctx.spring_px(widget_id("settings.sheet_h"), target_sheet_h, kSpringResize, true)),
+      320.0F,
+      std::max(320.0F, ctx.logical_h - 20.0F));
   const float sheet_x = std::round((ctx.logical_w - sheet_w) * 0.5F);
   const float sheet_y = std::round((ctx.logical_h - sheet_h) * 0.5F + (1.0F - open_t) * 12.0F);
   const Rect sheet{sheet_x, sheet_y, sheet_w, sheet_h};
@@ -1633,8 +1641,10 @@ void render_settings_sheet(UiCtx& ctx,
     ctx.add_hit(sheet, {}, CursorKind::arrow);
   }
 
-  // Left navigation sidebar (fluid width 168..224px, clipped & scrollable on short windows) + Right content pane
-  const float sidebar_w = sheet.w >= 760.0F ? 224.0F : (sheet.w >= 620.0F ? 192.0F : 168.0F);
+  // Left navigation sidebar (fluid width 168..224px, smoothly spring-adapted on resize) + Right content pane
+  const float target_sidebar_w = sheet.w >= 760.0F ? 224.0F : (sheet.w >= 620.0F ? 192.0F : 168.0F);
+  const float sidebar_w = std::round(
+      ctx.spring_px(widget_id("settings.sidebar_w"), target_sidebar_w, kSpringResize, true));
   const Rect sidebar{sheet.x + 1.0F, sheet.y + 1.0F, sidebar_w, sheet.h - 2.0F};
   const Rect content{sidebar.x + sidebar.w + 1.0F, sheet.y + 1.0F, std::max(0.0F, sheet.w - sidebar.w - 3.0F), sheet.h - 2.0F};
 

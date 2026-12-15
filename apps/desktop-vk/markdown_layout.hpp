@@ -24,15 +24,17 @@ using TextMeasurer = orangutan::vkui::TextMeasurer;
 struct MarkdownStyle {
   float base_font_size{type::body};
   float code_font_size{type::code};
-  float paragraph_spacing{8.0F};
-  float block_spacing{10.0F};
-  float list_indent{20.0F};
+  float paragraph_spacing{10.0F};
+  float block_spacing{14.0F};
+  float list_indent{22.0F};
   float max_width{680.0F};
   bool soft_break_as_newline{false};
   bool on_accent{false};
   bool code_line_numbers{true};
   bool collapse_long_code{true};
   bool upgraded_tables{true};
+  bool card_shadows{true};
+  bool heading_rules{true};
 
   Color text{};
   Color muted{};
@@ -47,7 +49,11 @@ struct MarkdownStyle {
   Color quote_bg{};
   Color table_border{};
   Color table_header_bg{};
+  Color table_stripe_bg{};
   Color rule_color{};
+  Color bullet_accent{};
+  Color shadow_color{};
+  Color top_highlight{};
   Color checkbox_checked_bg{};
   Color checkbox_checked_fg{};
   Color checkbox_border{};
@@ -117,7 +123,10 @@ struct LaidRun {
 struct LaidDecor {
   enum class Kind : std::uint8_t {
     rect = 0,
+    rect_radii,
+    shadow,
     divider,
+    vdivider,
     circle,
     checkbox,
     icon,
@@ -131,7 +140,7 @@ struct LaidDecor {
   };
   Kind kind{Kind::rect};
   Rect rect{};
-  std::array<float, 6> aux{};  ///< Local coords relative to (rect.x, rect.y) for line/dashed_line/triangle/arc.
+  std::array<float, 6> aux{};  ///< Per-kind payload: radii [tl,tr,br,bl], shadow [blur,dy], or local coords.
   float radius{0.0F};
   Color fill{};
   Color border{};

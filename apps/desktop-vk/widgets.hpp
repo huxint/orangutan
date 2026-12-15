@@ -284,6 +284,12 @@ struct UiCtx {
     return motion != nullptr ? motion->spring(id, target, preset, snap_if_new) : target;
   }
 
+  /// Evaluate a pixel-coordinate spring animation settling within 0.25px, returning target when unbound.
+  [[nodiscard]] float
+  spring_px(std::uint64_t id, float target, SpringPreset preset = kSpringResize, bool snap_if_new = true) const noexcept {
+    return motion != nullptr ? motion->spring_px(id, target, preset, snap_if_new) : target;
+  }
+
   /// Evaluate a keyed frame-rate-independent exponential smoother, returning target when unbound.
   [[nodiscard]] float
   smooth(std::uint64_t id, float target, float speed = 16.0F, bool snap_if_new = true) const noexcept {
@@ -298,6 +304,15 @@ struct UiCtx {
     return motion->dwell(id, active, max_sec);
   }
 };
+
+/// Fluid reading column with spring-smoothed horizontal centering clamped strictly within the pane.
+[[nodiscard]] ContentColumn smooth_content_column(UiCtx& ctx,
+                                                  std::uint64_t id,
+                                                  Rect pane,
+                                                  float max_w,
+                                                  float min_pad = 16.0F,
+                                                  float max_pad = 40.0F,
+                                                  float scrollbar_reserve = 10.0F) noexcept;
 
 /// Render a layered-shadow elevated surface with crisp hairline border and subtle dark-mode top inner highlight.
 void draw_elevated_surface(UiCtx& ctx,

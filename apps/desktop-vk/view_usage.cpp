@@ -544,7 +544,10 @@ void render_usage_view(UiCtx& ctx,
   const float min_pad = area.w >= 680.0F ? 24.0F : 14.0F;
   const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, min_pad, 160.0F);
   const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
-  const float content_x = std::round(area.x + (area.w - content_w) * 0.5F);
+  const float target_content_x = area.x + (area.w - content_w) * 0.5F;
+  const float anim_content_x = ctx.spring_px(widget_id("usage.col_x"), target_content_x, kSpringResize, true);
+  const float content_x =
+      std::round(std::clamp(anim_content_x, area.x + min_pad, std::max(area.x + min_pad, area.x + area.w - min_pad - content_w)));
 
   state.scroll.step(ctx.dt_sec);
 

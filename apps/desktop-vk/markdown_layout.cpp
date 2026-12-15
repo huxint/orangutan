@@ -16,20 +16,53 @@
 namespace orangutan::vkui::md {
 namespace {
 
-constexpr float kCodeHeaderH = 30.0F;
+constexpr float kCodeHeaderH = 34.0F;
 constexpr float kCodePadX = 14.0F;
-constexpr float kCodePadY = 11.0F;
+constexpr float kCodePadY = 13.0F;
 constexpr float kCodeCardRadius = 10.0F;
-constexpr float kQuoteBarW = 3.0F;
-constexpr float kQuotePadL = 13.0F;
-constexpr float kQuotePadR = 10.0F;
-constexpr float kQuotePadY = 7.0F;
-constexpr float kTableCellPadX = 10.0F;
-constexpr float kTableCellPadY = 6.0F;
+constexpr float kQuotePadL = 14.0F;
+constexpr float kQuotePadR = 14.0F;
+constexpr float kQuotePadY = 10.0F;
+constexpr float kTableCellPadX = 14.0F;
+constexpr float kTableCellPadY = 9.0F;
 constexpr float kTableMinColW = 56.0F;
-constexpr float kListItemGap = 4.0F;
+constexpr float kListItemGap = 6.0F;
 constexpr float kMinLayoutWidth = 40.0F;
 constexpr std::size_t kCodeCollapseThreshold = 30U;
+
+void emit_card_frame(LaidBlock& out,
+                     float w,
+                     float h,
+                     float radius,
+                     const MarkdownStyle& style,
+                     Color fill,
+                     Color border,
+                     bool with_top_highlight = true) {
+  if (style.card_shadows && !style.on_accent && style.shadow_color.a > 0.002F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::shadow,
+        .rect = Rect{0.0F, 0.0F, w, h},
+        .aux = {6.0F, 1.5F, 0.0F, 0.0F, 0.0F, 0.0F},
+        .radius = radius,
+        .fill = style.shadow_color,
+    });
+  }
+  out.decor.push_back(LaidDecor{
+      .kind = LaidDecor::Kind::rect,
+      .rect = Rect{0.0F, 0.0F, w, h},
+      .radius = radius,
+      .fill = fill,
+      .border = border,
+      .border_w = 1.0F,
+  });
+  if (with_top_highlight && !style.on_accent && style.top_highlight.a > 0.005F && w > radius * 2.0F + 6.0F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{radius, 1.0F, std::max(0.0F, w - radius * 2.0F), 1.0F},
+        .fill = style.top_highlight,
+    });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Deterministic block & style hashing for BlockLayoutCache
@@ -612,7 +645,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
                                                    float max_width) {
   const float eff_w = std::max(kMinLayoutWidth, max_width);
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
-  const float base_lh = std::max(base_m.line_height, font_size * 1.48F);
+  const float base_lh = std::max(base_m.line_height, font_size * 1.56F);
   const float base_baseline = base_m.baseline_offset_for_center(base_lh);
 
   std::vector<FlowLine> lines;
@@ -726,7 +759,7 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
   }
 
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
-  const float base_lh = std::max(base_m.line_height, font_size * 1.48F);
+  const float base_lh = std::max(base_m.line_height, font_size * 1.56F);
   const float code_pt = std::min(md_style.code_font_size, font_size * 0.94F);
   const FontMetrics code_m = measurer.metrics(code_pt, FontStyle::mono);
 
@@ -779,7 +812,7 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::inline_code) {
-        const float chip_h = std::max(code_m.ascent + code_m.descent + 2.0F, run.font_size * 1.42F);
+        const float chip_h = std::max(code_m.ascent + code_m.descent + 2.0F, run.font_size * 1.38F);
         const float chip_y = baseline_y - code_m.baseline_offset_for_center(chip_h);
         const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : md_style.inline_code_bg;
         const Color chip_fg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.96F} : md_style.inline_code_fg;
@@ -799,8 +832,8 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::footnote_ref) {
-        const float chip_h = run.font_size * 1.38F;
-        const float sup_y = cur_y + std::max(0.0F, (line.height - chip_h) * 0.22F);
+        const float chip_h = run.font_size * 1.36F;
+        const float sup_y = cur_y + std::max(0.0F, (line.height - chip_h) * 0.18F);
         const float sup_baseline = sup_y + measurer.metrics(run.font_size, run.style).baseline_offset_for_center(chip_h);
         const Rect chip_rect{rx, sup_y, run.width, chip_h};
         out.runs.push_back(LaidRun{
@@ -810,7 +843,8 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .font = run.style,
             .role = RunRole::footnote_ref,
             .color = md_style.link,
-            .bg = md_style.link.with_alpha(md_style.on_accent ? 0.18F : 0.10F),
+            .bg = md_style.link.with_alpha(md_style.on_accent ? 0.20F : 0.11F),
+            .border = md_style.link.with_alpha(md_style.on_accent ? 0.36F : 0.26F),
             .text = run.text,
             .url = run.url,
             .plain_begin = p_begin,
@@ -1197,20 +1231,20 @@ struct BlockLayoutCtx {
   const float body_h = kCodePadY * 2.0F + std::max(1.0F, static_cast<float>(tail_lines.size())) * line_h + 6.0F;
   const float total_h = kCodeHeaderH + body_h;
 
+  emit_card_frame(out, eff_w, total_h, kCodeCardRadius, style, style.code_bg, style.code_border, false);
   out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
-      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-      .radius = kCodeCardRadius,
-      .fill = style.code_bg,
-      .border = style.code_border,
-      .border_w = 1.0F,
-  });
-  out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
+      .kind = LaidDecor::Kind::rect_radii,
       .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
-      .radius = kCodeCardRadius - 1.0F,
+      .aux = {kCodeCardRadius - 1.0F, kCodeCardRadius - 1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
       .fill = style.code_header,
   });
+  if (!style.on_accent && style.top_highlight.a > 0.005F && eff_w > kCodeCardRadius * 2.0F + 6.0F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{kCodeCardRadius, 1.0F, std::max(0.0F, eff_w - kCodeCardRadius * 2.0F), 1.0F},
+        .fill = style.top_highlight,
+    });
+  }
   out.decor.push_back(LaidDecor{
       .kind = LaidDecor::Kind::divider,
       .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
@@ -1218,14 +1252,14 @@ struct BlockLayoutCtx {
   });
   out.decor.push_back(LaidDecor{
       .kind = LaidDecor::Kind::math_shimmer,
-      .rect = Rect{1.0F, kCodeHeaderH, std::max(0.0F, eff_w - 2.0F), 3.0F},
-      .radius = 1.5F,
+      .rect = Rect{1.0F, kCodeHeaderH, std::max(0.0F, eff_w - 2.0F), 2.0F},
+      .radius = 1.0F,
       .fill = style.quote_bar,
   });
 
   const std::string_view badge = "mermaid · streaming…";
   out.runs.push_back(LaidRun{
-      .box = Rect{12.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
+      .box = Rect{14.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
       .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
       .pt = type::meta,
       .font = FontStyle::semibold,
@@ -1291,21 +1325,21 @@ struct BlockLayoutCtx {
   const float dx = scene_wider ? 0.0F : std::max(0.0F, (eff_w - scene.width) * 0.5F);
   const float dy = kCodeHeaderH;
 
-  // Card frame & header bar
+  // Card frame & crisp top-only rounded header bar
+  emit_card_frame(out, eff_w, total_h, kCodeCardRadius, style, style.code_bg, style.code_border, false);
   out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
-      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-      .radius = kCodeCardRadius,
-      .fill = style.code_bg,
-      .border = style.code_border,
-      .border_w = 1.0F,
-  });
-  out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
+      .kind = LaidDecor::Kind::rect_radii,
       .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
-      .radius = kCodeCardRadius - 1.0F,
+      .aux = {kCodeCardRadius - 1.0F, kCodeCardRadius - 1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
       .fill = style.code_header,
   });
+  if (!style.on_accent && style.top_highlight.a > 0.005F && eff_w > kCodeCardRadius * 2.0F + 6.0F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{kCodeCardRadius, 1.0F, std::max(0.0F, eff_w - kCodeCardRadius * 2.0F), 1.0F},
+        .fill = style.top_highlight,
+    });
+  }
   out.decor.push_back(LaidDecor{
       .kind = LaidDecor::Kind::divider,
       .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
@@ -1316,7 +1350,7 @@ struct BlockLayoutCtx {
   const std::string_view badge = mermaid::diagram_badge(diag.kind);
   const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
   out.runs.push_back(LaidRun{
-      .box = Rect{12.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
+      .box = Rect{14.0F, 0.0F, measurer.advance(badge, type::meta, FontStyle::semibold), kCodeHeaderH},
       .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
       .pt = type::meta,
       .font = FontStyle::semibold,
@@ -1327,16 +1361,17 @@ struct BlockLayoutCtx {
   });
 
   // Header buttons: `Source` toggle (top-level only) + `Copy`
+  const float btn_y = (kCodeHeaderH - 22.0F) * 0.5F;
   if (allow_toggles) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_mermaid_source,
-        .rect = Rect{std::max(8.0F, eff_w - 130.0F), 4.0F, 58.0F, 22.0F},
+        .rect = Rect{std::max(8.0F, eff_w - 134.0F), btn_y, 60.0F, 22.0F},
         .label = "Source",
     });
   }
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
-      .rect = Rect{std::max(8.0F, eff_w - 66.0F), 4.0F, 58.0F, 22.0F},
+      .rect = Rect{std::max(8.0F, eff_w - 68.0F), btn_y, 60.0F, 22.0F},
       .payload = block.code,
       .label = "Copy",
   });
@@ -1440,13 +1475,13 @@ struct BlockLayoutCtx {
   out.is_streaming_code = !block.closed;
 
   const FontMetrics cm = measurer.metrics(style.code_font_size, FontStyle::mono);
-  const float line_h = std::max(cm.line_height, style.code_font_size * 1.48F);
+  const float line_h = std::max(cm.line_height, style.code_font_size * 1.54F);
 
   const std::size_t src_line_count = std::max<std::size_t>(1U, block.lines.size());
   float gutter_w = 0.0F;
   if (style.code_line_numbers) {
     const std::string widest = std::to_string(src_line_count);
-    gutter_w = measurer.advance(widest, type::meta, FontStyle::mono) + 14.0F;
+    gutter_w = std::max(28.0F, measurer.advance(widest, type::meta, FontStyle::mono) + 18.0F);
   }
 
   const float inner_w = std::max(kMinLayoutWidth, eff_w - kCodePadX * 2.0F - gutter_w);
@@ -1456,32 +1491,50 @@ struct BlockLayoutCtx {
       style.collapse_long_code && bctx.allow_toggles && !bctx.code_expanded && block.closed &&
       vlines.size() > kCodeCollapseThreshold;
   const std::size_t visible_count = should_collapse ? kCodeCollapseThreshold : vlines.size();
-  const float footer_h = should_collapse ? 30.0F : 0.0F;
+  const float footer_h = should_collapse ? 34.0F : 0.0F;
   const float body_h = kCodePadY * 2.0F + static_cast<float>(visible_count) * line_h + footer_h;
   const float total_h = kCodeHeaderH + body_h;
+  const bool dark_surface = style.code_bg.r < 0.5F;
 
-  // Card background & header bar
+  // Card background & crisp top-only rounded header bar
+  emit_card_frame(out, eff_w, total_h, kCodeCardRadius, style, style.code_bg, style.code_border, false);
   out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
-      .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-      .radius = kCodeCardRadius,
-      .fill = style.code_bg,
-      .border = style.code_border,
-      .border_w = 1.0F,
-  });
-  out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
+      .kind = LaidDecor::Kind::rect_radii,
       .rect = Rect{1.0F, 1.0F, std::max(0.0F, eff_w - 2.0F), kCodeHeaderH - 1.0F},
-      .radius = kCodeCardRadius - 1.0F,
+      .aux = {kCodeCardRadius - 1.0F, kCodeCardRadius - 1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
       .fill = style.code_header,
   });
+  if (!style.on_accent && style.top_highlight.a > 0.005F && eff_w > kCodeCardRadius * 2.0F + 6.0F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{kCodeCardRadius, 1.0F, std::max(0.0F, eff_w - kCodeCardRadius * 2.0F), 1.0F},
+        .fill = style.top_highlight,
+    });
+  }
   out.decor.push_back(LaidDecor{
       .kind = LaidDecor::Kind::divider,
       .rect = Rect{1.0F, kCodeHeaderH - 1.0F, std::max(0.0F, eff_w - 2.0F), 1.0F},
       .fill = style.code_border,
   });
 
-  // Language label (non-selectable); tag Mermaid blocks as diagrams cleanly.
+  // Subtle line-number gutter well & hairline separator
+  if (style.code_line_numbers && !style.on_accent) {
+    const float gutter_right = kCodePadX + gutter_w - 8.0F;
+    const float gutter_h = std::max(0.0F, total_h - kCodeHeaderH - footer_h - 1.0F);
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::rect_radii,
+        .rect = Rect{1.0F, kCodeHeaderH, std::max(0.0F, gutter_right - 1.0F), gutter_h},
+        .aux = {0.0F, 0.0F, 0.0F, should_collapse ? 0.0F : (kCodeCardRadius - 1.0F), 0.0F, 0.0F},
+        .fill = style.code_header.with_alpha(dark_surface ? 0.42F : 0.48F),
+    });
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::vdivider,
+        .rect = Rect{gutter_right, kCodeHeaderH, 1.0F, gutter_h},
+        .fill = style.code_border.with_alpha(0.65F),
+    });
+  }
+
+  // Language label (runs[0] so streaming pulse dot anchors cleanly beside it)
   const std::string lang_label = block.language.empty()
                                      ? std::string{"code"}
                                      : ((block.language == "mermaid" || block.language == "Mermaid")
@@ -1490,40 +1543,60 @@ struct BlockLayoutCtx {
   const FontMetrics lm = measurer.metrics(type::meta, FontStyle::semibold);
   const float lang_w = measurer.advance(lang_label, type::meta, FontStyle::semibold);
   out.runs.push_back(LaidRun{
-      .box = Rect{12.0F, 0.0F, lang_w, kCodeHeaderH},
+      .box = Rect{14.0F, 0.0F, lang_w, kCodeHeaderH},
       .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
       .pt = type::meta,
       .font = FontStyle::semibold,
       .role = RunRole::marker,
-      .color = style.muted,
+      .color = style.on_accent ? style.text : lerp_color(style.muted, style.text, 0.35F),
       .text = lang_label,
       .selectable = false,
   });
 
+  // Quiet line count metadata beside language badge when closed and spacious
+  if (block.closed && eff_w >= 280.0F) {
+    const std::string lines_meta =
+        src_line_count == 1U ? std::string{"· 1 line"} : std::format("· {} lines", src_line_count);
+    const float meta_w = measurer.advance(lines_meta, type::meta, FontStyle::regular);
+    const float meta_x = 14.0F + lang_w + 6.0F;
+    if (meta_x + meta_w < eff_w - 142.0F) {
+      out.runs.push_back(LaidRun{
+          .box = Rect{meta_x, 0.0F, meta_w, kCodeHeaderH},
+          .baseline = lm.baseline_offset_for_center(kCodeHeaderH),
+          .pt = type::meta,
+          .font = FontStyle::regular,
+          .role = RunRole::marker,
+          .color = style.muted.with_alpha(0.76F),
+          .text = lines_meta,
+          .selectable = false,
+      });
+    }
+  }
+
   // Copy button action in header (plus Diagram toggle for Mermaid source view, or Collapse for expanded long blocks)
+  const float hdr_btn_y = (kCodeHeaderH - 22.0F) * 0.5F;
   out.actions.push_back(LaidAction{
       .kind = LaidAction::Kind::copy_code,
-      .rect = Rect{eff_w - 66.0F, 4.0F, 58.0F, 22.0F},
+      .rect = Rect{eff_w - 68.0F, hdr_btn_y, 60.0F, 22.0F},
       .payload = block.code,
       .label = "Copy",
   });
   if (bctx.allow_toggles && valid_mermaid_source_view) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_mermaid_source,
-        .rect = Rect{std::max(8.0F, eff_w - 134.0F), 4.0F, 64.0F, 22.0F},
+        .rect = Rect{std::max(8.0F, eff_w - 138.0F), hdr_btn_y, 66.0F, 22.0F},
         .label = "Diagram",
     });
   } else if (style.collapse_long_code && bctx.allow_toggles && bctx.code_expanded && block.closed &&
              vlines.size() > kCodeCollapseThreshold) {
     out.actions.push_back(LaidAction{
         .kind = LaidAction::Kind::toggle_code_collapse,
-        .rect = Rect{eff_w - 134.0F, 4.0F, 64.0F, 22.0F},
+        .rect = Rect{eff_w - 138.0F, hdr_btn_y, 66.0F, 22.0F},
         .label = "Collapse",
     });
   }
 
   const float code_origin_x = kCodePadX + gutter_w;
-  const bool dark_surface = style.code_bg.r < 0.5F;
   const Color diff_add_bg = dark_surface ? hex(0x10B981, 0.14F) : hex(0x10B981, 0.11F);
   const Color diff_del_bg = dark_surface ? hex(0xEF4444, 0.15F) : hex(0xEF4444, 0.11F);
   const FontMetrics num_m = measurer.metrics(type::meta, FontStyle::mono);
@@ -1552,12 +1625,12 @@ struct BlockLayoutCtx {
       const std::string num_str = std::to_string(vline.source_line_1based);
       const float nw = measurer.advance(num_str, type::meta, FontStyle::mono);
       out.runs.push_back(LaidRun{
-          .box = Rect{kCodePadX + gutter_w - 12.0F - nw, line_y, nw, line_h},
+          .box = Rect{kCodePadX + gutter_w - 16.0F - nw, line_y, nw, line_h},
           .baseline = line_y + num_m.baseline_offset_for_center(line_h),
           .pt = type::meta,
           .font = FontStyle::mono,
           .role = RunRole::code_line_num,
-          .color = style.muted.with_alpha(0.62F),
+          .color = style.muted.with_alpha(0.58F),
           .text = num_str,
           .selectable = false,
       });
@@ -1626,7 +1699,9 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     const float h_max = measure_inlines_unwrapped(measurer, table.headers[c], style, cell_pt, FontStyle::semibold);
     const float h_min = measure_inlines_min_word(measurer, table.headers[c], style, cell_pt, FontStyle::semibold);
     max_ws[c] = std::max(max_ws[c], h_max + kTableCellPadX * 2.0F);
-    min_ws[c] = std::max(min_ws[c], std::min(h_min + kTableCellPadX * 2.0F, 160.0F));
+    // Keep concise headers (including CJK titles) on a single crisp line when possible.
+    const float header_floor = std::min(h_max + kTableCellPadX * 2.0F, 120.0F);
+    min_ws[c] = std::max({min_ws[c], header_floor, std::min(h_min + kTableCellPadX * 2.0F, 160.0F)});
     for (const TableRow& row : table.rows) {
       if (c < row.size()) {
         const float r_max = measure_inlines_unwrapped(measurer, row[c], style, cell_pt, FontStyle::regular);
@@ -1689,22 +1764,30 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
     total_h += br.height;
   }
 
-  // Background, header fill, horizontal row hairlines (and vertical lines only when not upgraded_tables).
+  // Card frame, crisp top-only rounded header fill, subtle zebra striping, and refined horizontal hairlines.
+  constexpr float kTableRadius = 10.0F;
+  emit_card_frame(out,
+                  viewport_w,
+                  total_h,
+                  kTableRadius,
+                  style,
+                  style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.06F} : style.code_bg,
+                  style.table_border,
+                  false);
   out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
-      .rect = Rect{0.0F, 0.0F, viewport_w, total_h},
-      .radius = 8.0F,
-      .fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.06F} : style.code_bg,
-      .border = style.table_border,
-      .border_w = 1.0F,
-  });
-  out.decor.push_back(LaidDecor{
-      .kind = LaidDecor::Kind::rect,
+      .kind = LaidDecor::Kind::rect_radii,
       .rect = Rect{1.0F, 1.0F, std::max(0.0F, total_table_w - 2.0F), header_row.height - 1.0F},
-      .radius = 7.0F,
+      .aux = {kTableRadius - 1.0F, kTableRadius - 1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
       .fill = style.table_header_bg,
       .scroll_group = sg,
   });
+  if (!style.on_accent && style.top_highlight.a > 0.005F && viewport_w > kTableRadius * 2.0F + 6.0F) {
+    out.decor.push_back(LaidDecor{
+        .kind = LaidDecor::Kind::divider,
+        .rect = Rect{kTableRadius, 1.0F, std::max(0.0F, viewport_w - kTableRadius * 2.0F), 1.0F},
+        .fill = style.top_highlight,
+    });
+  }
 
   if (!style.upgraded_tables) {
     float vx = 0.0F;
@@ -1761,10 +1844,21 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
   cur_y += header_row.height;
 
   for (std::size_t r = 0; r < body_rows.size(); ++r) {
+    const bool is_last_row = (r + 1U == body_rows.size());
+    if (style.upgraded_tables && (r % 2U == 1U) && style.table_stripe_bg.a > 0.002F) {
+      const float stripe_h = is_last_row ? std::max(0.0F, body_rows[r].height - 1.0F) : body_rows[r].height;
+      out.decor.push_back(LaidDecor{
+          .kind = is_last_row ? LaidDecor::Kind::rect_radii : LaidDecor::Kind::rect,
+          .rect = Rect{1.0F, cur_y, std::max(0.0F, total_table_w - 2.0F), stripe_h},
+          .aux = {0.0F, 0.0F, is_last_row ? (kTableRadius - 1.0F) : 0.0F, is_last_row ? (kTableRadius - 1.0F) : 0.0F, 0.0F, 0.0F},
+          .fill = style.table_stripe_bg,
+          .scroll_group = sg,
+      });
+    }
     out.decor.push_back(LaidDecor{
         .kind = LaidDecor::Kind::divider,
         .rect = Rect{1.0F, cur_y, std::max(0.0F, total_table_w - 2.0F), 1.0F},
-        .fill = style.table_border.with_alpha(r == 0 ? 0.90F : 0.65F),
+        .fill = style.table_border.with_alpha(r == 0 ? 1.0F : 0.58F),
         .scroll_group = sg,
     });
     emit_row_scratch(body_rows[r], cur_y, false);
@@ -1809,34 +1903,56 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
         if constexpr (std::is_same_v<T, Heading>) {
           float scale = 1.0F;
           float top_pad = 0.0F;
+          float rule_pad = 0.0F;
           FontStyle hstyle = FontStyle::bold;
+          MarkdownStyle h_md = style;
+          const bool draw_rule = style.heading_rules && !style.on_accent && style.base_font_size >= 13.0F;
           switch (node.level) {
             case 1:
-              scale = 1.48F;
-              top_pad = is_first_block ? 0.0F : 8.0F;
+              scale = 1.56F;
+              top_pad = is_first_block ? 0.0F : 14.0F;
+              rule_pad = draw_rule ? 8.0F : 0.0F;
               break;
             case 2:
-              scale = 1.26F;
-              top_pad = is_first_block ? 0.0F : 6.0F;
+              scale = 1.30F;
+              top_pad = is_first_block ? 0.0F : 12.0F;
+              rule_pad = draw_rule ? 7.0F : 0.0F;
               break;
             case 3:
-              scale = 1.12F;
-              top_pad = is_first_block ? 0.0F : 4.0F;
+              scale = 1.14F;
+              top_pad = is_first_block ? 0.0F : 8.0F;
               hstyle = FontStyle::semibold;
               break;
             case 4:
-              scale = 1.02F;
+              scale = 1.04F;
+              top_pad = is_first_block ? 0.0F : 4.0F;
               hstyle = FontStyle::semibold;
               break;
             default:
+              scale = 0.96F;
+              top_pad = is_first_block ? 0.0F : 3.0F;
               hstyle = FontStyle::semibold;
+              if (!style.on_accent) {
+                h_md.text = lerp_color(style.text, style.muted, 0.35F);
+              }
               break;
           }
           LaidBlock out{};
           const float pt = style.base_font_size * scale;
-          const auto m = emit_inlines(out, measurer, node.spans, style, 0.0F, top_pad, eff_w, pt, hstyle);
-          out.width = m.width;
-          out.height = top_pad + m.height;
+          const auto m = emit_inlines(out, measurer, node.spans, h_md, 0.0F, top_pad, eff_w, pt, hstyle);
+          if (rule_pad > 0.0F) {
+            const float rule_y = top_pad + m.height + rule_pad - 2.0F;
+            out.decor.push_back(LaidDecor{
+                .kind = LaidDecor::Kind::divider,
+                .rect = Rect{0.0F, rule_y, eff_w, 1.0F},
+                .fill = style.rule_color.with_alpha(node.level == 1 ? 0.85F : 0.58F),
+            });
+            out.width = std::max(m.width, std::min(eff_w, m.width + 24.0F));
+            out.height = top_pad + m.height + rule_pad;
+          } else {
+            out.width = m.width;
+            out.height = top_pad + m.height;
+          }
           return out;
         } else if constexpr (std::is_same_v<T, Paragraph>) {
           LaidBlock out{};
@@ -1855,34 +1971,21 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
 
           if (node.alert.has_value()) {
             const AlertVisual av = alert_visual_for(*node.alert, style);
-            const float title_h = 22.0F;
+            const float title_h = 20.0F;
             const LaidBlock children = layout_block_sequence(node.blocks, style, inner_w, measurer, list_depth);
             const float total_h =
-                kQuotePadY * 2.0F + title_h + (children.height > 0.0F ? (4.0F + children.height) : 0.0F);
-            out.decor.push_back(LaidDecor{
-                .kind = LaidDecor::Kind::rect,
-                .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-                .radius = 8.0F,
-                .fill = av.bg,
-                .border = av.accent.with_alpha(0.24F),
-                .border_w = 1.0F,
-            });
-            out.decor.push_back(LaidDecor{
-                .kind = LaidDecor::Kind::rect,
-                .rect = Rect{0.0F, 2.0F, kQuoteBarW, std::max(4.0F, total_h - 4.0F)},
-                .radius = 1.5F,
-                .fill = av.accent,
-            });
+                kQuotePadY * 2.0F + title_h + (children.height > 0.0F ? (6.0F + children.height) : 0.0F);
+            emit_card_frame(out, eff_w, total_h, 9.0F, style, av.bg, av.accent.with_alpha(0.24F), false);
             out.decor.push_back(LaidDecor{
                 .kind = LaidDecor::Kind::icon,
-                .rect = Rect{kQuotePadL, kQuotePadY + 3.0F, 15.0F, 15.0F},
+                .rect = Rect{kQuotePadL, kQuotePadY + 3.0F, 14.0F, 14.0F},
                 .fill = av.accent,
                 .icon = av.icon,
             });
             const FontMetrics tm = measurer.metrics(type::label, FontStyle::semibold);
             const float tw = measurer.advance(av.title, type::label, FontStyle::semibold);
             out.runs.push_back(LaidRun{
-                .box = Rect{kQuotePadL + 21.0F, kQuotePadY, tw, title_h},
+                .box = Rect{kQuotePadL + 20.0F, kQuotePadY, tw, title_h},
                 .baseline = kQuotePadY + tm.baseline_offset_for_center(title_h),
                 .pt = type::label,
                 .font = FontStyle::semibold,
@@ -1891,28 +1994,24 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
                 .text = std::string{av.title},
                 .selectable = false,
             });
-            merge_child_block(out, children, kQuotePadL, kQuotePadY + title_h + 4.0F);
+            merge_child_block(out, children, kQuotePadL, kQuotePadY + title_h + 6.0F);
             out.width = eff_w;
             out.height = total_h;
             return out;
           }
 
           MarkdownStyle qstyle = style;
-          qstyle.text = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.88F} : lerp_color(style.text, style.muted, 0.35F);
+          qstyle.text = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.88F} : lerp_color(style.text, style.muted, 0.28F);
           const LaidBlock children = layout_block_sequence(node.blocks, qstyle, inner_w, measurer, list_depth);
           const float total_h = std::max(children.height, min_h) + kQuotePadY * 2.0F;
 
           out.decor.push_back(LaidDecor{
               .kind = LaidDecor::Kind::rect,
               .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-              .radius = 6.0F,
+              .radius = 9.0F,
               .fill = style.quote_bg,
-          });
-          out.decor.push_back(LaidDecor{
-              .kind = LaidDecor::Kind::rect,
-              .rect = Rect{0.0F, 2.0F, kQuoteBarW, std::max(4.0F, total_h - 4.0F)},
-              .radius = 1.5F,
-              .fill = style.quote_bar,
+              .border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : style.code_border.with_alpha(0.75F),
+              .border_w = 1.0F,
           });
           merge_child_block(out, children, kQuotePadL, kQuotePadY);
           out.width = eff_w;
@@ -1921,16 +2020,17 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
         } else if constexpr (std::is_same_v<T, List>) {
           LaidBlock out{};
           const FontMetrics fm = measurer.metrics(style.base_font_size, FontStyle::regular);
-          const float first_line_lh = std::max(fm.line_height, style.base_font_size * 1.48F);
+          const float first_line_lh = std::max(fm.line_height, style.base_font_size * 1.56F);
+          const Color marker_col = style.bullet_accent.a > 0.01F ? style.bullet_accent : style.muted;
 
           float indent = style.list_indent;
           if (node.ordered) {
             const int max_num = node.start_index + std::max(0, static_cast<int>(node.items.size()) - 1);
             const std::string widest_num = std::format("{}.", max_num);
-            const float num_w = measurer.advance(widest_num, style.base_font_size, FontStyle::medium);
-            indent = std::max(indent, num_w + 8.0F);
+            const float num_w = measurer.advance(widest_num, style.base_font_size, FontStyle::semibold);
+            indent = std::max(indent, num_w + 10.0F);
           } else if (std::ranges::any_of(node.items, [](const ListItem& it) { return it.checked.has_value(); })) {
-            indent = std::max(indent, 22.0F);
+            indent = std::max(indent, 24.0F);
           }
 
           const float content_w = std::max(kMinLayoutWidth, eff_w - indent);
@@ -1946,50 +2046,51 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
             }
             const ListItem& item = node.items[idx];
             if (item.checked.has_value()) {
-              constexpr float kBox = 14.0F;
+              constexpr float kBox = 14.5F;
               out.decor.push_back(LaidDecor{
                   .kind = LaidDecor::Kind::checkbox,
                   .rect = Rect{1.0F, cur_y + (first_line_lh - kBox) * 0.5F, kBox, kBox},
-                  .radius = 4.0F,
-                  .fill = *item.checked ? style.checkbox_checked_bg : Color{0.0F, 0.0F, 0.0F, 0.0F},
+                  .radius = 4.5F,
+                  .fill = *item.checked ? style.checkbox_checked_bg
+                                        : (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F} : style.code_bg),
                   .border = *item.checked ? style.checkbox_checked_fg : style.checkbox_border,
                   .border_w = 1.4F,
                   .checked = *item.checked,
               });
             } else if (node.ordered) {
               const std::string marker = std::format("{}.", node.start_index + static_cast<int>(idx));
-              const float mw = measurer.advance(marker, style.base_font_size, FontStyle::medium);
+              const float mw = measurer.advance(marker, style.base_font_size, FontStyle::semibold);
               out.runs.push_back(LaidRun{
-                  .box = Rect{std::max(0.0F, indent - mw - 6.0F), cur_y, mw, first_line_lh},
+                  .box = Rect{std::max(0.0F, indent - mw - 7.0F), cur_y, mw, first_line_lh},
                   .baseline = cur_y + fm.baseline_offset_for_center(first_line_lh),
                   .pt = style.base_font_size,
-                  .font = FontStyle::medium,
+                  .font = FontStyle::semibold,
                   .role = RunRole::marker,
-                  .color = style.muted,
+                  .color = marker_col,
                   .text = marker,
                   .selectable = false,
               });
             } else {
-              const float cx = 7.0F;
+              const float cx = 8.0F;
               const float cy = cur_y + first_line_lh * 0.52F;
               if (list_depth == 0) {
                 out.decor.push_back(LaidDecor{
                     .kind = LaidDecor::Kind::circle,
-                    .rect = Rect{cx - 2.3F, cy - 2.3F, 4.6F, 4.6F},
-                    .fill = style.muted,
+                    .rect = Rect{cx - 2.4F, cy - 2.4F, 4.8F, 4.8F},
+                    .fill = marker_col,
                 });
               } else if (list_depth == 1) {
                 out.decor.push_back(LaidDecor{
                     .kind = LaidDecor::Kind::circle,
                     .rect = Rect{cx - 2.5F, cy - 2.5F, 5.0F, 5.0F},
-                    .border = style.muted,
-                    .border_w = 1.2F,
+                    .border = marker_col,
+                    .border_w = 1.25F,
                 });
               } else {
                 out.decor.push_back(LaidDecor{
                     .kind = LaidDecor::Kind::rect,
                     .rect = Rect{cx - 2.2F, cy - 2.2F, 4.4F, 4.4F},
-                    .radius = 1.0F,
+                    .radius = 1.2F,
                     .fill = style.muted,
                 });
               }
@@ -2026,12 +2127,12 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           LaidBlock out{};
           out.decor.push_back(LaidDecor{
               .kind = LaidDecor::Kind::divider,
-              .rect = Rect{0.0F, 8.0F, eff_w, 1.0F},
-              .fill = style.rule_color,
+              .rect = Rect{0.0F, 9.5F, eff_w, 1.0F},
+              .fill = style.rule_color.with_alpha(0.75F),
           });
           out.plain = "---";
           out.width = eff_w;
-          out.height = 17.0F;
+          out.height = 20.0F;
           return out;
         } else if constexpr (std::is_same_v<T, FootnoteDef>) {
           LaidBlock out{};
@@ -2132,21 +2233,21 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
             return out;
           }
 
-          // Closed display math block: full TeX box-model layout via STIX Two Math.
-          const float display_pt = style.base_font_size * 1.18F;
+          // Closed display math block: full TeX box-model layout via STIX Two Math inside an elevated editorial card.
+          const float display_pt = style.base_font_size * 1.20F;
           const math::MathLayoutResult res = math::layout_math(node.tex, display_pt, /*display_mode=*/true, measurer);
 
-          constexpr float kPadX = 16.0F;
-          constexpr float kPadY = 14.0F;
+          constexpr float kPadX = 20.0F;
+          constexpr float kPadY = 18.0F;
           const float inner_w = std::max(kMinLayoutWidth, eff_w - kPadX * 2.0F);
           const float body_asc = std::max(res.body.ascent, display_pt * 0.72F);
           const float body_desc = std::max(res.body.descent, display_pt * 0.24F);
           const float eq_asc = res.has_tag ? std::max(body_asc, res.tag.ascent) : body_asc;
           const float eq_desc = res.has_tag ? std::max(body_desc, res.tag.descent) : body_desc;
-          const float total_h = std::max(44.0F, kPadY * 2.0F + eq_asc + eq_desc);
+          const float total_h = std::max(52.0F, kPadY * 2.0F + eq_asc + eq_desc);
           const float baseline_y = kPadY + eq_asc;
 
-          const float tag_gap = 16.0F;
+          const float tag_gap = 18.0F;
           const float tag_reserve = res.has_tag ? (res.tag.width + tag_gap) : 0.0F;
           const float needed_w = res.body.width + tag_reserve;
           const bool eq_wider = needed_w > inner_w + 0.5F;
@@ -2169,16 +2270,9 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
             tag_x = kPadX + res.body.width + tag_gap;
           }
 
-          const Color card_fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F} : style.code_bg.with_alpha(0.62F);
-          const Color card_border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : style.code_border.with_alpha(0.75F);
-          out.decor.push_back(LaidDecor{
-              .kind = LaidDecor::Kind::rect,
-              .rect = Rect{0.0F, 0.0F, eff_w, total_h},
-              .radius = 8.0F,
-              .fill = card_fill,
-              .border = card_border,
-              .border_w = 1.0F,
-          });
+          const Color card_fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.08F} : style.code_bg;
+          const Color card_border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : style.code_border;
+          emit_card_frame(out, eff_w, total_h, 10.0F, style, card_fill, card_border, true);
 
           const Color err_col = math_error_color(style);
           emit_math_box(out, res.body, eq_x, baseline_y, style.text, err_col, 0U, plain_len, sg);
@@ -2237,7 +2331,8 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_float(block_spacing);
   h.mix_float(list_indent);
   h.mix_u64((soft_break_as_newline ? 1U : 0U) | (on_accent ? 2U : 0U) | (code_line_numbers ? 4U : 0U) |
-            (collapse_long_code ? 8U : 0U) | (upgraded_tables ? 16U : 0U));
+            (collapse_long_code ? 8U : 0U) | (upgraded_tables ? 16U : 0U) | (card_shadows ? 32U : 0U) |
+            (heading_rules ? 64U : 0U));
   h.mix_color(text);
   h.mix_color(muted);
   h.mix_color(link);
@@ -2251,7 +2346,11 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_color(quote_bg);
   h.mix_color(table_border);
   h.mix_color(table_header_bg);
+  h.mix_color(table_stripe_bg);
   h.mix_color(rule_color);
+  h.mix_color(bullet_accent);
+  h.mix_color(shadow_color);
+  h.mix_color(top_highlight);
   h.mix_color(checkbox_checked_bg);
   h.mix_color(checkbox_checked_fg);
   h.mix_color(checkbox_border);
@@ -2271,29 +2370,35 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
   return MarkdownStyle{
       .base_font_size = type::body,
       .code_font_size = type::code,
-      .paragraph_spacing = 8.0F,
-      .block_spacing = 10.0F,
-      .list_indent = 20.0F,
+      .paragraph_spacing = 10.0F,
+      .block_spacing = 14.0F,
+      .list_indent = 22.0F,
       .max_width = 680.0F,
       .soft_break_as_newline = true,
       .on_accent = false,
       .code_line_numbers = true,
       .collapse_long_code = true,
       .upgraded_tables = true,
+      .card_shadows = true,
+      .heading_rules = true,
       .text = theme.text,
       .muted = theme.muted,
       .link = theme.link,
-      .inline_code_bg = theme.dark ? hex(0xFFFFFF, 0.09F) : hex(0x161922, 0.055F),
-      .inline_code_fg = theme.text,
-      .inline_code_border = theme.dark ? hex(0xFFFFFF, 0.08F) : hex(0x161922, 0.08F),
+      .inline_code_bg = theme.inline_code_bg,
+      .inline_code_fg = theme.dark ? hex(0xCBD4FF) : hex(0x323E8A),
+      .inline_code_border = theme.dark ? hex(0x343F5E) : hex(0xD8DFEE),
       .code_bg = theme.code_bg,
       .code_header = theme.code_header,
       .code_border = theme.code_border,
       .quote_bar = theme.accent,
-      .quote_bg = theme.dark ? theme.panel.with_alpha(0.72F) : theme.bubble_quote.with_alpha(0.55F),
-      .table_border = theme.line,
-      .table_header_bg = theme.dark ? theme.panel : theme.code_header,
+      .quote_bg = theme.dark ? hex(0x141926, 0.85F) : hex(0xFFFFFF, 0.78F),
+      .table_border = theme.code_border,
+      .table_header_bg = theme.code_header,
+      .table_stripe_bg = theme.dark ? hex(0xFFFFFF, 0.025F) : hex(0x161922, 0.022F),
       .rule_color = theme.line,
+      .bullet_accent = lerp_color(theme.muted, theme.accent, 0.45F),
+      .shadow_color = theme.dark ? hex(0x000000, 0.24F) : hex(0x141822, 0.042F),
+      .top_highlight = theme.dark ? theme.top_highlight.with_alpha(theme.top_highlight.a * 0.70F) : Color{0, 0, 0, 0},
       .checkbox_checked_bg = theme.accent,
       .checkbox_checked_fg = theme.on_accent,
       .checkbox_border = theme.line_strong,
@@ -2305,8 +2410,8 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
   return MarkdownStyle{
       .base_font_size = type::body,
       .code_font_size = type::code,
-      .paragraph_spacing = 7.0F,
-      .block_spacing = 9.0F,
+      .paragraph_spacing = 8.0F,
+      .block_spacing = 10.0F,
       .list_indent = 18.0F,
       .max_width = 520.0F,
       .soft_break_as_newline = true,
@@ -2314,12 +2419,14 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .code_line_numbers = false,
       .collapse_long_code = false,
       .upgraded_tables = false,
+      .card_shadows = false,
+      .heading_rules = false,
       .text = theme.bubble_user_text,
       .muted = hex(0xFFFFFF, 0.78F),
       .link = hex(0xFFFFFF, 0.96F),
       .inline_code_bg = Color{1.0F, 1.0F, 1.0F, 0.18F},
       .inline_code_fg = Color{1.0F, 1.0F, 1.0F, 0.96F},
-      .inline_code_border = Color{0.0F, 0.0F, 0.0F, 0.0F},
+      .inline_code_border = Color{1.0F, 1.0F, 1.0F, 0.14F},
       .code_bg = hex(0x141828, 0.36F),
       .code_header = hex(0x141828, 0.48F),
       .code_border = hex(0xFFFFFF, 0.22F),
@@ -2327,7 +2434,11 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .quote_bg = hex(0xFFFFFF, 0.12F),
       .table_border = hex(0xFFFFFF, 0.28F),
       .table_header_bg = hex(0xFFFFFF, 0.16F),
+      .table_stripe_bg = Color{0, 0, 0, 0},
       .rule_color = hex(0xFFFFFF, 0.28F),
+      .bullet_accent = hex(0xFFFFFF, 0.80F),
+      .shadow_color = Color{0, 0, 0, 0},
+      .top_highlight = Color{0, 0, 0, 0},
       .checkbox_checked_bg = hex(0xFFFFFF, 0.92F),
       .checkbox_checked_fg = theme.bubble_user,
       .checkbox_border = hex(0xFFFFFF, 0.68F),

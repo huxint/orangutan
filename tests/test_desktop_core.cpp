@@ -1347,6 +1347,27 @@ TEST_CASE("Spring1D presets converge cleanly with expected damping characteristi
     REQUIRE(gentle.value == 1.0F);
   }
 
+  SECTION("kSpringResize converges monotonically without bounce and settles rapidly for layout transitions") {
+    Spring1D resize;
+    resize.snap(0.0F);
+    resize.target = 1.0F;
+
+    float peak = 0.0F;
+    for (int frame = 0; frame < 14; ++frame) {
+      resize.step(1.0F / 60.0F, kSpringResize);
+      peak = std::max(peak, resize.value);
+    }
+    REQUIRE(resize.value > 0.95F);
+
+    for (int frame = 0; frame < 46; ++frame) {
+      resize.step(1.0F / 60.0F, kSpringResize);
+      peak = std::max(peak, resize.value);
+    }
+    REQUIRE(peak < 1.005F);
+    REQUIRE(resize.is_settled());
+    REQUIRE(resize.value == 1.0F);
+  }
+
   SECTION("Refresh-rate independence across 60Hz, 120Hz, and 144Hz") {
     auto simulate_to = [](int hz, float duration_sec) {
       Spring1D s;
@@ -1484,6 +1505,29 @@ TEST_CASE("MotionStore handles first-frame snap, same-frame idempotency, active 
     store.begin_frame(1.0F / 60.0F);
     REQUIRE(store.spring(500ULL, 100.0F, kSpringGentle, false) == Catch::Approx(100.0F));
     REQUIRE(store.smooth(501ULL, 1.0F, 8.0F, false) == Catch::Approx(1.0F));
+    REQUIRE(store.spring_px(502ULL, 640.0F, kSpringResize, false) == Catch::Approx(640.0F));
+    REQUIRE_FALSE(store.has_active_motion());
+  }
+
+  SECTION("spring_px glides pixel distances cleanly and settles within 0.25px without subpixel tails") {
+    store.begin_frame(1.0F / 60.0F);
+    REQUIRE(store.spring_px(700ULL, 100.0F, kSpringResize, true) == 100.0F);
+    REQUIRE_FALSE(store.has_active_motion());
+
+    store.begin_frame(1.0F / 60.0F);
+    const float p1 = store.spring_px(700ULL, 400.0F, kSpringResize);
+    const float p2 = store.spring_px(700ULL, 400.0F, kSpringResize);
+    REQUIRE(p1 > 100.0F);
+    REQUIRE(p1 < 400.0F);
+    REQUIRE(p1 == p2);
+    REQUIRE(store.has_active_motion());
+
+    float cur = p1;
+    for (int f = 0; f < 30; ++f) {
+      store.begin_frame(1.0F / 60.0F);
+      cur = store.spring_px(700ULL, 400.0F, kSpringResize);
+    }
+    REQUIRE(cur == 400.0F);
     REQUIRE_FALSE(store.has_active_motion());
   }
 }
@@ -2158,32 +2202,57 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
 
     const md::Document diff_doc = md::parse("```diff\n-old\n+new\n```\n");
     const md::DocLayout diff_layout = md::layout_markdown(diff_doc, style, 400.0F, measurer, cache);
-    // Card + header + 2 diff row background tint rects = at least 4 rect decors.
-    const auto rect_count = std::ranges::count_if(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::rect;
+    // Card + top-only rounded header + 2 diff row tint rects (without decorative left stripe bars).
+    const auto surface_count = std::ranges::count_if(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect || d.kind == md::LaidDecor::Kind::rect_radii;
     });
-    REQUIRE(rect_count >= 4);
+    REQUIRE(surface_count >= 4);
+    REQUIRE(std::ranges::any_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect_radii && d.aux[0] > 0.0F && d.aux[1] > 0.0F && d.aux[2] == 0.0F &&
+             d.aux[3] == 0.0F;
+    }));
+    REQUIRE_FALSE(std::ranges::any_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect && d.rect.w > 0.0F && d.rect.w < 6.0F;
+    }));
   }
 
-  SECTION("GFM alerts and upgraded tables emit semantic decor and copy actions") {
+  SECTION("GFM alerts, quotes, rules, and upgraded tables emit clean bar-free decor and copy actions") {
     const md::Document doc = md::parse("> [!TIP]\n> Fast layout.\n\n"
+                                       "> Plain quote.\n\n"
+                                       "---\n\n"
                                        "| Item | Latency |\n"
                                        "| :--- | :--- |\n"
                                        "| Render | 0.9ms |\n"
                                        "| Shape | 0.3ms |\n");
     const md::DocLayout laid = md::layout_markdown(doc, style, 420.0F, measurer, cache);
-    REQUIRE(laid.blocks.size() == 2U);
+    REQUIRE(laid.blocks.size() == 4U);
 
-    // Alert block has icon decor and non-selectable title run.
+    // Alert block has icon decor, non-selectable title run, and a single clean card frame (no vertical left bar).
     REQUIRE(std::ranges::any_of(laid.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::sparkles;
     }));
+    REQUIRE(std::ranges::count_if(laid.blocks[0]->decor,
+                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }) == 1);
     REQUIRE(std::ranges::any_of(laid.blocks[0]->runs, [](const md::LaidRun& r) {
       return r.role == md::RunRole::alert_title && r.text == "Tip" && !r.selectable;
     }));
 
-    // Upgraded table emits MD + TSV copy actions and right-aligns numeric column 1.
-    const auto& tbl_blk = *laid.blocks[1];
+    // Plain blockquote uses a single surface frame with zero narrow decorative left bar.
+    REQUIRE(std::ranges::count_if(laid.blocks[1]->decor,
+                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }) == 1);
+
+    // Thematic break renders a single crisp hairline divider with no ornamental dots.
+    REQUIRE(std::ranges::count_if(laid.blocks[2]->decor,
+                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::divider; }) == 1);
+    REQUIRE_FALSE(std::ranges::any_of(laid.blocks[2]->decor,
+                                      [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::circle; }));
+
+    // Upgraded table emits top-only header radii, MD + TSV copy actions, and right-aligns numeric column 1.
+    const auto& tbl_blk = *laid.blocks[3];
+    REQUIRE(std::ranges::any_of(tbl_blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect_radii && d.aux[0] > 0.0F && d.aux[1] > 0.0F && d.aux[2] == 0.0F &&
+             d.aux[3] == 0.0F;
+    }));
     REQUIRE(std::ranges::any_of(tbl_blk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::copy_table_md;
     }));
@@ -3105,7 +3174,7 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     const md::DocLayout narrow = md::layout_markdown(doc, style, 260.0F, measurer, cache);
     REQUIRE(narrow.blocks.size() == 1U);
     REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
-    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(30.0F));
+    REQUIRE(narrow.blocks[0]->scroll_clip_top == Catch::Approx(34.0F));
     REQUIRE(std::ranges::any_of(narrow.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.scroll_group == 1U && d.kind == md::LaidDecor::Kind::triangle;
     }));
@@ -3373,6 +3442,30 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     md::MarkdownStyle s4 = s1;
     s4.checkbox_border = hex(0xABCDEF);
     REQUIRE(s1.style_hash() != s4.style_hash());
+
+    md::MarkdownStyle s5 = s1;
+    s5.table_stripe_bg = hex(0x112233, 0.25F);
+    REQUIRE(s1.style_hash() != s5.style_hash());
+
+    md::MarkdownStyle s6 = s1;
+    s6.bullet_accent = hex(0x445566);
+    REQUIRE(s1.style_hash() != s6.style_hash());
+
+    md::MarkdownStyle s7 = s1;
+    s7.shadow_color = hex(0x778899, 0.4F);
+    REQUIRE(s1.style_hash() != s7.style_hash());
+
+    md::MarkdownStyle s8 = s1;
+    s8.top_highlight = hex(0xAABBCC, 0.2F);
+    REQUIRE(s1.style_hash() != s8.style_hash());
+
+    md::MarkdownStyle s9 = s1;
+    s9.card_shadows = !s1.card_shadows;
+    REQUIRE(s1.style_hash() != s9.style_hash());
+
+    md::MarkdownStyle s10 = s1;
+    s10.heading_rules = !s1.heading_rules;
+    REQUIRE(s1.style_hash() != s10.style_hash());
   }
 }
 

@@ -25,6 +25,9 @@ inline constexpr SpringPreset kSpringSnappy{520.0F, 34.0F};
 /// zeta ~1.00: panels, accordions, view settle (critically damped, zero bounce).
 inline constexpr SpringPreset kSpringCrisp{380.0F, 39.0F};
 
+/// zeta ~1.00: responsive window resizes, pane docking glides, column recentering (~180ms settle, zero bounce).
+inline constexpr SpringPreset kSpringResize{520.0F, 45.6F};
+
 /// zeta ~1.00: theme crossfade, toast, tooltips, popovers.
 inline constexpr SpringPreset kSpringGentle{240.0F, 31.0F};
 
@@ -135,6 +138,20 @@ public:
       entry.last_gen = frame_gen_;
     }
     return entry.spring.value;
+  }
+
+  /// Step or initialize a pixel-coordinate 1D spring that settles cleanly within 0.2px (avoiding long subpixel tails).
+  [[nodiscard]] float
+  spring_px(std::uint64_t id, float target, SpringPreset preset = kSpringResize, bool snap_if_new = true) {
+    const float val = spring(id, target, preset, snap_if_new);
+    if (const auto it = springs_.find(id); it != springs_.end()) {
+      Spring1D& s = it->second.spring;
+      if (std::abs(s.target - s.value) < 0.25F && std::abs(s.velocity) < 2.5F) {
+        s.snap(target);
+        return target;
+      }
+    }
+    return val;
   }
 
   /// Step or initialize a keyed frame-rate-independent exponential damper once per frame generation.
