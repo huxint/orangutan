@@ -308,6 +308,7 @@ struct FlowRun {
   std::string url{};
   float width{0.0F};
   float pad_x{0.0F};
+  bool merged{false};
   std::shared_ptr<math::MathBox> math_box{};
 };
 
@@ -421,13 +422,15 @@ void append_broken_chunks(TextMeasurer& measurer,
       chunk_end = pos + std::max<std::size_t>(1U, len);
       chunk_w = measurer.advance(text.substr(pos, chunk_end - pos), font_size, style);
     }
+    const std::string_view chunk_sv = text.substr(pos, chunk_end - pos);
+    const float exact_w = measurer.advance(chunk_sv, font_size, style);
     atoms.push_back(FlowAtom{
         .kind = kind,
         .style = style,
         .font_size = font_size,
-        .text = std::string{text.substr(pos, chunk_end - pos)},
+        .text = std::string{chunk_sv},
         .url = url,
-        .width = chunk_w + pad_x * 2.0F,
+        .width = exact_w + pad_x * 2.0F,
         .pad_x = pad_x,
         .is_space = false,
         .is_newline = false,
@@ -622,6 +625,7 @@ void push_atom_to_line(FlowLine& line, const FlowAtom& atom, float base_lh, floa
         std::abs(prev.font_size - atom.font_size) < 0.01F) {
       prev.text.append(atom.text);
       prev.width += atom.width;
+      prev.merged = true;
       line.width += atom.width;
       return;
     }
@@ -646,7 +650,7 @@ void push_atom_to_line(FlowLine& line, const FlowAtom& atom, float base_lh, floa
   line.width += atom.width;
 }
 
-void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
+void finalize_flow_line(TextMeasurer& measurer, FlowLine& line) {
   while (!line.runs.empty()) {
     FlowRun& back = line.runs.back();
     if (back.kind == InlineKind::inline_code || back.kind == InlineKind::footnote_ref ||
@@ -658,17 +662,26 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
       back.text.pop_back();
     }
     if (back.text.empty()) {
-      line.width = std::max(0.0F, line.width - back.width);
       line.runs.pop_back();
       continue;
     }
     if (back.text.size() != orig) {
-      const float old_w = back.width;
-      back.width = measurer.advance(back.text, back.font_size, back.style);
-      line.width = std::max(0.0F, line.width - (old_w - back.width));
+      back.merged = true;
     }
     break;
   }
+
+  // Re-measure merged runs as whole strings so kerning, Inter dynamic tracking, and CJK-Latin gaps
+  // match the actual HarfBuzz draw advance (eliminating drift gaps between adjacent runs).
+  float total_w = 0.0F;
+  for (FlowRun& run : line.runs) {
+    if (run.merged && run.kind != InlineKind::footnote_ref && run.kind != InlineKind::math_inline) {
+      run.width = measurer.advance(run.text, run.font_size, run.style) + run.pad_x * 2.0F;
+      run.merged = false;
+    }
+    total_w += run.width;
+  }
+  line.width = total_w;
 }
 
 [[nodiscard]] std::vector<FlowLine> layout_inlines(TextMeasurer& measurer,
@@ -694,7 +707,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
   for (std::size_t i = 0U; i < atoms.size(); ++i) {
     const FlowAtom& atom = atoms[i];
     if (atom.is_newline) {
-      trim_trailing_space(measurer, cur);
+      finalize_flow_line(measurer, cur);
       cur.explicit_break = true;
       lines.push_back(std::move(cur));
       cur = FlowLine{};
@@ -714,7 +727,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
       }
     }
     if (!cur.runs.empty() && cur.width + group_w > eff_w + 0.25F) {
-      trim_trailing_space(measurer, cur);
+      finalize_flow_line(measurer, cur);
       lines.push_back(std::move(cur));
       cur = FlowLine{};
       cur.height = base_lh;
@@ -725,7 +738,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
     push_atom_to_line(cur, atom, base_lh, base_baseline);
   }
 
-  trim_trailing_space(measurer, cur);
+  finalize_flow_line(measurer, cur);
   if (!cur.runs.empty() || !lines.empty()) {
     lines.push_back(std::move(cur));
   }
@@ -873,7 +886,7 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
         const float sup_baseline = sup_y + measurer.metrics(run.font_size, run.style).baseline_offset_for_center(chip_h);
         const Rect chip_rect{rx, sup_y, run.width, chip_h};
         out.runs.push_back(LaidRun{
-            .box = chip_rect,
+            .box = Rect{rx, cur_y, run.width, line.height},
             .baseline = sup_baseline,
             .pt = run.font_size,
             .font = run.style,
@@ -894,9 +907,10 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::link) {
+        const Rect line_rect{rx, cur_y, run.width, line.height};
         const Rect link_rect{rx, cur_y + 1.0F, run.width, line.height - 2.0F};
         out.runs.push_back(LaidRun{
-            .box = link_rect,
+            .box = line_rect,
             .baseline = baseline_y,
             .pt = run.font_size,
             .font = run.style,
@@ -1045,9 +1059,11 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
           end = pos + std::max<std::size_t>(1U, len);
           chunk_w = measurer.advance(std::string_view{expanded}.substr(pos, end - pos), pt, FontStyle::mono);
         }
+        const std::string_view chunk_sv = std::string_view{expanded}.substr(pos, end - pos);
+        const float exact_chunk_w = measurer.advance(chunk_sv, pt, FontStyle::mono);
         cur.tokens.push_back(
-            VisualCodeToken{.kind = tok.kind, .text = expanded.substr(pos, end - pos), .width = chunk_w});
-        cur_w += chunk_w;
+            VisualCodeToken{.kind = tok.kind, .text = std::string{chunk_sv}, .width = exact_chunk_w});
+        cur_w += exact_chunk_w;
         pos = end;
         if (pos < expanded.size()) {
           out.push_back(std::move(cur));
@@ -2635,6 +2651,147 @@ std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, st
     ++right;
   }
   return {cps[left].start, cps[right].end};
+}
+
+std::vector<SelectionHighlightRect>
+compute_block_selection_rects(const LaidBlock& block,
+                              std::uint32_t doc_plain_offset,
+                              std::uint32_t sel_start,
+                              std::uint32_t sel_end,
+                              std::uint8_t scroll_group,
+                              const std::function<float(const LaidRun&, std::uint32_t)>& caret_x_fn,
+                              float corner_radius,
+                              float min_local_y,
+                              float max_local_y) {
+  std::vector<SelectionHighlightRect> out;
+  if (sel_end <= sel_start || block.runs.empty()) {
+    return out;
+  }
+
+  struct Span {
+    float x0{0.0F};
+    float y0{0.0F};
+    float x1{0.0F};
+    float y1{0.0F};
+    std::uint32_t sel_begin{0U};
+    std::uint32_t sel_end{0U};
+  };
+
+  std::vector<Span> spans;
+  float max_span_h = 0.0F;
+  for (const LaidRun& run : block.runs) {
+    if (run.scroll_group != scroll_group || !run.selectable || run.plain_end <= run.plain_begin) {
+      continue;
+    }
+    if (run.box.y + run.box.h < min_local_y || run.box.y > max_local_y) {
+      continue;
+    }
+    const std::uint32_t r0 = doc_plain_offset + run.plain_begin;
+    const std::uint32_t r1 = doc_plain_offset + run.plain_end;
+    const std::uint32_t s0 = std::max(r0, sel_start);
+    const std::uint32_t s1 = std::min(r1, sel_end);
+    if (s0 >= s1) {
+      continue;
+    }
+
+    float x0 = run.box.x;
+    float x1 = run.box.x + run.box.w;
+    if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
+      const float len = static_cast<float>(std::max<std::uint32_t>(1U, r1 - r0));
+      x0 = run.box.x + run.box.w * (static_cast<float>(s0 - r0) / len);
+      x1 = run.box.x + run.box.w * (static_cast<float>(s1 - r0) / len);
+    } else {
+      const float pad_x = (run.role == RunRole::footnote_ref) ? kFootnoteRefPadX : 0.0F;
+      const float text_x = run.box.x + pad_x;
+      if (s0 > r0) {
+        x0 = text_x + (caret_x_fn ? caret_x_fn(run, s0 - r0) : 0.0F);
+      } else if (pad_x > 0.0F && sel_start == r0) {
+        x0 = text_x;
+      }
+      if (s1 < r1) {
+        x1 = text_x + (caret_x_fn ? caret_x_fn(run, s1 - r0) : run.box.w);
+      }
+      x0 = std::clamp(x0, run.box.x, run.box.x + run.box.w);
+      x1 = std::clamp(x1, run.box.x, run.box.x + run.box.w);
+    }
+    if (x1 <= x0 + 0.25F) {
+      continue;
+    }
+
+    const float y0 = run.box.y;
+    const float y1 = run.box.y + run.box.h;
+
+    if (!spans.empty()) {
+      Span& prev = spans.back();
+      const bool plain_contiguous = (prev.sel_end == s0);
+      const bool same_visual_line = (y0 < prev.y1 - 1.0F) && (prev.y0 < y1 - 1.0F);
+      const bool flows_right = (x0 >= prev.x1 - 2.0F) && (x0 <= prev.x1 + 8.0F);
+      if (plain_contiguous && same_visual_line && flows_right) {
+        prev.x1 = std::max(prev.x1, x1);
+        prev.y0 = std::min(prev.y0, y0);
+        prev.y1 = std::max(prev.y1, y1);
+        prev.sel_end = s1;
+        max_span_h = std::max(max_span_h, prev.y1 - prev.y0);
+        continue;
+      }
+    }
+
+    max_span_h = std::max(max_span_h, y1 - y0);
+    spans.push_back(Span{.x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1, .sel_begin = s0, .sel_end = s1});
+  }
+
+  if (spans.empty()) {
+    return out;
+  }
+
+  std::ranges::sort(spans, [](const Span& a, const Span& b) noexcept {
+    if (a.y0 != b.y0) {
+      return a.y0 < b.y0;
+    }
+    return a.x0 < b.x0;
+  });
+
+  const float max_r = std::max(0.0F, corner_radius);
+  out.reserve(spans.size());
+  for (std::size_t i = 0U; i < spans.size(); ++i) {
+    const Span& cur = spans[i];
+    float tl = max_r;
+    float tr = max_r;
+    float br = max_r;
+    float bl = max_r;
+
+    for (std::size_t j = i; j > 0U; --j) {
+      const Span& nb = spans[j - 1U];
+      if (cur.y0 - nb.y0 > max_span_h + 2.0F) {
+        break;
+      }
+      if (std::abs(nb.y1 - cur.y0) <= 1.5F && nb.x1 > cur.x0 + 0.5F && nb.x0 < cur.x1 - 0.5F) {
+        tl = std::min(tl, std::clamp(nb.x0 - cur.x0, 0.0F, max_r));
+        tr = std::min(tr, std::clamp(cur.x1 - nb.x1, 0.0F, max_r));
+      }
+    }
+
+    for (std::size_t j = i + 1U; j < spans.size(); ++j) {
+      const Span& nb = spans[j];
+      if (nb.y0 - cur.y1 > 1.5F) {
+        break;
+      }
+      if (std::abs(nb.y0 - cur.y1) <= 1.5F && nb.x1 > cur.x0 + 0.5F && nb.x0 < cur.x1 - 0.5F) {
+        bl = std::min(bl, std::clamp(nb.x0 - cur.x0, 0.0F, max_r));
+        br = std::min(br, std::clamp(cur.x1 - nb.x1, 0.0F, max_r));
+      }
+    }
+
+    out.push_back(SelectionHighlightRect{
+        .rect = Rect{cur.x0, cur.y0, cur.x1 - cur.x0, cur.y1 - cur.y0},
+        .tl = tl,
+        .tr = tr,
+        .br = br,
+        .bl = bl,
+    });
+  }
+
+  return out;
 }
 
 }  // namespace orangutan::vkui::md

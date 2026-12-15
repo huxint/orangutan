@@ -1108,28 +1108,81 @@ void draw_text_box(UiCtx& ctx,
                                    inner.w,
                                    true);
     } else {
+      if (!sel_range.empty()) {
+        struct LineSel {
+          std::size_t line_idx{0U};
+          float x0{0.0F};
+          float x1{0.0F};
+          float y0{0.0F};
+          float y1{0.0F};
+        };
+        std::vector<LineSel> sel_lines;
+        const float dpr = std::max(ctx.dl.dpr(), 0.5F);
+        const float min_px = 1.0F / dpr;
+        const auto snap_px = [dpr](float v) noexcept -> float { return std::round(v * dpr) / dpr; };
+        for (std::size_t li = 0; li < lines.size(); ++li) {
+          const WrappedLine& ln = lines[li];
+          const float line_y0 = origin_y + static_cast<float>(li) * fm.line_height;
+          const float line_y1 = origin_y + static_cast<float>(li + 1U) * fm.line_height;
+          if (line_y1 < inner.y - fm.line_height - 2.0F || line_y0 > inner.y + inner.h + fm.line_height + 2.0F) {
+            continue;
+          }
+          if (sel_range.start < ln.byte_end + 1U && sel_range.end > ln.byte_start) {
+            const std::size_t s0 = std::max(sel_range.start, ln.byte_start);
+            const std::size_t s1 = std::min(sel_range.end, ln.byte_end);
+            const float sx0 = snap_px(
+                inner.x + ctx.atlas.caret_x_for_offset(ln.text, s0 - ln.byte_start, font_size, FontStyle::regular));
+            float raw_x1 =
+                inner.x + ctx.atlas.caret_x_for_offset(ln.text, s1 - ln.byte_start, font_size, FontStyle::regular);
+            if (sel_range.end > ln.byte_end) {
+              raw_x1 += 6.0F;
+            }
+            const float sx1 = snap_px(raw_x1);
+            if (sx1 > sx0 + 0.25F) {
+              sel_lines.push_back(LineSel{
+                  .line_idx = li,
+                  .x0 = sx0,
+                  .x1 = std::max(sx0 + min_px, sx1),
+                  .y0 = snap_px(line_y0),
+                  .y1 = std::max(snap_px(line_y0) + min_px, snap_px(line_y1)),
+              });
+            }
+          }
+        }
+        constexpr float kSelR = 3.0F;
+        for (std::size_t si = 0; si < sel_lines.size(); ++si) {
+          const LineSel& cur = sel_lines[si];
+          if (cur.y1 < inner.y - 2.0F || cur.y0 > inner.y + inner.h + 2.0F) {
+            continue;
+          }
+          float tl = kSelR;
+          float tr = kSelR;
+          float br = kSelR;
+          float bl = kSelR;
+          if (si > 0U && sel_lines[si - 1U].line_idx + 1U == cur.line_idx) {
+            const LineSel& prev = sel_lines[si - 1U];
+            if (prev.x1 > cur.x0 + 0.5F && prev.x0 < cur.x1 - 0.5F) {
+              tl = std::clamp(prev.x0 - cur.x0, 0.0F, kSelR);
+              tr = std::clamp(cur.x1 - prev.x1, 0.0F, kSelR);
+            }
+          }
+          if (si + 1U < sel_lines.size() && cur.line_idx + 1U == sel_lines[si + 1U].line_idx) {
+            const LineSel& next = sel_lines[si + 1U];
+            if (next.x1 > cur.x0 + 0.5F && next.x0 < cur.x1 - 0.5F) {
+              bl = std::clamp(next.x0 - cur.x0, 0.0F, kSelR);
+              br = std::clamp(cur.x1 - next.x1, 0.0F, kSelR);
+            }
+          }
+          ctx.dl.rect_radii(Rect{cur.x0, cur.y0, cur.x1 - cur.x0, cur.y1 - cur.y0}, tl, tr, br, bl, sel_color);
+        }
+      }
+
       for (std::size_t li = 0; li < lines.size(); ++li) {
         const WrappedLine& ln = lines[li];
         const float line_y = origin_y + static_cast<float>(li) * fm.line_height;
         const float baseline_y = line_y + fm.ascent;
         if (line_y + fm.line_height < inner.y - 2.0F || line_y > inner.y + inner.h + 2.0F) {
           continue;
-        }
-
-        // Selection range overlapping this wrapped line
-        if (!sel_range.empty() && sel_range.start < ln.byte_end + 1U && sel_range.end > ln.byte_start) {
-          const std::size_t s0 = std::max(sel_range.start, ln.byte_start);
-          const std::size_t s1 = std::min(sel_range.end, ln.byte_end);
-          const float sx0 =
-              inner.x + ctx.atlas.caret_x_for_offset(ln.text, s0 - ln.byte_start, font_size, FontStyle::regular);
-          float sx1 =
-              inner.x + ctx.atlas.caret_x_for_offset(ln.text, s1 - ln.byte_start, font_size, FontStyle::regular);
-          if (sel_range.end > ln.byte_end) {
-            sx1 += 6.0F;
-          }
-          if (sx1 > sx0) {
-            ctx.dl.rect(Rect{sx0, line_y, sx1 - sx0, fm.line_height}, 3.0F, sel_color);
-          }
         }
 
         ctx.atlas.draw_text_baseline(ctx.dl, inner.x, baseline_y, ln.text, font_size, th.text, FontStyle::regular);

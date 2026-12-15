@@ -2361,6 +2361,147 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(it_code->color.r != Catch::Approx(style.text.r));
     REQUIRE(it_code->color.r != Catch::Approx(style.link.r));
   }
+
+  SECTION("selection merges multi-token code lines into one continuous rect per visual line with joined corners") {
+    const md::Document doc = md::parse(
+        "```cpp\n"
+        "auto series = bridge.snapshot().usage;\n"
+        "std::ranges::sort(series.agents, std::ranges::greater{}, &AgentUsageSummary::total_tokens);\n"
+        "}\n"
+        "```\n");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 540.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const md::LaidBlock& blk = *laid.blocks[0];
+    // Syntax tokenizer emits many runs per line, and line 2 wraps at 540px onto a continuation line.
+    const std::size_t selectable_runs = static_cast<std::size_t>(
+        std::ranges::count_if(blk.runs, [](const md::LaidRun& r) { return r.selectable; }));
+    REQUIRE(selectable_runs > 15U);
+
+    std::vector<float> distinct_y;
+    for (const md::LaidRun& r : blk.runs) {
+      if (!r.selectable) {
+        continue;
+      }
+      if (!std::ranges::any_of(distinct_y, [&](float y) { return std::abs(y - r.box.y) < 0.5F; })) {
+        distinct_y.push_back(r.box.y);
+      }
+    }
+    REQUIRE(distinct_y.size() == 4U);
+
+    auto caret_x = [&measurer](const md::LaidRun& run, std::uint32_t off) {
+      return measurer.advance(std::string_view{run.text}.substr(0U, off), run.pt, run.font);
+    };
+    const auto rects = md::compute_block_selection_rects(
+        blk, 0U, 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    // Exactly 1 merged rect per visual line (line 1, line 2, wrapped continuation, line 3 = 4 lines).
+    REQUIRE(rects.size() == distinct_y.size());
+    // Flush vertical left edge across all 4 touching lines: outer corners rounded, inner left corners 0.
+    REQUIRE(rects.front().tl == Catch::Approx(3.0F));
+    REQUIRE(rects.front().bl == Catch::Approx(0.0F));
+    REQUIRE(rects[1].tl == Catch::Approx(0.0F));
+    REQUIRE(rects[1].bl == Catch::Approx(0.0F));
+    REQUIRE(rects[2].tl == Catch::Approx(0.0F));
+    REQUIRE(rects[2].bl == Catch::Approx(0.0F));
+    REQUIRE(rects.back().tl == Catch::Approx(0.0F));
+    REQUIRE(rects.back().bl == Catch::Approx(3.0F));
+    // Line 1 is narrower than line 2 -> line 1's bottom-right is covered (br == 0) and line 2's exposed top-right rounds.
+    REQUIRE(rects[0].rect.w + 3.0F < rects[1].rect.w);
+    REQUIRE(rects[0].br == Catch::Approx(0.0F));
+    REQUIRE(rects[1].tr == Catch::Approx(3.0F));
+    // Line 3 ("}") is narrower than continuation -> line 3's top-right is covered (tr == 0), bottom-right rounds.
+    REQUIRE(rects.back().tr == Catch::Approx(0.0F));
+    REQUIRE(rects.back().br == Catch::Approx(3.0F));
+    // Touching visual lines share exact Y boundaries (no vertical gaps).
+    for (std::size_t i = 1U; i < rects.size(); ++i) {
+      REQUIRE(rects[i].rect.y == Catch::Approx(rects[i - 1U].rect.y + rects[i - 1U].rect.h).margin(0.01F));
+    }
+
+    // Partial mid-token selection across multiple syntax tokens still merges into 1 smooth rect.
+    const std::string full = md::extract_plain_text(laid, 0U, laid.total_plain_bytes);
+    const std::size_t pos_series = full.find("series");
+    const std::size_t pos_snap = full.find("snapshot");
+    REQUIRE(pos_series != std::string::npos);
+    REQUIRE(pos_snap != std::string::npos);
+    const auto partial = md::compute_block_selection_rects(
+        blk,
+        0U,
+        static_cast<std::uint32_t>(pos_series + 2U),
+        static_cast<std::uint32_t>(pos_snap + 4U),
+        0U,
+        caret_x,
+        3.0F);
+    REQUIRE(partial.size() == 1U);
+    REQUIRE(partial[0].tl == Catch::Approx(3.0F));
+    REQUIRE(partial[0].tr == Catch::Approx(3.0F));
+    REQUIRE(partial[0].br == Catch::Approx(3.0F));
+    REQUIRE(partial[0].bl == Catch::Approx(3.0F));
+  }
+
+  SECTION("selection merges inline code, links, and footnote superscripts at uniform line height and keeps table columns distinct") {
+    const md::Document doc = md::parse(
+        "Press `Ctrl+C` or click [docs](https://example.com) on text[^1].\n\n"
+        "| Component | Latency |\n"
+        "| :--- | ---: |\n"
+        "| HarfBuzz + Inter `tnum` | 0.3ms |\n\n"
+        "[^1]: Footnote.\n");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 640.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 3U);
+
+    // Every selectable run on the single-line paragraph (prose, inline_code, link, footnote_ref, ".") shares line box Y & H.
+    const md::LaidBlock& p_blk = *laid.blocks[0];
+    REQUIRE(p_blk.runs.size() >= 6U);
+    const float line_y = p_blk.runs.front().box.y;
+    const float line_h = p_blk.runs.front().box.h;
+    for (const md::LaidRun& r : p_blk.runs) {
+      REQUIRE(r.box.y == Catch::Approx(line_y));
+      REQUIRE(r.box.h == Catch::Approx(line_h));
+    }
+
+    auto caret_x = [&measurer](const md::LaidRun& run, std::uint32_t off) {
+      return measurer.advance(std::string_view{run.text}.substr(0U, off), run.pt, run.font);
+    };
+    const auto p_rects = md::compute_block_selection_rects(
+        p_blk, laid.block_plain_offset[0], 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    REQUIRE(p_rects.size() == 1U);
+    REQUIRE(p_rects[0].rect.x == Catch::Approx(p_blk.runs.front().box.x));
+    REQUIRE(p_rects[0].rect.x + p_rects[0].rect.w ==
+            Catch::Approx(p_blk.runs.back().box.x + p_blk.runs.back().box.w));
+
+    // Table: cell "HarfBuzz + Inter `tnum`" merges into 1 rect, while "0.3ms" in the next column stays a separate rect.
+    const md::LaidBlock& tbl_blk = *laid.blocks[1];
+    const auto tbl_rects = md::compute_block_selection_rects(
+        tbl_blk, laid.block_plain_offset[1], 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    // 2 header cells + 2 body cells = 4 distinct cell rects (never merged across '\t', merged inside cell 0).
+    REQUIRE(tbl_rects.size() == 4U);
+  }
+
+  SECTION("merged inline prose runs use whole-string advance so tracked fonts leave zero gap before inline code") {
+    struct NegativeTrackingMeasurer final : TextMeasurer {
+      FontMetrics metrics(float pt, FontStyle) override {
+        return FontMetrics{.ascent = pt * 0.80F, .descent = pt * 0.20F, .line_height = pt * 1.40F};
+      }
+      float advance(std::string_view utf8, float pt, FontStyle style) override {
+        if (utf8.empty()) {
+          return 0.0F;
+        }
+        const float per_char = pt * 0.55F;
+        // Simulate Inter negative tracking applied between adjacent glyphs inside a single shaped run.
+        const float tracking = (style == FontStyle::mono) ? 0.0F : (-0.15F * static_cast<float>(utf8.size() - 1U));
+        return std::max(0.0F, static_cast<float>(utf8.size()) * per_char + tracking);
+      }
+    };
+
+    NegativeTrackingMeasurer tracked_measurer;
+    md::BlockLayoutCache local_cache{64U};
+    const md::Document doc = md::parse("Select any Markdown text across messages and press `Ctrl+C` to copy.");
+    const md::DocLayout laid = md::layout_markdown(doc, style, 720.0F, tracked_measurer, local_cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& runs = laid.blocks[0]->runs;
+    REQUIRE(runs.size() == 3U);
+    // Run 0 ("Select ... press ") width matches whole-string advance, not the inflated sum of word/space atoms.
+    REQUIRE(runs[0].box.w == Catch::Approx(tracked_measurer.advance(runs[0].text, runs[0].pt, runs[0].font)));
+    REQUIRE(runs[1].box.x == Catch::Approx(runs[0].box.x + runs[0].box.w));
+  }
 }
 
 TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invalid or unknown inputs",

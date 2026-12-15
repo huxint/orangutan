@@ -313,42 +313,51 @@ void draw_run_with_reveal(UiCtx& ctx,
   return doc_off + best_run->plain_begin + clamped;
 }
 
-void draw_run_selection_highlight(UiCtx& ctx,
-                                  const LaidRun& run,
-                                  float ox,
-                                  float oy,
-                                  std::uint32_t doc_off,
-                                  const TextSelection& sel,
-                                  const MarkdownStyle& style) {
-  if (!run.selectable || run.plain_end <= run.plain_begin || !sel.has_selection()) {
+void draw_block_selection_highlights(UiCtx& ctx,
+                                     const LaidBlock& blk,
+                                     float ox,
+                                     float oy,
+                                     std::uint32_t doc_off,
+                                     const TextSelection& sel,
+                                     const MarkdownStyle& style,
+                                     std::uint8_t scroll_group,
+                                     const Rect& clip) {
+  if (!sel.has_selection()) {
     return;
   }
-  const std::uint32_t r0 = doc_off + run.plain_begin;
-  const std::uint32_t r1 = doc_off + run.plain_end;
-  const std::uint32_t s0 = std::max(r0, sel.start());
-  const std::uint32_t s1 = std::min(r1, sel.end());
-  if (s0 >= s1) {
+  const float min_local_y = (clip.y - oy) - 64.0F;
+  const float max_local_y = (clip.y + clip.h - oy) + 64.0F;
+  const auto rects = compute_block_selection_rects(
+      blk,
+      doc_off,
+      sel.start(),
+      sel.end(),
+      scroll_group,
+      [&ctx](const LaidRun& run, std::uint32_t local_off) {
+        return ctx.atlas.caret_x_for_offset(run.text, local_off, run.pt, run.font);
+      },
+      3.0F,
+      min_local_y,
+      max_local_y);
+  if (rects.empty()) {
     return;
   }
-  float x0 = 0.0F;
-  float x1 = 0.0F;
-  if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
-    const float span = static_cast<float>(std::max<std::uint32_t>(1U, r1 - r0));
-    const float t0 = static_cast<float>(s0 - r0) / span;
-    const float t1 = static_cast<float>(s1 - r0) / span;
-    x0 = ox + run.box.x + run.box.w * t0;
-    x1 = ox + run.box.x + run.box.w * t1;
-  } else {
-    const float pad_x = run_text_pad_x(run.role);
-    const float text_x = ox + run.box.x + pad_x;
-    x0 = text_x + ctx.atlas.caret_x_for_offset(run.text, s0 - r0, run.pt, run.font);
-    x1 = text_x + ctx.atlas.caret_x_for_offset(run.text, s1 - r0, run.pt, run.font);
-  }
-  if (x1 <= x0 + 0.25F) {
-    return;
-  }
+
   const Color hi = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.28F} : ctx.theme.selection;
-  ctx.dl.rect(Rect{x0, oy + run.box.y, x1 - x0, run.box.h}, 3.0F, hi);
+  const float dpr = std::max(ctx.dl.dpr(), 0.5F);
+  const float min_px = 1.0F / dpr;
+  const auto snap_px = [dpr](float v) noexcept -> float { return std::round(v * dpr) / dpr; };
+  for (const SelectionHighlightRect& s : rects) {
+    // Parenthesize (y + h) before adding oy so touching lines share bit-identical snapped boundaries.
+    const float x0 = snap_px(ox + s.rect.x);
+    const float y0 = snap_px(oy + s.rect.y);
+    const float x1 = std::max(x0 + min_px, snap_px(ox + (s.rect.x + s.rect.w)));
+    const float y1 = std::max(y0 + min_px, snap_px(oy + (s.rect.y + s.rect.h)));
+    if (y1 < clip.y - 4.0F || y0 > clip.y + clip.h + 4.0F) {
+      continue;
+    }
+    ctx.dl.rect_radii(Rect{x0, y0, x1 - x0, y1 - y0}, s.tl, s.tr, s.br, s.bl, hi);
+  }
 }
 
 [[nodiscard]] bool pointer_over_button_action(const DocLayout& layout,
@@ -619,6 +628,10 @@ float paint_markdown(UiCtx& ctx,
         }
         draw_decor(ctx, d, x - scroll_x, by, style, layout.block_plain_offset[bi], options.reveal);
       }
+      if (draw_sel) {
+        draw_block_selection_highlights(
+            ctx, blk, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style, 1U, ctx.current_clip());
+      }
       for (const auto& run : blk.runs) {
         if (run.scroll_group != 1U) {
           continue;
@@ -628,9 +641,6 @@ float paint_markdown(UiCtx& ctx,
           continue;
         }
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-        if (draw_sel) {
-          draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
-        }
         if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
           continue;
         }
@@ -687,6 +697,10 @@ float paint_markdown(UiCtx& ctx,
     }
 
     // Standard runs (scroll_group == 0)
+    if (draw_sel) {
+      draw_block_selection_highlights(
+          ctx, blk, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style, 0U, clip);
+    }
     for (const auto& run : blk.runs) {
       if (run.scroll_group != 0U) {
         continue;
@@ -696,9 +710,6 @@ float paint_markdown(UiCtx& ctx,
         continue;
       }
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-      if (draw_sel) {
-        draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
-      }
       if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
         continue;
       }

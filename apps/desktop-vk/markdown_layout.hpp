@@ -259,10 +259,32 @@ struct LayoutOptions {
                                                            float avail_width,
                                                            bool allow_overflow);
 
+/// Merged visual-line selection highlight rectangle with per-corner radii in block-local coordinates.
+struct SelectionHighlightRect {
+  Rect rect{};
+  float tl{0.0F};
+  float tr{0.0F};
+  float br{0.0F};
+  float bl{0.0F};
+};
+
 /// Pure helper: extract flat plain text over `[begin, end)` in document plain-text coordinates.
 [[nodiscard]] std::string extract_plain_text(const DocLayout& layout, std::uint32_t begin, std::uint32_t end);
 
 /// Pure helper: return UTF-8 word boundaries `[start, end)` around `byte_offset` for double-click selection.
 [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, std::uint32_t byte_offset) noexcept;
+
+/// Pure helper: merge selected runs in `block` (for `scroll_group`) into continuous visual-line highlight rects.
+/// `caret_x_fn(run, local_byte_offset)` is invoked only when a selection endpoint falls strictly inside a non-anchor run.
+[[nodiscard]] std::vector<SelectionHighlightRect>
+compute_block_selection_rects(const LaidBlock& block,
+                              std::uint32_t doc_plain_offset,
+                              std::uint32_t sel_start,
+                              std::uint32_t sel_end,
+                              std::uint8_t scroll_group,
+                              const std::function<float(const LaidRun&, std::uint32_t)>& caret_x_fn,
+                              float corner_radius = 3.0F,
+                              float min_local_y = -1e9F,
+                              float max_local_y = 1e9F);
 
 }  // namespace orangutan::vkui::md
