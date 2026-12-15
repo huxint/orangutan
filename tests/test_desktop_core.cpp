@@ -2289,10 +2289,11 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
   }
 
-  SECTION("inline code scales harmoniously, centers ascenders/descenders symmetrically, and uses neutral ink") {
+  SECTION("inline code renders background-free in distinctive monospace ink flush with line rhythm") {
     const md::Document doc = md::parse("Hooked live `provider_response` and `tnum` events.");
     const md::DocLayout laid = md::layout_markdown(doc, style, 520.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 1U);
+    REQUIRE(laid.blocks[0]->decor.empty());
     const auto& runs = laid.blocks[0]->runs;
     const auto it_prose = std::ranges::find_if(runs, [](const md::LaidRun& r) { return r.role == md::RunRole::text; });
     const auto it_code = std::ranges::find_if(runs, [](const md::LaidRun& r) {
@@ -2300,18 +2301,16 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     });
     REQUIRE(it_prose != runs.end());
     REQUIRE(it_code != runs.end());
-    // Proportional monospace sizing (~85.5% of surrounding body text) avoids visually oversized chips.
-    REQUIRE(it_code->pt < it_prose->pt * 0.88F);
-    REQUIRE(it_code->pt > it_prose->pt * 0.82F);
-    // Chip box stays strictly inside the surrounding line height with balanced clearance above & below baseline.
-    REQUIRE(it_code->box.y >= it_prose->box.y);
-    REQUIRE(it_code->box.y + it_code->box.h <= it_prose->box.y + it_prose->box.h);
-    const float below_baseline = (it_code->box.y + it_code->box.h) - it_code->baseline;
-    REQUIRE(below_baseline >= it_code->pt * 0.40F);
-    // Crisp neutral ink (matches syntax.plain, not link blue).
-    REQUIRE(it_code->color.r == Catch::Approx(style.syntax.plain.r));
-    REQUIRE(it_code->color.g == Catch::Approx(style.syntax.plain.g));
-    REQUIRE(it_code->color.b == Catch::Approx(style.syntax.plain.b));
+    // Exact font-size parity with surrounding text and zero horizontal pill padding.
+    REQUIRE(it_code->pt == Catch::Approx(it_prose->pt));
+    REQUIRE(it_code->box.w == Catch::Approx(measurer.advance("provider_response", it_code->pt, FontStyle::mono)));
+    // Seamless line-height box matching surrounding prose for clean drag-selection highlighting.
+    REQUIRE(it_code->box.y == Catch::Approx(it_prose->box.y));
+    REQUIRE(it_code->box.h == Catch::Approx(it_prose->box.h));
+    // Distinct accent-colored code ink (separate from both body charcoal and link blue).
+    REQUIRE(it_code->color.r == Catch::Approx(style.inline_code_fg.r));
+    REQUIRE(it_code->color.r != Catch::Approx(style.text.r));
+    REQUIRE(it_code->color.r != Catch::Approx(style.link.r));
   }
 }
 
@@ -3568,7 +3567,7 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     REQUIRE(s1.style_hash() != s6.style_hash());
 
     md::MarkdownStyle s7 = s1;
-    s7.inline_code_bg = hex(0x778899);
+    s7.inline_code_fg = hex(0x778899);
     REQUIRE(s1.style_hash() != s7.style_hash());
   }
 }

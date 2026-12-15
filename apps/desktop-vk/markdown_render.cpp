@@ -203,9 +203,6 @@ void draw_math_glyphs(UiCtx& ctx,
 }
 
 [[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
-  if (role == RunRole::inline_code) {
-    return kInlineCodePadX;
-  }
   if (role == RunRole::footnote_ref) {
     return kFootnoteRefPadX;
   }
@@ -631,11 +628,6 @@ float paint_markdown(UiCtx& ctx,
           continue;
         }
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-        if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
-          ctx.dl.rect(r, 4.5F, run.bg.with_alpha(run.bg.a * decor_a));
-        } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
-          ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
-        }
         if (draw_sel) {
           draw_run_selection_highlight(ctx, run, x - scroll_x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
         }
@@ -704,11 +696,6 @@ float paint_markdown(UiCtx& ctx,
         continue;
       }
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
-      if (run.role == RunRole::inline_code && run.bg.a > 0.005F && decor_a > 0.002F) {
-        ctx.dl.rect(r, 4.5F, run.bg.with_alpha(run.bg.a * decor_a));
-      } else if (run.role == RunRole::footnote_ref && run.bg.a > 0.005F && decor_a > 0.002F) {
-        ctx.dl.rect(r, 3.0F, run.bg.with_alpha(run.bg.a * decor_a));
-      }
       if (draw_sel) {
         draw_run_selection_highlight(ctx, run, x, by, layout.block_plain_offset[bi], *ctx.text_selection, style);
       }

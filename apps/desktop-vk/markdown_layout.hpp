@@ -20,7 +20,6 @@ namespace orangutan::vkui::md {
 
 using TextMeasurer = orangutan::vkui::TextMeasurer;
 
-inline constexpr float kInlineCodePadX = 5.0F;
 inline constexpr float kFootnoteRefPadX = 2.0F;
 
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
@@ -42,7 +41,6 @@ struct MarkdownStyle {
   Color muted{};
   Color link{};
   Color accent{};
-  Color inline_code_bg{};
   Color inline_code_fg{};
   Color code_bg{};
   Color rule_color{};
@@ -103,7 +101,6 @@ struct LaidRun {
   FontStyle font{FontStyle::regular};
   RunRole role{RunRole::text};
   Color color{};
-  Color bg{};                   ///< Optional soft borderless highlight (inline_code).
   std::string text{};
   std::string url{};            ///< Link target or footnote label.
   std::uint32_t plain_begin{0};

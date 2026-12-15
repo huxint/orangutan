@@ -378,11 +378,6 @@ void append_broken_chunks(TextMeasurer& measurer,
   }
 }
 
-[[nodiscard]] constexpr float inline_code_font_size(float surrounding_pt) noexcept {
-  const float scaled = surrounding_pt * 0.855F;
-  return scaled < 10.5F ? 10.5F : scaled;
-}
-
 [[nodiscard]] std::vector<FlowAtom> tokenize_inlines(TextMeasurer& measurer,
                                                      std::span<const InlineSpan> spans,
                                                      const MarkdownStyle& md_style,
@@ -390,7 +385,6 @@ void append_broken_chunks(TextMeasurer& measurer,
                                                      FontStyle base_style,
                                                      float max_width) {
   std::vector<FlowAtom> atoms;
-  const float code_pt = inline_code_font_size(font_size);
   const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
 
   for (const InlineSpan& span : spans) {
@@ -452,27 +446,27 @@ void append_broken_chunks(TextMeasurer& measurer,
     }
 
     if (span.kind == InlineKind::inline_code) {
-      const float tw = measurer.advance(span.text, code_pt, FontStyle::mono);
-      if (tw + kInlineCodePadX * 2.0F <= max_width) {
+      const float tw = measurer.advance(span.text, font_size, FontStyle::mono);
+      if (tw <= max_width) {
         atoms.push_back(FlowAtom{
             .kind = InlineKind::inline_code,
             .style = FontStyle::mono,
-            .font_size = code_pt,
+            .font_size = font_size,
             .text = span.text,
             .url = span.url,
-            .width = tw + kInlineCodePadX * 2.0F,
-            .pad_x = kInlineCodePadX,
+            .width = tw,
+            .pad_x = 0.0F,
         });
       } else {
         append_broken_chunks(measurer,
                              atoms,
                              InlineKind::inline_code,
                              FontStyle::mono,
-                             code_pt,
+                             font_size,
                              span.text,
                              span.url,
                              max_width,
-                             kInlineCodePadX);
+                             0.0F);
       }
       continue;
     }
@@ -668,7 +662,6 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
                                               const MarkdownStyle& md_style,
                                               float font_size,
                                               FontStyle base_style) {
-  const float code_pt = inline_code_font_size(font_size);
   const float fn_pt = std::max(type::meta - 1.0F, font_size * 0.78F);
   float max_w = 0.0F;
   float cur_w = 0.0F;
@@ -692,7 +685,7 @@ void trim_trailing_space(TextMeasurer& measurer, FlowLine& line) {
     }
 
     if (span.kind == InlineKind::inline_code) {
-      cur_w += measurer.advance(span.text, code_pt, FontStyle::mono) + kInlineCodePadX * 2.0F;
+      cur_w += measurer.advance(span.text, font_size, FontStyle::mono);
     } else {
       cur_w += measurer.advance(span.text, font_size, font_style_for(span.kind, base_style));
     }
@@ -735,8 +728,6 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
 
   const FontMetrics base_m = measurer.metrics(font_size, base_style);
   const float base_lh = std::max(base_m.line_height, font_size * 1.56F);
-  const float code_pt = inline_code_font_size(font_size);
-  const FontMetrics code_m = measurer.metrics(code_pt, FontStyle::mono);
 
   float cur_y = origin_y;
   float max_line_w = 0.0F;
@@ -787,22 +778,14 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::inline_code) {
-        // Optically balanced vertical bounds: clear ascenders above and descenders/underscores below without crowding adjacent lines.
-        const float above_base = code_m.cap_height + std::max(2.6F, run.font_size * 0.24F);
-        const float below_base =
-            std::max(code_m.descent * 0.85F, run.font_size * 0.22F) + std::max(2.2F, run.font_size * 0.20F);
-        const float chip_h = above_base + below_base;
-        const float chip_y = baseline_y - above_base;
-        const Color chip_bg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : md_style.inline_code_bg;
-        const Color chip_fg = md_style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.96F} : md_style.inline_code_fg;
+        // Pure typographic inline code: zero background box, zero pill padding, distinctive monospace ink directly on canvas.
         out.runs.push_back(LaidRun{
-            .box = Rect{rx, chip_y, run.width, chip_h},
+            .box = Rect{rx, cur_y, run.width, line.height},
             .baseline = baseline_y,
             .pt = run.font_size,
             .font = run.style,
             .role = RunRole::inline_code,
-            .color = chip_fg,
-            .bg = chip_bg,
+            .color = md_style.inline_code_fg,
             .text = run.text,
             .plain_begin = p_begin,
             .plain_end = p_end,
@@ -821,7 +804,6 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .font = run.style,
             .role = RunRole::footnote_ref,
             .color = md_style.link,
-            .bg = Color{0, 0, 0, 0},
             .text = run.text,
             .url = run.url,
             .plain_begin = p_begin,
@@ -2151,7 +2133,6 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_color(muted);
   h.mix_color(link);
   h.mix_color(accent);
-  h.mix_color(inline_code_bg);
   h.mix_color(inline_code_fg);
   h.mix_color(code_bg);
   h.mix_color(rule_color);
@@ -2189,8 +2170,7 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .muted = theme.muted,
       .link = theme.link,
       .accent = theme.accent,
-      .inline_code_bg = theme.inline_code_bg,
-      .inline_code_fg = theme.syntax.plain,
+      .inline_code_fg = theme.dark ? hex(0xF08AA4) : hex(0xB83254),
       .code_bg = theme.code_bg,
       .rule_color = theme.line,
       .bullet_accent = lerp_color(theme.muted, theme.text, 0.15F),
@@ -2219,8 +2199,7 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .muted = hex(0xFFFFFF, 0.78F),
       .link = hex(0xFFFFFF, 0.96F),
       .accent = hex(0xFFFFFF, 0.78F),
-      .inline_code_bg = Color{1.0F, 1.0F, 1.0F, 0.16F},
-      .inline_code_fg = Color{1.0F, 1.0F, 1.0F, 0.96F},
+      .inline_code_fg = hex(0xFFE8C4),
       .code_bg = hex(0x111528, 0.30F),
       .rule_color = hex(0xFFFFFF, 0.28F),
       .bullet_accent = hex(0xFFFFFF, 0.80F),

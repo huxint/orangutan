@@ -414,7 +414,6 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
       .code_bg = lerp_color(a.code_bg, b.code_bg, u),
       .code_header = lerp_color(a.code_header, b.code_header, u),
       .code_border = lerp_color(a.code_border, b.code_border, u),
-      .inline_code_bg = lerp_color(a.inline_code_bg, b.inline_code_bg, u),
       .syntax = lerp_syntax_palette(a.syntax, b.syntax, u),
       .chart_colors = charts,
       .chart_hatch_stripe = lerp_color(a.chart_hatch_stripe, b.chart_hatch_stripe, u),
