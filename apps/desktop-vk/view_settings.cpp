@@ -225,7 +225,7 @@ void draw_theme_mode_tile(UiCtx& ctx,
     ctx.dl.divider(cx, win.y + 9.0F, cw - 1.0F, pt.line_soft, 1.0F);
     ctx.dl.rect(Rect{cx + 4.0F, win.y + 13.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 8.0F}, 3.5F, pt.bubble_agent);
     const float uw = std::max(6.0F, std::min(30.0F, cw - 12.0F));
-    ctx.dl.rect(Rect{cx + cw - uw - 4.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user);
+    ctx.dl.rect(Rect{cx + cw - uw - 4.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user, pt.bubble_user_border, 1.0F);
     ctx.dl.rect(Rect{cx + 4.0F, win.y + win.h - 9.5F, std::max(8.0F, cw - 8.0F), 5.5F}, 2.5F, pt.panel, pt.line, 1.0F);
   };
 

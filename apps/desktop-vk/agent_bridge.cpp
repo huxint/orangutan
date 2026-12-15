@@ -3002,8 +3002,8 @@ void AgentBridge::seed_showcase_state() {
   };
   impl_->state.waiting_agent_banner = "Pebble is waiting for an answer";
 
-  // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Agenda Turn, Peer Exchange,
-  //    Routine Trigger, and Live Parallel Run Tree)
+  // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Unified Non-Merged
+  //    Invocations: Audit, A -> B Peer Messages, Routine Trigger, and Live Parallel Run Tree)
   ParallelRunView showcase_run = make_showcase_parallel_run(impl_->state.pending_approval);
   const std::string showcase_run_phase = showcase_run.phase;
   const std::string showcase_run_title = showcase_run.title;
@@ -3028,63 +3028,50 @@ void AgentBridge::seed_showcase_state() {
           .latency_ms = 1180U,
           .tool_name = "WorkspaceAudit",
           .tool_summary = "16/16 suites green · 0 validation warnings · 68 MB RSS",
-          .turns_count = 1U,
           .status = "done",
       },
       ChatMessage{
           .id = "m-peer-1",
           .is_user = false,
           .speaker = CompanionId::oran,
-          .text = "Exchanged 3 messages with Scout on hatched coding-thread metrics and SSBO headroom.",
+          .text = "Before we merge the Usage chart, verify whether hatched coding-thread bars blow past "
+                  "the 16k UiInstance SSBO cap on 84 stacked buckets.",
           .streaming = false,
-          .kind = ChatItemKind::peer_exchange,
-          .timestamp_label = "10:58 PM",
+          .kind = ChatItemKind::peer_message,
+          .timestamp_label = "10:57 PM",
           .peer_from = CompanionId::oran,
           .peer_to = CompanionId::scout,
-          .time_range = "10:57 - 10:58 PM",
-          .exchange_entries =
-              {
-                  PeerExchangeEntry{
-                      .from = CompanionId::oran,
-                      .to = CompanionId::scout,
-                      .timestamp_label = "10:57 PM",
-                      .text = "Before we merge the Usage chart, verify whether hatched coding-thread bars blow past "
-                              "the 16k UiInstance SSBO cap on 84 stacked buckets.",
-                      .original_text = "合并 Usage 图表前，先核实 84 根堆叠斜纹柱会不会撞到 16k UiInstance 上限。",
-                  },
-                  PeerExchangeEntry{
-                      .from = CompanionId::scout,
-                      .to = CompanionId::oran,
-                      .timestamp_label = "10:58 PM",
-                      .text = "Measured worst case: 84 buckets × 6 agents × 2 layers + sparklines + markdown = 9,420 "
-                              "instances. Dynamic SSBO growth to 65,536 keeps 6.9× headroom at 1.4ms frame time.",
-                      .original_text = "最坏情况 9,420 个实例；动态扩容至 65,536 后留有 6.9 倍余量，单帧 1.4ms。",
-                  },
-                  PeerExchangeEntry{
-                      .from = CompanionId::oran,
-                      .to = CompanionId::scout,
-                      .timestamp_label = "10:58 PM",
-                      .text = "Great. Pin the prompt-cache breakpoint above the tool catalogue too so cache hit stays "
-                              "≥ 99% across coding sub-threads.",
-                      .original_text = "好，把 prompt-cache 断点也钉在工具表上方，确保命中率保持在 99% 以上。",
-                  },
-              },
-          .turns_count = 3U,
+          .tool_name = "SendMessage",
+          .tool_summary = "Verify hatched coding-thread bars vs 16k UiInstance SSBO cap",
+          .status = "done",
+      },
+      ChatMessage{
+          .id = "m-peer-2",
+          .is_user = false,
+          .speaker = CompanionId::scout,
+          .text = "Measured worst case: 84 buckets × 6 agents × 2 layers + sparklines + markdown = 9,420 "
+                  "instances. Dynamic SSBO growth to 65,536 keeps 6.9× headroom at 1.4ms frame time.",
+          .streaming = false,
+          .kind = ChatItemKind::peer_message,
+          .timestamp_label = "10:58 PM",
+          .peer_from = CompanionId::scout,
+          .peer_to = CompanionId::oran,
+          .tool_name = "SendMessage",
+          .tool_summary = "9,420 worst-case instances · 6.9× headroom at 1.4ms frame time",
           .status = "done",
       },
       ChatMessage{
           .id = "m-routine-1",
           .is_user = false,
           .speaker = CompanionId::pip,
-          .text = "Vulkan shader build & validation check passed twice with zero warnings.",
+          .text = "Scheduled Vulkan shader build and KHRONOS validation pass completed with zero warnings.",
           .streaming = false,
           .kind = ChatItemKind::routine_trigger,
           .timestamp_label = "11:30 AM",
           .date_group = "Today",
-          .time_range = "09:00 - 11:30 AM",
-          .tool_name = "Vulkan build & validation check",
+          .latency_ms = 2400U,
+          .tool_name = "Vulkan build & validation",
           .tool_summary = "xmake build -j4 orangutan-desktop · VK_LAYER_KHRONOS_validation clean",
-          .turns_count = 2U,
           .status = "done",
       },
       ChatMessage{
@@ -3253,20 +3240,20 @@ void AgentBridge::seed_showcase_state() {
           .ctx_used_tokens = 311100U,
           .ctx_limit_tokens = 1'000'000U,
           .cache_hit_pct = 99.2,
-          .turns_count = 1U,
+          .tool_name = "CI Workflow Scan",
+          .tool_summary = "7-day build cache hit ratio & workflow duration audit",
           .status = "done",
       },
       ChatMessage{
           .id = "ci-2",
           .is_user = false,
           .speaker = CompanionId::pip,
-          .text = "Hourly CI cost check completed.",
+          .text = "Scheduled hourly CI cost check completed with spend within daily target.",
           .kind = ChatItemKind::routine_trigger,
           .timestamp_label = "03:00 AM",
           .date_group = "Thu, Dec 10",
-          .time_range = "12:00 - 3:00 AM",
           .tool_name = "CI Spend Audit",
-          .turns_count = 2U,
+          .tool_summary = "Daily spend $11.09 · workflow duration -40%",
           .status = "done",
       },
       ChatMessage{

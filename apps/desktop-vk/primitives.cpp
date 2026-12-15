@@ -728,11 +728,11 @@ void DrawList::progress_ring(float cx,
   }
 }
 
-void DrawList::icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w) {
+void DrawList::icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w, bool filled) {
   if (size <= 0.0F || color.a <= 0.001F) {
     return;
   }
-  const float s = (stroke_w > 0.0F) ? stroke_w : std::clamp(size * (1.75F / 24.0F), 1.35F, 2.2F);
+  const float s = (stroke_w > 0.0F) ? stroke_w : std::clamp(size * (1.85F / 24.0F), 1.05F, 2.15F);
   const float half = size * 0.5F;
 
   UiInstance inst{};
@@ -742,7 +742,7 @@ void DrawList::icon(IconKind kind, float cx, float cy, float size, Color color, 
   inst.rect[3] = size * dpr_;
   fill_rgba(inst.color, color);
   inst.params[0] = 10.0F;
-  inst.params[1] = s * dpr_;
+  inst.params[1] = (filled ? -s : s) * dpr_;
   inst.params[2] = static_cast<float>(canonical_icon_id(kind));
   inst.params[3] = 1.0F;
   emit(inst);

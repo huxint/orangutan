@@ -386,6 +386,7 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
       .scrollbar_hover = lerp_color(a.scrollbar_hover, b.scrollbar_hover, u),
       .bubble_agent = lerp_color(a.bubble_agent, b.bubble_agent, u),
       .bubble_user = lerp_color(a.bubble_user, b.bubble_user, u),
+      .bubble_user_border = lerp_color(a.bubble_user_border, b.bubble_user_border, u),
       .bubble_quote = lerp_color(a.bubble_quote, b.bubble_quote, u),
       .bubble_user_text = lerp_color(a.bubble_user_text, b.bubble_user_text, u),
       .text = lerp_color(a.text, b.text, u),

@@ -172,6 +172,7 @@ struct Theme {
   // Conversation bubbles
   Color bubble_agent{};
   Color bubble_user{};
+  Color bubble_user_border{};
   Color bubble_quote{};
   Color bubble_user_text{};
 
@@ -242,9 +243,10 @@ struct Theme {
       .scrollbar = hex(0x7B8499, 0.32F),
       .scrollbar_hover = hex(0x495268, 0.54F),
       .bubble_agent = hex(0xF5F7FB),
-      .bubble_user = hex(0x5B69E2),
+      .bubble_user = hex(0xEFF2FA),
+      .bubble_user_border = hex(0xDFE5F4),
       .bubble_quote = hex(0xEAEFF8),
-      .bubble_user_text = hex(0xFFFFFF),
+      .bubble_user_text = hex(0x141822),
       .text = hex(0x141822),
       .subtext = hex(0x475066),
       .muted = hex(0x69738A),
@@ -319,9 +321,10 @@ struct Theme {
       .scrollbar = hex(0x828CA6, 0.30F),
       .scrollbar_hover = hex(0xB6BFD4, 0.52F),
       .bubble_agent = hex(0x1A202F),
-      .bubble_user = hex(0x5C6AE2),
+      .bubble_user = hex(0x1C2236),
+      .bubble_user_border = hex(0x2B3452),
       .bubble_quote = hex(0x252C40),
-      .bubble_user_text = hex(0xFFFFFF),
+      .bubble_user_text = hex(0xEEF1F8),
       .text = hex(0xEEF1F8),
       .subtext = hex(0xB4BCD0),
       .muted = hex(0x818BA4),

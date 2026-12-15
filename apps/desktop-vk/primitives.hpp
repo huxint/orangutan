@@ -242,8 +242,8 @@ public:
   void
   progress_ring(float cx, float cy, float radius, float progress, float thickness, Color track_color, Color fill_color);
 
-  // Unified optically-balanced SDF vector icon renderer (uniform ~1.55px stroke at 16px)
-  void icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w = 0.0F);
+  // Unified optically-balanced SDF vector icon renderer (uniform ~1.85/24 optical stroke, optional filled variant)
+  void icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w = 0.0F, bool filled = false);
 
   void set_dark_surface(bool dark) noexcept {
     dark_surface_ = dark;

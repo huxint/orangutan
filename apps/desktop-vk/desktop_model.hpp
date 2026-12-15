@@ -25,7 +25,7 @@ enum class ConversationKind : std::uint8_t {
 enum class ChatItemKind : std::uint8_t {
   message = 0,
   agenda_turn,
-  peer_exchange,
+  peer_message,
   routine_trigger,
   tool_trace,
   parallel_run,
@@ -91,15 +91,6 @@ struct MessageReaction {
   std::string key{};  // e.g. "thumbs_up", "heart", "laugh", "sparkles"
   std::uint32_t count{0};
   bool user_reacted{false};
-};
-
-/// Single message inside an expandable agent-to-agent peer exchange.
-struct PeerExchangeEntry {
-  CompanionId from{CompanionId::oran};
-  CompanionId to{CompanionId::scout};
-  std::string timestamp_label{};
-  std::string text{};
-  std::string original_text{};
 };
 
 /// Blocking permission approval request awaiting user confirmation.
@@ -168,8 +159,8 @@ struct ParallelRunView {
   std::vector<std::string> answer_points{};
 };
 
-/// Timeline entry covering user/agent messages, agenda turns, peer exchanges,
-/// routine triggers, tool execution traces, and parallel runs.
+/// Timeline entry covering user/agent messages, agenda turns, direct peer
+/// message calls (A -> B), routine triggers, tool traces, and parallel runs.
 struct ChatMessage {
   std::string id{};
   bool is_user{false};
@@ -194,8 +185,6 @@ struct ChatMessage {
 
   CompanionId peer_from{CompanionId::oran};
   CompanionId peer_to{CompanionId::scout};
-  std::string time_range{};
-  std::vector<PeerExchangeEntry> exchange_entries{};
 
   std::string tool_name{};
   std::string tool_summary{};

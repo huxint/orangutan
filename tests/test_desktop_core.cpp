@@ -2259,8 +2259,9 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
                                       [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::circle; }));
 
     // Open booktabs table expands flush across the reading column (zero right dead space), emits clean horizontal
-    // row hairlines only, places a single in-block hover Copy action above the header row without overflowing upward
-    // or overlapping header text (no TSV action), and right-aligns numeric column 1.
+    // row hairlines (header midrule + interior row rules + subtle closing bottom rule), places a single in-block
+    // hover Copy action above the header row without overflowing upward or overlapping header text, and right-aligns
+    // numeric column 1.
     const auto& tbl_blk = *laid.blocks[4];
     REQUIRE(tbl_blk.width == Catch::Approx(420.0F).margin(1.0F));
     REQUIRE(std::ranges::none_of(tbl_blk.decor, [](const md::LaidDecor& d) {
@@ -2268,7 +2269,9 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     }));
     REQUIRE(std::ranges::count_if(tbl_blk.decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::divider;
-    }) == 2);
+    }) == 3);
+    REQUIRE(tbl_blk.decor.back().kind == md::LaidDecor::Kind::divider);
+    REQUIRE(tbl_blk.decor.back().rect.y == Catch::Approx(tbl_blk.height - 1.0F).margin(0.5F));
     REQUIRE(tbl_blk.actions.size() == 1U);
     const auto& tbl_copy = tbl_blk.actions.front();
     REQUIRE(tbl_copy.kind == md::LaidAction::Kind::copy_table_md);
@@ -2287,6 +2290,52 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(tbl_copy.rect.y + tbl_copy.rect.h <= it_hdr->box.y);
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(420.0F).margin(1.5F));
     REQUIRE(it_num->box.x + it_num->box.w == Catch::Approx(it_hdr->box.x + it_hdr->box.w).margin(1.0F));
+  }
+
+  SECTION("footnote references glue cleanly to preceding words and trailing punctuation without orphan wraps") {
+    // FixedAdvanceMeasurer uses ~0.55*pt per char -> at 14pt, 1 char ~= 7.7px.
+    // Pick a width where "copy clean text" fits on line 1, but "copy clean text[1]." overflows so "text[1]." wraps together.
+    const md::Document doc = md::parse("Press Ctrl+C to copy clean text[^1].\n\n[^1]: Tab-separated.");
+    const float w_without_fn = measurer.advance("Press Ctrl+C to copy clean text", style.base_font_size, FontStyle::regular);
+    const md::DocLayout laid = md::layout_markdown(doc, style, w_without_fn + 2.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 2U);
+    const auto& p_runs = laid.blocks[0]->runs;
+    const auto it_fn = std::ranges::find_if(p_runs, [](const md::LaidRun& r) { return r.role == md::RunRole::footnote_ref; });
+    const auto it_dot = std::ranges::find_if(p_runs, [](const md::LaidRun& r) { return r.text == "."; });
+    REQUIRE(it_fn != p_runs.end());
+    REQUIRE(it_dot != p_runs.end());
+    // Footnote ref and trailing period stay on the same line as the preceding word ("text"), never orphaned at x == 0.
+    REQUIRE(it_fn->box.x > 0.5F);
+    REQUIRE(std::abs(it_dot->baseline - it_fn->baseline) < style.base_font_size);
+    REQUIRE(it_dot->box.x == Catch::Approx(it_fn->box.x + it_fn->box.w).margin(0.5F));
+    // Footnote width adds leading hair-space only (no trailing gap before period).
+    const float fn_adv = measurer.advance(it_fn->text, it_fn->pt, it_fn->font);
+    REQUIRE(it_fn->box.w == Catch::Approx(fn_adv + md::kFootnoteRefPadX).margin(0.1F));
+  }
+
+  SECTION("headings bind tightly to following content and soft-mist user bubble styles preserve contrast") {
+    const md::Document h_doc = md::parse("### Section Title\n\nBody paragraph.\n\n| A | B |\n| :--- | :--- |\n| 1 | 2 |\n");
+    const md::DocLayout h_laid = md::layout_markdown(h_doc, style, 420.0F, measurer, cache);
+    REQUIRE(h_laid.blocks.size() == 3U);
+    const float gap_after_heading = h_laid.block_y[1] - (h_laid.block_y[0] + h_laid.blocks[0]->height);
+    REQUIRE(gap_after_heading < style.paragraph_spacing);
+    const float gap_before_table = h_laid.block_y[2] - (h_laid.block_y[1] + h_laid.blocks[1]->height);
+    REQUIRE(gap_before_table < style.block_spacing);
+
+    for (const Theme& th : {light_theme(), dark_theme()}) {
+      const md::MarkdownStyle ub = md::MarkdownStyle::for_user_bubble(th);
+      REQUIRE_FALSE(ub.on_accent);
+      REQUIRE(ub.canvas_bg.r == Catch::Approx(th.bubble_user.r));
+      REQUIRE(ub.text.r == Catch::Approx(th.bubble_user_text.r));
+      // Ensure dark ink on light mist bubble and light ink on dark mist bubble.
+      const float bg_luma = 0.2126F * ub.canvas_bg.r + 0.7152F * ub.canvas_bg.g + 0.0722F * ub.canvas_bg.b;
+      const float fg_luma = 0.2126F * ub.text.r + 0.7152F * ub.text.g + 0.0722F * ub.text.b;
+      REQUIRE(std::abs(bg_luma - fg_luma) > 0.65F);
+    }
+
+    const Theme mid = lerp_theme(light_theme(), dark_theme(), 0.5F);
+    REQUIRE(mid.bubble_user_border.r ==
+            Catch::Approx(0.5F * (light_theme().bubble_user_border.r + dark_theme().bubble_user_border.r)));
   }
 
   SECTION("inline code renders background-free in distinctive monospace ink flush with line rhythm") {

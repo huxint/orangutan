@@ -515,9 +515,10 @@ vec4 shadeMascot2D() {
 vec4 shadeIconSDF() {
   float minDim = max(min(vSize.x, vSize.y), 1.0);
   vec2 p = (vLocalUv - 0.5) * 24.0;
-  float halfS = (vParams.y / minDim) * 12.0;
-  float aa = (24.0 / minDim) * 0.58;
-  float dotR = max(halfS * 1.22, 1.15);
+  bool isFilled = (vParams.y < 0.0);
+  float halfS = (abs(vParams.y) / minDim) * 12.0;
+  float aa = (24.0 / minDim) * 0.54;
+  float dotR = max(halfS * 1.22, 1.10);
   int id = int(vParams.z + 0.5);
   float d = 1e5;
 
@@ -543,11 +544,18 @@ vec4 shadeIconSDF() {
       d = min(dBody, dClap);
       break;
     }
-    case 3: {  // sparkles (smooth 4-point concave diamond star)
-      vec2 q = abs(p);
-      vec2 tip = (q.x > q.y) ? vec2(8.2, 0.0) : vec2(0.0, 8.2);
-      float dStar = (q.x <= 8.2 && q.y <= 8.2) ? (8.2 - length(q - vec2(8.2))) : length(q - tip);
-      d = abs(dStar - 0.42) - halfS;
+    case 3: {  // sparkles (refined primary 4-point star + delicate upper-right companion star)
+      vec2 p1 = abs(p - vec2(-1.4, 0.9));
+      float r1 = 7.4;
+      vec2 tip1 = (p1.x > p1.y) ? vec2(r1, 0.0) : vec2(0.0, r1);
+      float raw1 = (p1.x <= r1 && p1.y <= r1) ? (r1 - length(p1 - vec2(r1))) : length(p1 - tip1);
+      float dMain = raw1 - 0.55;
+      vec2 p2 = abs(p - vec2(5.7, -5.5));
+      float r2 = 2.65;
+      vec2 tip2 = (p2.x > p2.y) ? vec2(r2, 0.0) : vec2(0.0, r2);
+      float dMini = ((p2.x <= r2 && p2.y <= r2) ? (r2 - length(p2 - vec2(r2))) : length(p2 - tip2)) - 0.30;
+      d = isFilled ? min(dMain - halfS * 0.35, dMini - 0.15)
+                   : min(abs(dMain) - halfS, dMini);
       break;
     }
     case 4: {  // settings, rail_settings (6-lobe rounded cog)
@@ -777,17 +785,31 @@ vec4 shadeIconSDF() {
       d = min(min(min(t0, t1), t2), abs(min(min(k0, k1), k2)) - halfS);
       break;
     }
-    case 40: {  // heart
-      vec2 hq = vec2(p.x, 7.2 - p.y) / 13.4;
-      d = abs(sdHeart2(hq) * 13.4) - halfS;
+    case 40: {  // heart (balanced plump silhouette with crisp outline & filled variants)
+      float sc = 13.0;
+      vec2 hq = vec2(p.x * 0.95, 7.15 - p.y) / sc;
+      float dh = sdHeart2(hq) * sc - 0.48;
+      d = isFilled ? (dh - halfS * 0.45) : (abs(dh) - halfS);
       break;
     }
-    case 41: {  // thumbs_up
-      float dCuff = abs(sdRoundedBox(p - vec2(-6.0, 2.6), vec2(2.0, 4.6), vec4(1.3, 0.4, 0.4, 1.3))) - halfS;
-      float dPalm = sdRoundedBox(p - vec2(1.4, 2.4), vec2(5.4 - clamp((p.y + 2.4) * 0.10, 0.0, 1.0), 4.8),
-                                 vec4(0.8, 2.2, 2.4, 0.8));
-      float dThumb = sdSegment(p, vec2(-2.2, -0.6), vec2(-0.6, -5.8)) - 1.75;
-      d = min(dCuff, abs(smin2(dPalm, dThumb, 1.0)) - halfS);
+    case 41: {  // thumbs_up (Lucide-grade clean contour + single cuff seam; sculptural split fill when active)
+      float taper = clamp((p.y + 1.1) / 8.3, 0.0, 1.0) * 1.15;
+      float dPalm = sdRoundedBox(p - vec2(1.65 - taper * 0.5, 3.05),
+                                 vec2(5.95 - taper * 0.5, 4.15),
+                                 vec4(0.35, 2.25, 2.55, 0.35));
+      float dBridge = sdSegment(p, vec2(-4.0, -0.3), vec2(-1.4, -3.7)) - 1.38;
+      float dThumb = sdSegment(p, vec2(-1.4, -3.7), vec2(-0.55, -6.25)) - 1.62;
+      float dHand = smin2(dPalm, min(dBridge, dThumb), 1.05);
+      if (isFilled) {
+        float dCuffSolid = sdRoundedBox(p - vec2(-6.75, 3.15), vec2(1.55, 4.05), vec4(1.35, 0.75, 0.75, 1.35));
+        float dPalmSolid = max(dHand, -(p.x + 3.85));
+        d = min(dCuffSolid, dPalmSolid) - halfS * 0.25;
+      } else {
+        float dCuffBox = sdRoundedBox(p - vec2(-6.35, 3.15), vec2(2.05, 4.05), vec4(1.5, 0.3, 0.3, 1.5));
+        float dOuter = abs(min(dCuffBox, dHand)) - halfS;
+        float dSeam = sdSegment(p, vec2(-4.3, -0.9), vec2(-4.3, 7.2)) - halfS * 0.90;
+        d = min(dOuter, dSeam);
+      }
       break;
     }
     case 42: {  // hash

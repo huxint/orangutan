@@ -20,7 +20,7 @@ namespace orangutan::vkui::md {
 
 using TextMeasurer = orangutan::vkui::TextMeasurer;
 
-inline constexpr float kFootnoteRefPadX = 2.0F;
+inline constexpr float kFootnoteRefPadX = 1.5F;
 
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
 struct MarkdownStyle {
@@ -56,7 +56,7 @@ struct MarkdownStyle {
   /// Standard theme-adaptive Markdown palette for assistant bubbles, handbooks, and inspector views.
   [[nodiscard]] static MarkdownStyle for_agent(const Theme& theme) noexcept;
 
-  /// High-contrast white-ink Markdown palette tuned for indigo user chat bubbles.
+  /// Soft mist-tinted Markdown palette tuned for user chat bubbles.
   [[nodiscard]] static MarkdownStyle for_user_bubble(const Theme& theme) noexcept;
 };
 
