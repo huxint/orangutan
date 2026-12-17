@@ -36,15 +36,17 @@ struct Color {
 }
 
 // Shared desktop shell geometry, responsive breakpoints, 8pt spacing scale, concentric radii & typography tokens.
-inline constexpr float kTitlebarHeight = 42.0F;
-inline constexpr float kRailWidth = 56.0F;
-inline constexpr float kHeaderBarHeight = 48.0F;
-inline constexpr float kSidebarWidth = 244.0F;
-inline constexpr float kInspectorWidth = 296.0F;
+/// Unified top header band: every pane header doubles as the borderless window's drag region (no separate titlebar).
+inline constexpr float kHeaderBarHeight = 52.0F;
+inline constexpr float kSidebarWidth = 264.0F;
+inline constexpr float kInspectorWidth = 312.0F;
 inline constexpr float kComposerMinHeight = 44.0F;
-inline constexpr float kShellGap = 8.0F;
-inline constexpr float kSheetRadius = 12.0F;
-inline constexpr float kWindowCornerRadius = 14.0F;
+inline constexpr float kWindowCornerRadius = 12.0F;
+/// Window controls (minimize / maximize / close) cluster reserved at the top-right of the header band.
+inline constexpr float kWindowControlSize = 28.0F;
+inline constexpr float kWindowControlGap = 6.0F;
+inline constexpr float kWindowControlsInset = 14.0F;
+inline constexpr float kWindowControlsWidth = kWindowControlSize * 3.0F + kWindowControlGap * 2.0F + kWindowControlsInset;
 
 /// Responsive window-width tier driving adaptive multi-pane docking and slide-over drawers.
 enum class WindowSizeClass : std::uint8_t {
@@ -154,10 +156,8 @@ struct SyntaxPalette {
 struct Theme {
   bool dark{false};
 
-  // Core architectural surfaces: outer chrome (`bg`/`rail`/`sidebar`) vs inset rounded sheets (`surface`)
-  // and quiet nested tonal containers (`panel`, `raised`).
+  // Core canvas & chrome surfaces
   Color bg{};
-  Color rail{};
   Color sidebar{};
   Color inspector{};
   Color sidebar_hover{};
@@ -201,6 +201,11 @@ struct Theme {
   Color accent_line{};
   Color on_accent{};
 
+  // Ink primary actions (send, create, approve): graphite in light, porcelain in dark.
+  Color primary{};
+  Color primary_hover{};
+  Color on_primary{};
+
   // Semantic accents (emerald, sky, rose, amber)
   Color green{};
   Color green_soft{};
@@ -242,160 +247,162 @@ struct Theme {
   }
 };
 
+/// Paper & ink light theme: warm-neutral paper surfaces, graphite ink, and a single calm cobalt accent.
 [[nodiscard]] inline constexpr Theme light_theme() noexcept {
-  // Paper-inspired calm light palette: cool alabaster chrome (`#ECEEF3`) framing luminous white sheets (`#FFFFFF`),
-  // with quiet nested tonal panels (`#F3F5F9`) so structure reads cleanly through surface contrast alone.
   return Theme{
       .dark = false,
-      .bg = hex(0xECEEF3),
-      .rail = hex(0xECEEF3),
-      .sidebar = hex(0xECEEF3),
-      .inspector = hex(0xFFFFFF),
-      .sidebar_hover = hex(0xE2E5EE),
+      .bg = hex(0xFFFFFF),
+      .sidebar = hex(0xF7F7F5),
+      .inspector = hex(0xFBFBFA),
+      .sidebar_hover = hex(0xEDEDEA),
       .surface = hex(0xFFFFFF),
       .raised = hex(0xFFFFFF),
-      .panel = hex(0xF3F5FA),
-      .hover = hex(0xE9ECF4),
-      .input_bg = hex(0xF2F4F9),
-      .tab_track = hex(0xECEFF6),
-      .toggle_off = hex(0xCFD6E4),
-      .overlay = hex(0x111521, 0.22F),
-      .scrollbar = hex(0x7B8499, 0.28F),
-      .scrollbar_hover = hex(0x495268, 0.50F),
-      .bubble_agent = hex(0xF5F7FB),
-      .bubble_user = hex(0xEFF2FA),
-      .bubble_user_border = hex(0xDFE5F4),
-      .bubble_quote = hex(0xEAEFF8),
-      .bubble_user_text = hex(0x141822),
-      .text = hex(0x141822),
-      .subtext = hex(0x424B5F),
-      .muted = hex(0x606A80),
-      .link = hex(0x5260D6),
-      .line = hex(0xE1E5EF),
-      .line_soft = hex(0xECEFF6),
-      .line_strong = hex(0xC7CDDC),
-      .selected = hex(0xE6E9F8),
-      .selected_text = hex(0x3F4BC4),
-      .selection = hex(0x4F5BD5, 0.20F),
-      .accent = hex(0x5664DC),
-      .accent_hover = hex(0x4956CC),
-      .accent_soft = hex(0xE9ECFD),
-      .accent_line = hex(0xC6CDFA),
+      .panel = hex(0xF4F4F2),
+      .hover = hex(0xF0F0ED),
+      .input_bg = hex(0xFFFFFF),
+      .tab_track = hex(0xEFEFEC),
+      .toggle_off = hex(0xD5D5D0),
+      .overlay = hex(0x10100F, 0.26F),
+      .scrollbar = hex(0x7E7E78, 0.30F),
+      .scrollbar_hover = hex(0x4E4E49, 0.52F),
+      .bubble_agent = hex(0xF6F6F4),
+      .bubble_user = hex(0xF3F3F0),
+      .bubble_user_border = hex(0xF3F3F0),
+      .bubble_quote = hex(0xEBEBE7),
+      .bubble_user_text = hex(0x1B1B19),
+      .text = hex(0x1B1B19),
+      .subtext = hex(0x4B4B46),
+      .muted = hex(0x6F6F69),
+      .link = hex(0x2F55CF),
+      .line = hex(0xE7E7E3),
+      .line_soft = hex(0xEFEFEC),
+      .line_strong = hex(0xD3D3CD),
+      .selected = hex(0xEAEAE6),
+      .selected_text = hex(0x1B1B19),
+      .selection = hex(0x3B5CD9, 0.20F),
+      .accent = hex(0x3B5CD9),
+      .accent_hover = hex(0x3150C4),
+      .accent_soft = hex(0xEEF1FC),
+      .accent_line = hex(0xC6D0F5),
       .on_accent = hex(0xFFFFFF),
-      .green = hex(0x0D9468),
-      .green_soft = hex(0xE7F6F0),
+      .primary = hex(0x1B1B19),
+      .primary_hover = hex(0x34342F),
+      .on_primary = hex(0xFFFFFF),
+      .green = hex(0x15805A),
+      .green_soft = hex(0xEAF5EF),
       .blue = hex(0x2563EB),
-      .blue_soft = hex(0xEBF4FF),
-      .red = hex(0xE11D48),
-      .red_soft = hex(0xFCEEF2),
-      .amber = hex(0xD97706),
-      .amber_soft = hex(0xFDF4E1),
-      .code_bg = hex(0xF4F6FA),
-      .code_header = hex(0xEFF1F7),
-      .code_border = hex(0xE4E8F1),
+      .blue_soft = hex(0xECF3FE),
+      .red = hex(0xD3313F),
+      .red_soft = hex(0xFCEFEF),
+      .amber = hex(0xB86A00),
+      .amber_soft = hex(0xFCF4E4),
+      .code_bg = hex(0xF7F7F5),
+      .code_header = hex(0xF1F1EE),
+      .code_border = hex(0xEAEAE6),
       .syntax =
           SyntaxPalette{
-              .plain = hex(0x1E2433),
-              .keyword = hex(0x7C3AED),
-              .type = hex(0x0284C7),
-              .string = hex(0x0D8A5F),
-              .number = hex(0xC2410C),
-              .comment = hex(0x778096),
-              .function = hex(0x4353C8),
-              .operator_tok = hex(0x5B6478),
-              .preprocessor = hex(0xBE185D),
+              .plain = hex(0x22221F),
+              .keyword = hex(0x8A3DC4),
+              .type = hex(0x0A6E95),
+              .string = hex(0x1D7A4C),
+              .number = hex(0xB0510A),
+              .comment = hex(0x85857E),
+              .function = hex(0x3150C4),
+              .operator_tok = hex(0x5A5A54),
+              .preprocessor = hex(0xB02468),
           },
       .chart_colors = {{
-          hex(0x3B7DDD),  // 0: royal blue
-          hex(0xE2703A),  // 1: terracotta orange
-          hex(0x39AB82),  // 2: fresh emerald
-          hex(0xE5A93B),  // 3: golden ochre
-          hex(0xD87A9E),  // 4: dusty rose
-          hex(0x3D8F40),  // 5: forest green
-          hex(0x6C66E8),  // 6: indigo violet
-          hex(0x9BA3B4),  // 7: neutral slate
+          hex(0x3B6FD8),  // 0: cobalt
+          hex(0xE0703C),  // 1: terracotta
+          hex(0x2E9E77),  // 2: jade
+          hex(0xD9A12E),  // 3: ochre
+          hex(0xC9708F),  // 4: dusty rose
+          hex(0x4E8A3E),  // 5: moss
+          hex(0x6E63D9),  // 6: violet
+          hex(0xA3A39C),  // 7: stone ("others")
       }},
       .chart_hatch_stripe = hex(0xFFFFFF, 0.56F),
-      .shadow = hex(0x141822, 0.06F),
-      .shadow_strong = hex(0x141822, 0.13F),
-      .top_highlight = hex(0xFFFFFF, 0.65F),
+      .shadow = hex(0x1B1B19, 0.06F),
+      .shadow_strong = hex(0x1B1B19, 0.14F),
+      .top_highlight = hex(0xFFFFFF, 0.72F),
   };
 }
 
+/// Graphite dark theme: neutral charcoal surfaces (no navy cast), porcelain ink, luminous cobalt accent.
 [[nodiscard]] inline constexpr Theme dark_theme() noexcept {
-  // Obsidian-slate dark palette: deep `#0B0D13` outer chrome framing `#131722` architectural sheets,
-  // with `#1B2130` tonal panels and `#22293B` elevated surfaces so hierarchy reads clearly with zero grid lines.
   return Theme{
       .dark = true,
-      .bg = hex(0x0B0D13),
-      .rail = hex(0x0B0D13),
-      .sidebar = hex(0x0B0D13),
-      .inspector = hex(0x131722),
-      .sidebar_hover = hex(0x171C29),
-      .surface = hex(0x131722),
-      .raised = hex(0x212738),
-      .panel = hex(0x1B2130),
-      .hover = hex(0x232A3D),
-      .input_bg = hex(0x1B2130),
-      .tab_track = hex(0x181D2B),
-      .toggle_off = hex(0x333B52),
-      .overlay = hex(0x04060A, 0.58F),
-      .scrollbar = hex(0x828CA6, 0.28F),
-      .scrollbar_hover = hex(0xB6BFD4, 0.50F),
-      .bubble_agent = hex(0x1A202F),
-      .bubble_user = hex(0x1D2337),
-      .bubble_user_border = hex(0x2B3452),
-      .bubble_quote = hex(0x22293C),
-      .bubble_user_text = hex(0xEEF1F8),
-      .text = hex(0xEEF1F8),
-      .subtext = hex(0xB2BAD0),
-      .muted = hex(0x7E88A2),
-      .link = hex(0x8F9CFA),
-      .line = hex(0x242B3E),
-      .line_soft = hex(0x1C2232),
-      .line_strong = hex(0x36405A),
-      .selected = hex(0x1F2744),
-      .selected_text = hex(0xC4CDFF),
-      .selection = hex(0x7E89F6, 0.30F),
-      .accent = hex(0x6B78EE),
-      .accent_hover = hex(0x7B88F6),
-      .accent_soft = hex(0x1F2745),
-      .accent_line = hex(0x4B57A3),
+      .bg = hex(0x161617),
+      .sidebar = hex(0x1B1B1D),
+      .inspector = hex(0x19191B),
+      .sidebar_hover = hex(0x252528),
+      .surface = hex(0x1D1D1F),
+      .raised = hex(0x242427),
+      .panel = hex(0x1F1F22),
+      .hover = hex(0x29292C),
+      .input_bg = hex(0x1C1C1E),
+      .tab_track = hex(0x131314),
+      .toggle_off = hex(0x3A3A3F),
+      .overlay = hex(0x000000, 0.56F),
+      .scrollbar = hex(0x9C9CA3, 0.26F),
+      .scrollbar_hover = hex(0xCBCBD1, 0.46F),
+      .bubble_agent = hex(0x1E1E21),
+      .bubble_user = hex(0x252528),
+      .bubble_user_border = hex(0x252528),
+      .bubble_quote = hex(0x2C2C30),
+      .bubble_user_text = hex(0xECECEE),
+      .text = hex(0xECECEE),
+      .subtext = hex(0xB3B3B9),
+      .muted = hex(0x8C8C94),
+      .link = hex(0x93A8FF),
+      .line = hex(0x2A2A2E),
+      .line_soft = hex(0x222225),
+      .line_strong = hex(0x3A3A3F),
+      .selected = hex(0x2A2A2E),
+      .selected_text = hex(0xECECEE),
+      .selection = hex(0x7D93FF, 0.30F),
+      .accent = hex(0x6B84F2),
+      .accent_hover = hex(0x7C92F6),
+      .accent_soft = hex(0x22273B),
+      .accent_line = hex(0x3F4A7E),
       .on_accent = hex(0xFFFFFF),
-      .green = hex(0x34D399),
-      .green_soft = hex(0x162E28),
+      .primary = hex(0xECECEE),
+      .primary_hover = hex(0xFFFFFF),
+      .on_primary = hex(0x161617),
+      .green = hex(0x3FCF8E),
+      .green_soft = hex(0x16281F),
       .blue = hex(0x60A5FA),
-      .blue_soft = hex(0x182840),
-      .red = hex(0xFB7185),
-      .red_soft = hex(0x361B25),
-      .amber = hex(0xFBBF24),
-      .amber_soft = hex(0x302617),
-      .code_bg = hex(0x191F2E),
-      .code_header = hex(0x1D2435),
-      .code_border = hex(0x242C40),
+      .blue_soft = hex(0x172435),
+      .red = hex(0xFF6B76),
+      .red_soft = hex(0x32191C),
+      .amber = hex(0xF2B544),
+      .amber_soft = hex(0x2D2413),
+      .code_bg = hex(0x1C1C1F),
+      .code_header = hex(0x212124),
+      .code_border = hex(0x2A2A2E),
       .syntax =
           SyntaxPalette{
-              .plain = hex(0xE4E8F4),
-              .keyword = hex(0xC09AF8),
-              .type = hex(0x56CCF2),
-              .string = hex(0x5ED9A6),
-              .number = hex(0xF6AD55),
-              .comment = hex(0x77819B),
-              .function = hex(0x8B9BFF),
-              .operator_tok = hex(0x9BA5BD),
-              .preprocessor = hex(0xF472B6),
+              .plain = hex(0xE3E3E6),
+              .keyword = hex(0xC79BF5),
+              .type = hex(0x5CC8EE),
+              .string = hex(0x6AD3A1),
+              .number = hex(0xF0A95A),
+              .comment = hex(0x7C7C85),
+              .function = hex(0x93A8FF),
+              .operator_tok = hex(0xA0A0A8),
+              .preprocessor = hex(0xF07BB4),
           },
       .chart_colors = {{
-          hex(0x5A99F2),  // 0: luminous blue
-          hex(0xF08754),  // 1: luminous coral-orange
-          hex(0x4CC99B),  // 2: luminous mint-emerald
-          hex(0xF2BD57),  // 3: luminous ochre
-          hex(0xE68FB2),  // 4: luminous rose
-          hex(0x5BB85E),  // 5: luminous leaf green
-          hex(0x8C87F8),  // 6: luminous indigo
-          hex(0x6E778C),  // 7: muted slate
+          hex(0x5D93F0),  // 0: luminous cobalt
+          hex(0xEE8655),  // 1: luminous terracotta
+          hex(0x4CC79A),  // 2: luminous jade
+          hex(0xEDBB55),  // 3: luminous ochre
+          hex(0xE08EAD),  // 4: luminous rose
+          hex(0x72B85E),  // 5: luminous moss
+          hex(0x8E86F5),  // 6: luminous violet
+          hex(0x6E6E76),  // 7: graphite ("others")
       }},
-      .chart_hatch_stripe = hex(0x0B0D13, 0.48F),
+      .chart_hatch_stripe = hex(0x161617, 0.48F),
       .shadow = hex(0x000000, 0.38F),
       .shadow_strong = hex(0x000000, 0.58F),
       .top_highlight = hex(0xFFFFFF, 0.06F),
@@ -404,6 +411,16 @@ struct Theme {
 
 [[nodiscard]] inline constexpr Theme theme_for(ThemePreset preset) noexcept {
   return preset == ThemePreset::dark ? dark_theme() : light_theme();
+}
+
+/// Neutral keyboard-focus hairline: a darkened rule (never a tinted glow) so focus reads as ink, not brand color.
+[[nodiscard]] constexpr Color focus_border_color(const Theme& th) noexcept {
+  return lerp_color(th.line_strong, th.muted, th.dark ? 0.45F : 0.55F);
+}
+
+/// Soft neutral focus halo drawn just outside a focused field.
+[[nodiscard]] constexpr Color focus_halo_color(const Theme& th) noexcept {
+  return th.text.with_alpha(th.dark ? 0.10F : 0.055F);
 }
 
 }  // namespace orangutan::vkui

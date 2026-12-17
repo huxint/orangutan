@@ -277,19 +277,20 @@ void draw_section_heading(UiCtx& ctx,
                           std::function<void()> on_toggle = {},
                           float right_reserve = 0.0F) {
   const Theme& th = ctx.theme;
-  float tx = r.x + 2.0F;
+  const float tx = r.x + 2.0F;
+  bool hov = false;
   if (collapsible) {
     const Rect hit{r.x, r.y, std::max(40.0F, r.w - right_reserve), r.h};
-    const bool hov = ctx.is_hovered(hit);
-    ctx.dl.icon(expanded ? IconKind::chevron_down : IconKind::chevron_right,
-                r.x + 6.0F,
-                r.center_y(),
-                9.5F,
-                hov ? th.text : th.muted);
-    tx = r.x + 16.0F;
+    hov = ctx.is_hovered(hit);
     ctx.add_hit(hit, std::move(on_toggle), CursorKind::pointer);
   }
-  ctx.atlas.draw_text_centered_y(ctx.dl, tx, r.y, r.h, title, type::meta, th.muted, FontStyle::semibold);
+  const float tw = ctx.atlas.draw_text_centered_y(
+      ctx.dl, tx, r.y, r.h, title, type::label, hov ? th.text : th.subtext, FontStyle::medium);
+  // Disclosure chevron trails the label and only surfaces on hover or while collapsed.
+  if (collapsible && (hov || !expanded)) {
+    ctx.dl.icon(
+        expanded ? IconKind::chevron_down : IconKind::chevron_right, tx + tw + 9.0F, r.center_y(), 9.5F, th.muted);
+  }
   if (!right_meta.empty()) {
     const float mw = ctx.atlas.measure_text(right_meta, type::meta, FontStyle::medium);
     ctx.atlas.draw_text_centered_y(
@@ -645,7 +646,7 @@ void draw_threads_tab(UiCtx& ctx,
   const std::string active_cnt = std::to_string(layout.active.size());
   draw_section_heading(ctx,
                        Rect{x, cy, content_w, kSectionHeaderH},
-                       "ACTIVE",
+                       "Active",
                        active_cnt,
                        layout.waiting_count > 0U ? th.amber : th.muted,
                        true,
@@ -675,7 +676,7 @@ void draw_threads_tab(UiCtx& ctx,
   // 2. Recent Tools Card
   cy += kSectionGap;
   const std::string tools_cnt = std::to_string(layout.tool_count);
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "RECENT TOOLS", tools_cnt, th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Recent tools", tools_cnt, th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect tools_card{x, cy, content_w, layout.tools_card_h};
@@ -758,7 +759,7 @@ void draw_threads_tab(UiCtx& ctx,
   const std::string settled_cnt = std::to_string(layout.settled.size());
   draw_section_heading(ctx,
                        Rect{x, cy, content_w, kSectionHeaderH},
-                       "SETTLED",
+                       "Settled",
                        settled_cnt,
                        th.muted,
                        true,
@@ -871,7 +872,7 @@ void draw_context_tab(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // Section 1: Compact Session Properties Card (Model, Cache, Context Window)
   // -------------------------------------------------------------------------
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "SESSION", "", th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Session", "", th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect sess_card{x, cy, content_w, layout.session_card_h};
@@ -957,7 +958,7 @@ void draw_context_tab(UiCtx& ctx,
   const float mem_right_reserve = cbs.on_open_memory_view ? 24.0F : 0.0F;
   const std::string mem_cnt = std::to_string(snap.notes.size());
   draw_section_heading(
-      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "MEMORY", mem_cnt, th.muted, false, true, {}, mem_right_reserve);
+      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Memory", mem_cnt, th.muted, false, true, {}, mem_right_reserve);
   if (cbs.on_open_memory_view) {
     draw_icon_button(ctx,
                      Rect{x + content_w - 20.0F, cy, 20.0F, 20.0F},
@@ -1066,7 +1067,7 @@ void draw_context_tab(UiCtx& ctx,
   // -------------------------------------------------------------------------
   const std::string files_cnt = std::to_string(layout.total_workspace_files);
   draw_section_heading(
-      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "KEY FILES", files_cnt, th.muted, false, true, {}, 24.0F);
+      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Key files", files_cnt, th.muted, false, true, {}, 24.0F);
   draw_icon_button(
       ctx,
       Rect{x + content_w - 20.0F, cy, 20.0F, 20.0F},
@@ -1342,7 +1343,7 @@ void draw_team_tab(UiCtx& ctx,
   } else {
     room_meta = std::to_string(part.in_room.size());
   }
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "IN ROOM", room_meta, th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "In room", room_meta, th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect room_card{x, cy, content_w, part.in_room_card_h};
@@ -1362,7 +1363,7 @@ void draw_team_tab(UiCtx& ctx,
   if (!part.others.empty()) {
     cy += kSectionGap;
     const std::string other_cnt = std::to_string(part.others.size());
-    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "OTHER", other_cnt, th.muted);
+    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Other", other_cnt, th.muted);
     cy += kSectionHeaderH + kSectionHeaderGap;
 
     const Rect other_card{x, cy, content_w, part.others_card_h};
@@ -1389,7 +1390,7 @@ void render_inspector_view(UiCtx& ctx,
   }
 
   const Theme& th = ctx.theme;
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
+  ctx.dl.rect(area, 0.0F, th.inspector);
 
   const ConversationSummary* active_conv = find_active_conversation(snap);
 
@@ -1401,17 +1402,12 @@ void render_inspector_view(UiCtx& ctx,
   }
 
   // -------------------------------------------------------------------------
-  // 1. Borderless Top Header (aligned with Chat header, zero bottom divider)
+  // 1. Header band (shares the chat header row; content clears the window controls on the right)
   // -------------------------------------------------------------------------
-  const Rect header{area.x, area.y, area.w, kHeaderBarHeight};
+  const Rect header{area.x + 1.0F, area.y, std::max(0.0F, area.w - 1.0F), kHeaderBarHeight};
+  const Rect hc = header_content_rect(ctx, header, 16.0F);
 
-  constexpr float kCloseSize = 28.0F;
-  const Rect close_btn{header.x + header.w - 10.0F - kCloseSize,
-                       header.y + (header.h - kCloseSize) * 0.5F,
-                       kCloseSize,
-                       kCloseSize};
-
-  const float title_x = header.x + 14.0F;
+  const float title_x = hc.x;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                        title_x,
                                                        header.y,
@@ -1420,31 +1416,24 @@ void render_inspector_view(UiCtx& ctx,
                                                        type::body,
                                                        th.text,
                                                        FontStyle::semibold,
-                                                       std::max(40.0F, close_btn.x - title_x - 8.0F),
+                                                       std::max(40.0F, hc.x + hc.w - title_x),
                                                        true);
   if (active_conv != nullptr && !active_conv->title.empty()) {
     const float sub_x = title_x + title_w + 8.0F;
-    const float sub_avail = close_btn.x - 8.0F - sub_x;
+    const float sub_avail = hc.x + hc.w - sub_x;
     if (sub_avail >= 48.0F) {
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, sub_x, header.y + 0.5F, header.h, active_conv->title, type::meta, th.muted, FontStyle::regular, sub_avail, true);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     sub_x,
+                                     header.y + 0.5F,
+                                     header.h,
+                                     active_conv->title,
+                                     type::meta,
+                                     th.muted,
+                                     FontStyle::regular,
+                                     sub_avail,
+                                     true);
     }
   }
-
-  draw_icon_button(
-      ctx,
-      close_btn,
-      IconKind::close,
-      [on_close = cbs.on_close]() {
-        if (on_close) {
-          on_close();
-        }
-      },
-      "Close inspector",
-      false,
-      14.0F,
-      8.0F,
-      widget_id("inspector.hdr.close"));
 
   // -------------------------------------------------------------------------
   // 2. Spacious 3-Tab Segmented Control (Threads | Context | Team)
@@ -1505,7 +1494,7 @@ void render_inspector_view(UiCtx& ctx,
   }
 
   ctx.dl.set_opacity(prev_tab_op);
-  draw_scroll_fade(ctx.dl, body_rect, th.surface, state.scroll.scroll_y, 16.0F);
+  draw_scroll_fade(ctx.dl, body_rect, th.inspector, state.scroll.scroll_y, 16.0F);
   ctx.pop_clip();
   draw_scrollbar(ctx, body_rect, state.scroll, kInspectorScrollId);
 }

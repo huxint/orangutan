@@ -23,7 +23,7 @@ enum class IconKind : std::uint8_t {
   split_tasks,
   folder,
 
-  // Primary navigation rail icons
+  // Primary navigation icons (sidebar destinations)
   rail_chats,
   rail_agents,
   rail_usage,
@@ -70,7 +70,7 @@ enum class IconKind : std::uint8_t {
   play,
   pause,
 
-  // Native borderless titlebar & command palette icons
+  // Window controls & command palette icons
   window_min,
   window_max,
   window_restore,

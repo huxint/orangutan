@@ -65,7 +65,7 @@ with durable SQLite reminders (`personal.db`) and interactive terminal
 
 The opt-in pure-Vulkan native desktop application (`orangutan-desktop`) under
 `apps/desktop-vk/` hosts `oran-bootstrap` directly in-process with zero web or
-browser runtime, rendering a modular flat-minimalist 4-pane workspace, GFM
+browser runtime, rendering a layered neutral sidebar-plus-workspace shell, GFM
 Markdown, analytics charts, and all six animated 2D vector Forest Companions
 through a single GLSL 450 analytical 2D SDF Vulkan shader.
 [Desktop UI](design-docs/desktop-ui.md) owns its renderer layout, in-process

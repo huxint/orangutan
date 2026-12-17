@@ -242,14 +242,6 @@ CompanionMood mood_for_status(AgentOnlineStatus status) noexcept {
   return CompanionMood::idle;
 }
 
-void draw_sheet(UiCtx& ctx, Rect rect, float radius) {
-  if (rect.w <= 0.0F || rect.h <= 0.0F) {
-    return;
-  }
-  const float r = std::min(radius, std::min(rect.w, rect.h) * 0.5F);
-  ctx.dl.rect(rect, r, ctx.theme.surface);
-}
-
 void draw_scroll_fade(DrawList& dl, Rect viewport, Color surface_bg, float scroll_y, float fade_h) {
   if (scroll_y <= 1.0F || viewport.w <= 0.0F || viewport.h <= fade_h) {
     return;
@@ -337,8 +329,8 @@ void draw_avatar_channel(UiCtx& ctx, float cx, float cy, float size, bool highli
   }
   const Theme& th = ctx.theme;
   const float radius = size * 0.5F;
-  const Color bg = highlighted ? th.accent_soft : th.fill(1.15F);
-  const Color fg = highlighted ? th.accent : th.subtext;
+  const Color bg = highlighted ? th.selected : th.panel;
+  const Color fg = highlighted ? th.text : th.subtext;
   ctx.dl.circle(cx, cy, radius, bg);
   ctx.dl.icon(IconKind::hash, cx, cy, size * 0.44F, fg);
 }

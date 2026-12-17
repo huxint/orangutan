@@ -20,18 +20,16 @@
 #include "ui/theme.hpp"
 #include "ui/ui_ctx.hpp"
 #include "view/agents.hpp"
+#include "view/app_sidebar.hpp"
 #include "view/chat.hpp"
-#include "view/chat_sidebar.hpp"
 #include "view/command_palette.hpp"
 #include "view/files.hpp"
-#include "view/icon_rail.hpp"
 #include "view/inspector.hpp"
 #include "view/memory.hpp"
 #include "view/nav.hpp"
 #include "view/routines.hpp"
 #include "view/settings.hpp"
 #include "view/tasks.hpp"
-#include "view/titlebar.hpp"
 #include "view/usage.hpp"
 
 namespace orangutan::vkui {
@@ -80,6 +78,7 @@ struct UiConfig {
   UsageMetric initial_usage_metric{UsageMetric::tokens};
   bool palette_open{false};
   std::optional<SettingsPage> initial_settings_page{};
+  float initial_chat_scroll{-1.0F};
   RendererInfo renderer_info{};
 };
 
@@ -126,10 +125,10 @@ public:
     return desired_cursor_;
   }
 
-  /// True when a logical point lies in the draggable empty region of the borderless titlebar.
-  [[nodiscard]] bool is_titlebar_drag_point(float x, float y) const noexcept;
+  /// True when a logical point lies in the draggable empty stretch of the unified 52px header band.
+  [[nodiscard]] bool is_header_drag_point(float x, float y) const noexcept;
 
-  /// Wire host OS window controls and maximized state query for the borderless CSD titlebar.
+  /// Wire host OS window controls and maximized state query for the borderless CSD header band.
   void set_window_callbacks(std::function<void()> on_minimize,
                             std::function<void()> on_toggle_maximize,
                             std::function<void()> on_close,
@@ -198,13 +197,15 @@ private:
   void show_toast(std::string text, float duration_sec = 2.6F);
   void open_command_palette();
   void close_command_palette() noexcept;
+  void cancel_new_channel() noexcept;
   void submit_new_channel();
   void copy_latest_assistant_message();
   void scroll_active_view_page(float pages);
 
-  void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
-  void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
-  void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
+  [[nodiscard]] AppSidebarCallbacks make_sidebar_callbacks();
+  void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas, float settled_w);
+  void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
+  void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
 
   void mark_prefs_dirty() noexcept;
   void sync_effective_theme() noexcept;
@@ -235,16 +236,15 @@ private:
   OverlayDrawer active_drawer_{OverlayDrawer::none};
   OverlayDrawer rendered_drawer_{OverlayDrawer::none};
 
-  // Window sizing & live-resize tracking state.
+  // Unified header-band drag hit-test (interactive rects from the last frame) & live-resize tracking state.
   float last_logical_w_{0.0F};
   float last_logical_h_{0.0F};
   bool last_maximized_{false};
   float resize_drag_timer_{0.0F};
+  std::vector<Rect> header_hit_rects_{};
 
   // Modular shell chrome & overlay states.
-  TitlebarState titlebar_state_{};
-  IconRailState rail_state_{};
-  ChatSidebarState sidebar_state_{};
+  AppSidebarState sidebar_state_{};
   CommandPaletteState palette_state_{};
   bool settings_open_{false};
   std::uint64_t settings_prev_focus_id_{kChatComposerFocusId};

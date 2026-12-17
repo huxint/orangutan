@@ -321,7 +321,7 @@ void render_routines_view(UiCtx& ctx,
   }
 
   ly += 16.0F;
-  draw_scroll_fade(ctx.dl, trig_vp, th.surface, state.scroll.scroll_y, 16.0F);
+  draw_scroll_fade(ctx.dl, trig_vp, th.bg, state.scroll.scroll_y, 16.0F);
   ctx.pop_clip();
 
   state.scroll.set_bounds(ly - left_start_y, trig_vp.h);

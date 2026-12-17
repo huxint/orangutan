@@ -90,7 +90,7 @@ void draw_elevated_surface(UiCtx& ctx,
 
     case ElevationTier::toast:
       default_fill = th.raised;
-      default_border = th.surface_edge(1.2F);
+      default_border = th.line_strong;
       border_w = 1.0F;
       ctx.dl.shadow(rect, radius, 14.0F, 4.0F, th.shadow_strong.with_alpha(th.dark ? 0.36F : 0.095F));
       ctx.dl.shadow(rect, radius, 3.5F, 1.0F, th.shadow.with_alpha(th.dark ? 0.24F : 0.05F));
@@ -216,7 +216,17 @@ void draw_vertical_splitter(UiCtx& ctx,
   const float act_t = ctx.smooth(act_id, engaged ? 1.0F : 0.0F, engaged ? 22.0F : 16.0F);
   const float drg_t = ctx.smooth(drg_id, res.dragging ? 1.0F : 0.0F, 24.0F);
 
-  // Line-free at rest: reveal a subtle rounded grip capsule ONLY when actively hovered (dwell) or dragged.
+  // Soft 3px symmetric neutral halo centered on [x, x+1] when engaged.
+  if (act_t > 0.01F) {
+    const float halo_a = act_t * (th.dark ? (0.10F + 0.10F * drg_t) : (0.06F + 0.08F * drg_t));
+    ctx.dl.rect(Rect{x - 1.0F, y, 3.0F, h}, 0.0F, th.text.with_alpha(halo_a));
+  }
+
+  // Always-crisp pixel-aligned 1px architectural hairline.
+  const Color seam_col = lerp_color(th.line, th.line_strong, act_t);
+  ctx.dl.vdivider(x, y, h, seam_col, 1.0F);
+
+  // Minimal rounded neutral grip capsule centered on the seam, softly tracking cursor Y inside the pane.
   const float pad_y = std::min(36.0F, h * 0.25F);
   const bool pointer_in_y = (ctx.mouse_y >= y && ctx.mouse_y <= y + h);
   const float target_cy = pointer_in_y ? std::clamp(ctx.mouse_y, y + pad_y, y + h - pad_y) : (y + h * 0.5F);
@@ -231,8 +241,13 @@ void draw_vertical_splitter(UiCtx& ctx,
     const float grip_x = (x + 0.5F) - grip_w * 0.5F;
     const float grip_y = grip_cy - grip_h * 0.5F;
     const Rect pill{grip_x, grip_y, grip_w, grip_h};
-    const Color pill_col = lerp_color(th.accent, th.accent_hover, drg_t).with_alpha(act_t * (0.76F + 0.22F * drg_t));
+    const Color pill_col = lerp_color(th.muted, th.subtext, drg_t).with_alpha(act_t * (0.80F + 0.20F * drg_t));
     ctx.dl.rect(pill, grip_w * 0.5F, pill_col);
+
+    if (drg_t > 0.05F) {
+      const float core_h = std::max(8.0F, grip_h - 14.0F);
+      ctx.dl.rect(Rect{x, grip_cy - core_h * 0.5F, 1.0F, core_h}, 0.5F, th.bg.with_alpha(0.42F * drg_t));
+    }
   }
 
   if (interactive) {
@@ -247,6 +262,29 @@ void draw_vertical_splitter(UiCtx& ctx,
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
+
+Rect header_safe_rect(const UiCtx& ctx, Rect header) noexcept {
+  // Pane headers sit at the window top (allowing a few px of view-enter slide); anything lower is not chrome-adjacent.
+  if (header.y > 12.0F || header.w <= 0.0F) {
+    return header;
+  }
+  float x0 = header.x;
+  float x1 = header.x + header.w;
+  if (ctx.chrome_left_x > x0 + 0.5F && ctx.chrome_left_x < x1) {
+    x0 = ctx.chrome_left_x;
+  }
+  if (ctx.chrome_right_x < x1 - 0.5F && ctx.chrome_right_x > x0) {
+    x1 = ctx.chrome_right_x;
+  }
+  return Rect{x0, header.y, std::max(0.0F, x1 - x0), header.h};
+}
+
+Rect header_content_rect(const UiCtx& ctx, Rect header, float pad_x) noexcept {
+  const Rect safe = header_safe_rect(ctx, header);
+  const float left_pad = safe.x > header.x + 0.5F ? 8.0F : pad_x;
+  const float right_pad = safe.x + safe.w < header.x + header.w - 0.5F ? 8.0F : pad_x;
+  return Rect{safe.x + left_pad, safe.y, std::max(0.0F, safe.w - left_pad - right_pad), safe.h};
+}
 
 void draw_scrollbar(UiCtx& ctx, Rect viewport, ScrollState& state, std::uint64_t id) {
   if (!state.can_scroll() || viewport.w <= 14.0F || viewport.h <= 24.0F) {
@@ -351,10 +389,10 @@ void draw_button(UiCtx& ctx,
 
   switch (variant) {
     case ButtonVariant::primary: {
-      const Color bg_hover = lerp_color(th.accent, th.accent_hover, hover_t);
-      const Color bg_press = lerp_color(th.accent_hover, th.text, 0.10F);
+      const Color bg_hover = lerp_color(th.primary, th.primary_hover, hover_t);
+      const Color bg_press = lerp_color(th.primary_hover, th.muted, 0.18F);
       bg = lerp_color(bg_hover, bg_press, press_t);
-      fg = th.on_accent;
+      fg = th.on_primary;
       style = FontStyle::semibold;
       break;
     }
@@ -463,19 +501,22 @@ void draw_icon_button(UiCtx& ctx,
                       ? (std::min(draw_rect.w, draw_rect.h) * 0.5F)
                       : std::min(radius, std::min(draw_rect.w, draw_rect.h) * 0.5F);
 
-  const Color inactive_bg =
-      (variant == IconButtonVariant::subtle)
-          ? th.fill(1.05F + 0.75F * hover_t + 0.45F * press_t)
-          : th.fill(1.25F * hover_t + 0.60F * press_t);
-  const Color active_bg = th.accent.with_alpha((th.dark ? 0.18F : 0.12F) + 0.06F * press_t);
+  const Color rest_bg = (variant == IconButtonVariant::subtle) ? th.panel : th.hover.with_alpha(0.0F);
+  const Color press_bg = th.dark ? th.hover : th.line_soft;
+  const Color inactive_bg = lerp_color(lerp_color(rest_bg, th.hover, hover_t), press_bg, press_t);
+  const Color active_bg = lerp_color(th.selected, press_bg, press_t);
   const Color bg = lerp_color(inactive_bg, active_bg, active_t);
+  const Color rest_border =
+      (variant == IconButtonVariant::subtle) ? lerp_color(th.line_soft, th.line, hover_t) : Color{0.0F, 0.0F, 0.0F, 0.0F};
+  const Color border = lerp_color(rest_border, Color{0.0F, 0.0F, 0.0F, 0.0F}, active_t);
+  const float border_w = border.a > 0.01F ? 1.0F : 0.0F;
 
-  if (bg.a > 0.005F) {
-    ctx.dl.rect(draw_rect, r, bg);
+  if (bg.a > 0.005F || border_w > 0.0F) {
+    ctx.dl.rect(draw_rect, r, bg, border, border_w);
   }
 
-  const Color idle_fg = lerp_color(th.subtext, th.text, std::max(hover_t, press_t));
-  const Color fg = lerp_color(idle_fg, th.accent, active_t);
+  const Color idle_fg = lerp_color(th.muted, th.text, std::max(hover_t, press_t));
+  const Color fg = lerp_color(idle_fg, th.text, active_t);
   const float drawn_icon_size = icon_size * (1.0F - 0.055F * press_t);
   ctx.dl.icon(icon, draw_rect.center_x(), draw_rect.center_y(), drawn_icon_size, fg);
 
@@ -688,9 +729,15 @@ void draw_text_box(UiCtx& ctx,
   if (!borderless) {
     const float focus_t = ctx.smooth(widget_id("textbox_focus", id), focused ? 1.0F : 0.0F, 18.0F);
     const float hover_t = ctx.smooth(widget_id("textbox_hover", id), hovered ? 1.0F : 0.0F, 18.0F);
-    const Color fill = th.fill(1.05F + 0.45F * hover_t + 0.25F * focus_t);
-    const Color ring = th.accent.with_alpha(0.55F * focus_t);
-    ctx.dl.rect(rect, radius, fill, ring, focus_t > 0.01F ? 1.5F : 0.0F);
+    if (focus_t > 0.005F) {
+      const float halo_pad = 3.0F * focus_t;
+      ctx.dl.rect(rect.expanded(halo_pad, halo_pad),
+                  radius + halo_pad,
+                  focus_halo_color(th).with_alpha(focus_halo_color(th).a * focus_t));
+    }
+    const Color idle_border = lerp_color(th.line, th.line_strong, hover_t);
+    const Color border = lerp_color(idle_border, focus_border_color(th), focus_t);
+    ctx.dl.rect(rect, radius, th.input_bg, border, 1.0F);
   }
 
   const float pad_x = borderless ? 2.0F : 12.0F;
@@ -944,11 +991,18 @@ void draw_search_input(UiCtx& ctx,
   const float focus_t = ctx.smooth(widget_id("search_focus", id), focused ? 1.0F : 0.0F, 18.0F);
   const float hover_t = ctx.smooth(widget_id("search_hover", id), hovered ? 1.0F : 0.0F, 18.0F);
 
-  const Color bg = th.fill(1.05F + 0.55F * hover_t + 0.30F * focus_t);
-  const Color ring = th.accent.with_alpha(0.55F * focus_t);
-  ctx.dl.rect(rect, radius, bg, ring, focus_t > 0.01F ? 1.5F : 0.0F);
+  if (focus_t > 0.005F) {
+    const float halo_pad = 3.0F * focus_t;
+    ctx.dl.rect(rect.expanded(halo_pad, halo_pad),
+                radius + halo_pad,
+                focus_halo_color(th).with_alpha(focus_halo_color(th).a * focus_t));
+  }
+  const Color bg = lerp_color(th.panel, th.input_bg, focus_t);
+  const Color idle_border = lerp_color(th.line_soft, th.line_strong, hover_t);
+  const Color border = lerp_color(idle_border, focus_border_color(th), focus_t);
+  ctx.dl.rect(rect, radius, bg, border, 1.0F);
 
-  ctx.dl.icon(IconKind::search, rect.x + 14.0F, rect.center_y(), 13.5F, lerp_color(th.muted, th.accent, focus_t));
+  ctx.dl.icon(IconKind::search, rect.x + 14.0F, rect.center_y(), 13.5F, lerp_color(th.muted, th.subtext, focus_t));
 
   // Full search bar background click focuses the field; inner text box and clear button stack above it.
   ctx.add_hit(rect, on_focus, CursorKind::ibeam);
@@ -1064,19 +1118,23 @@ void draw_section_header(UiCtx& ctx,
                                                  hovered ? 1.0F : 0.0F,
                                                  18.0F)
                                     : 0.0F;
-  if (hover_t > 0.005F) {
-    ctx.dl.rect(rect, 6.0F, th.hover.with_alpha(0.60F * hover_t));
-  }
-
-  const Color fg = lerp_color(th.muted, th.subtext, hover_t);
-  float tx = rect.x + 2.0F;
+  const Color fg = lerp_color(th.muted, th.text, hover_t * 0.7F);
+  const float tx = rect.x + 10.0F;
   if (collapsible) {
-    ctx.dl.icon(expanded ? IconKind::chevron_down : IconKind::chevron_right, rect.x + 9.0F, rect.center_y(), 10.5F, fg);
-    tx = rect.x + 20.0F;
     ctx.add_hit(rect, std::move(on_toggle), CursorKind::pointer);
   }
-  const float max_w = std::max(0.0F, rect.x + rect.w - tx - 4.0F);
-  ctx.atlas.draw_text_centered_y(ctx.dl, tx, rect.y, rect.h, title, type::label, fg, FontStyle::medium, max_w, true);
+  const float max_w = std::max(0.0F, rect.x + rect.w - tx - 22.0F);
+  const float tw =
+      ctx.atlas.draw_text_centered_y(ctx.dl, tx, rect.y, rect.h, title, type::label, fg, FontStyle::medium, max_w, true);
+  // Quiet disclosure: the chevron trails the label and only appears on hover or while the group is collapsed.
+  const float chev_a = collapsible ? (expanded ? hover_t : 1.0F) : 0.0F;
+  if (chev_a > 0.01F) {
+    ctx.dl.icon(expanded ? IconKind::chevron_down : IconKind::chevron_right,
+                tx + tw + 9.0F,
+                rect.center_y(),
+                9.5F,
+                th.muted.with_alpha(th.muted.a * chev_a));
+  }
 }
 
 void draw_keycap_combo(UiCtx& ctx, float right_x, float center_y, std::span<const std::string_view> keys) {
@@ -1279,9 +1337,9 @@ void draw_select_button(UiCtx& ctx,
   const float hover_t = ctx.smooth(widget_id("sel.hov", sel_id), hovered ? 1.0F : 0.0F, 18.0F);
   const float open_t = ctx.smooth(widget_id("sel.open", sel_id), open ? 1.0F : 0.0F, 20.0F);
 
-  const Color bg = th.fill(1.10F + 0.70F * hover_t + 0.45F * open_t);
-  const Color ring = th.accent.with_alpha(0.50F * open_t);
-  ctx.dl.rect(rect, std::min(rect.h * 0.5F, 9.0F), bg, ring, open_t > 0.01F ? 1.25F : 0.0F);
+  const Color bg = lerp_color(lerp_color(th.surface, th.hover, hover_t * 0.7F), th.input_bg, open_t);
+  const Color border = lerp_color(lerp_color(th.line, th.line_strong, hover_t), focus_border_color(th), open_t);
+  ctx.dl.rect(rect, 8.0F, bg, border, 1.0F);
 
   const float max_text_w = std::max(24.0F, rect.w - 30.0F);
   ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1350,7 +1408,7 @@ void draw_select_popover(UiCtx& ctx,
     const bool hov = ctx.is_hovered(row);
     const float hov_t = ctx.smooth(widget_id("selpop.row", hash_mix(pop_id, i)), hov ? 1.0F : 0.0F, 22.0F);
     if (is_sel) {
-      ctx.dl.rect(row, row_r, th.accent_soft);
+      ctx.dl.rect(row, row_r, th.selected);
     } else if (hov_t > 0.01F) {
       ctx.dl.rect(row, row_r, th.hover.with_alpha(hov_t));
     }
@@ -1488,7 +1546,7 @@ void draw_toast_overlay(UiCtx& ctx) {
   const float exit_u = std::clamp(ctx.toast_timer / kExitWindow, 0.0F, 1.0F);
   const float exit_alpha = exit_u * exit_u * (3.0F - 2.0F * exit_u);
 
-  constexpr float kRestY = kTitlebarHeight + 12.0F;
+  constexpr float kRestY = kHeaderBarHeight + 12.0F;
   float alpha = std::clamp(ctx.toast_timer / 0.35F, 0.0F, 1.0F);
   float toast_y = kRestY;
   if (ctx.motion != nullptr) {

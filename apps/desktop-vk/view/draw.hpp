@@ -50,9 +50,6 @@ namespace orangutan::vkui {
 // Shared Architectural Surface & Domain Drawing Helpers
 // ---------------------------------------------------------------------------
 
-/// Paint a calm rounded architectural content sheet (`theme.surface`) over the outer chrome canvas.
-void draw_sheet(UiCtx& ctx, Rect rect, float radius = kSheetRadius);
-
 /// Paint a subtle top fade feather over a scrolled viewport so content dissolves cleanly without a hard hairline.
 void draw_scroll_fade(DrawList& dl, Rect viewport, Color surface_bg, float scroll_y, float fade_h = 18.0F);
 

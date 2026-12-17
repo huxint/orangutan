@@ -54,6 +54,7 @@ namespace {
       .initial_usage_metric = opts.usage_metric,
       .palette_open = opts.palette_open,
       .initial_settings_page = opts.initial_settings_page,
+      .initial_chat_scroll = opts.chat_scroll,
       .renderer_info = std::move(renderer_info),
   };
 }
@@ -153,7 +154,7 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
     const float z = std::max(0.5F, app->ui_zoom());
     const float lx = static_cast<float>(area->x) / z;
     const float ly = static_cast<float>(area->y) / z;
-    if (ly < kTitlebarHeight && app->is_titlebar_drag_point(lx, ly)) {
+    if (ly < kHeaderBarHeight && app->is_header_drag_point(lx, ly)) {
       return SDL_HITTEST_DRAGGABLE;
     }
   }

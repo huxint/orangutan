@@ -422,16 +422,18 @@ void render_usage_view(UiCtx& ctx,
   const bool is_cost = (state.metric == UsageMetric::cost);
   const UsageRangeSeries& series = snap.usage.series(state.range);
 
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
+  ctx.dl.rect(area, 0.0F, th.bg);
 
-  // Borderless 48px Top Bar (Usage + 24h|7d|30d + Tokens|Cost | Summary + Refresh)
+  // Header band (Usage + 24h|7d|30d + Tokens|Cost | Summary + Refresh), clear of shell chrome
   const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
+  ctx.dl.rect(header_rect, 0.0F, th.bg);
 
-  const float header_pad_x = header_rect.w >= 680.0F ? 20.0F : 14.0F;
+  const float header_pad_x = header_rect.w >= 680.0F ? 24.0F : 16.0F;
+  const Rect hc = header_content_rect(ctx, header_rect, header_pad_x);
   constexpr float kCtrlH = 28.0F;
   const float ctrl_y = header_rect.y + (kHeaderBarHeight - kCtrlH) * 0.5F;
 
-  const float title_x = header_rect.x + header_pad_x;
+  const float title_x = hc.x;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                        title_x,
                                                        header_rect.y,
@@ -443,13 +445,13 @@ void render_usage_view(UiCtx& ctx,
 
   constexpr std::array<std::string_view, 3> kRangeLabels{"24h", "7d", "30d"};
   constexpr std::array<std::string_view, 2> kMetricLabels{"Tokens", "Cost"};
-  const bool compact_refresh = (header_rect.w < 680.0F);
+  const bool compact_refresh = (hc.w < 640.0F);
   const float refresh_w = compact_refresh ? 28.0F : 88.0F;
-  const float refresh_x = header_rect.x + header_rect.w - header_pad_x - refresh_w;
+  const float refresh_x = hc.x + hc.w - refresh_w;
 
-  const float range_x = title_x + title_w + (header_rect.w >= 680.0F ? 16.0F : 10.0F);
-  const float range_w = header_rect.w >= 600.0F ? 138.0F : 122.0F;
-  const float metric_w = header_rect.w >= 600.0F ? 118.0F : 106.0F;
+  const float range_x = title_x + title_w + (hc.w >= 640.0F ? 16.0F : 10.0F);
+  const float range_w = hc.w >= 560.0F ? 138.0F : 122.0F;
+  const float metric_w = hc.w >= 560.0F ? 118.0F : 106.0F;
   const float metric_x = range_x + range_w + 8.0F;
 
   if (range_x + range_w + 8.0F <= refresh_x) {
@@ -525,6 +527,8 @@ void render_usage_view(UiCtx& ctx,
         },
         IconKind::refresh);
   }
+
+  ctx.dl.divider(header_rect.x, header_rect.y + header_rect.h - 1.0F, header_rect.w, th.line_soft, 1.0F);
 
   // Scrollable Analytics Canvas (centered max 1080px, fluid margins on narrow windows)
   const Rect viewport{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
@@ -875,7 +879,7 @@ void render_usage_view(UiCtx& ctx,
 
   cursor_y += agents_card_h + 24.0F;
 
-  draw_scroll_fade(ctx.dl, viewport, th.surface, state.scroll.scroll_y, 16.0F);
+  draw_scroll_fade(ctx.dl, viewport, th.bg, state.scroll.scroll_y, 16.0F);
   ctx.pop_clip();
 
   const float total_content_h = cursor_y - start_y + 20.0F;

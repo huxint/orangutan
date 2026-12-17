@@ -382,7 +382,7 @@ void render_command_palette(UiCtx& ctx,
     const float target_sel_y = static_cast<float>(state.selected_idx) * (kRowH + kRowGap);
     const float anim_sel_y = ctx.spring(kPaletteSelYId, target_sel_y, kSpringSnappy);
     const Rect sel_rect{list_vp.x + kRowInset, list_vp.y + kListPadY - state.scroll.scroll_y + anim_sel_y, row_w, kRowH};
-    ctx.dl.rect(sel_rect, kRowRadius, th.accent.with_alpha(th.dark ? 0.16F : 0.10F));
+    ctx.dl.rect(sel_rect, kRowRadius, th.selected);
 
     for (int i = 0; i < count; ++i) {
       const float ry = list_vp.y + kListPadY - state.scroll.scroll_y + static_cast<float>(i) * (kRowH + kRowGap);
@@ -410,14 +410,14 @@ void render_command_palette(UiCtx& ctx,
       float right_edge = row.x + row.w - 10.0F;
       const float cat_w = ctx.atlas.measure_text(entry.category, type::meta, FontStyle::medium) + 12.0F;
       const Rect cat_pill{right_edge - cat_w, row.center_y() - 9.5F, cat_w, 19.0F};
-      ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.fill(1.0F));
+      ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.panel, th.line_soft, 1.0F);
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      cat_pill.x + 6.0F,
                                      cat_pill.y,
                                      cat_pill.h,
                                      entry.category,
                                      type::meta,
-                                     selected ? th.accent : th.muted,
+                                     selected ? th.text : th.muted,
                                      FontStyle::medium);
       right_edge = cat_pill.x - 8.0F;
 

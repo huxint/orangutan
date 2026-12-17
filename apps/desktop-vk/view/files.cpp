@@ -460,7 +460,7 @@ void render_files_view(UiCtx& ctx,
 
       ctx.dl.set_opacity(prev_op);
       if (lang.is_markdown) {
-        draw_scroll_fade(ctx.dl, pvp, th.surface, state.preview_scroll.scroll_y, 16.0F);
+        draw_scroll_fade(ctx.dl, pvp, th.bg, state.preview_scroll.scroll_y, 16.0F);
       }
       ctx.pop_clip();
 

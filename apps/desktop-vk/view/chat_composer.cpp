@@ -223,7 +223,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
   const float pop_h = kHeaderH + static_cast<float>(kChatQuickPrompts.size()) * kRowH + 10.0F;
   const float px = std::round(
       std::clamp(plus_btn_rect.x, area.x + 12.0F, std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
-  const float base_py = std::max(kTitlebarHeight + 8.0F, plus_btn_rect.y - pop_h - 10.0F);
+  const float base_py = std::max(kHeaderBarHeight + 8.0F, plus_btn_rect.y - pop_h - 10.0F);
   const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
@@ -238,7 +238,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
                                  box.x + 12.0F,
                                  box.y + 4.0F,
                                  kHeaderH - 4.0F,
-                                 "QUICK PROMPTS",
+                                 "Quick prompts",
                                  type::meta,
                                  th.muted,
                                  FontStyle::semibold);
@@ -332,7 +332,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   const float px = std::round(std::clamp(chip_rect.x + chip_rect.w - pop_w,
                                          area.x + 12.0F,
                                          std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
-  const float base_py = std::max(kTitlebarHeight + 8.0F, chip_rect.y - pop_h - 10.0F);
+  const float base_py = std::max(kHeaderBarHeight + 8.0F, chip_rect.y - pop_h - 10.0F);
   const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
@@ -344,7 +344,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   }
 
   float y = box.y + 9.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "MODEL", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Model", type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
   const auto apply_model_effort = [&bridge, cb = cbs.on_set_model_and_effort](std::string model, ReasoningEffort eff) {
@@ -363,7 +363,7 @@ void draw_composer_model_popover(UiCtx& ctx,
     const bool hov = interactive && ctx.is_hovered(row);
     const float hov_t = ctx.smooth(widget_id("chat.model_pop.row", i), (!active && hov) ? 1.0F : 0.0F, 22.0F);
     if (active) {
-      ctx.dl.rect(row, row_r, th.accent_soft);
+      ctx.dl.rect(row, row_r, th.selected);
     } else if (hov_t > 0.005F) {
       ctx.dl.rect(row, row_r, th.hover.with_alpha(hov_t));
     }
@@ -373,12 +373,12 @@ void draw_composer_model_popover(UiCtx& ctx,
                                    row.h,
                                    m,
                                    type::ui,
-                                   active ? th.accent : th.text,
+                                   active ? th.text : th.text,
                                    active ? FontStyle::semibold : FontStyle::regular,
                                    std::max(40.0F, row.w - 32.0F),
                                    true);
     if (active) {
-      ctx.dl.icon(IconKind::check, row.x + row.w - 13.0F, row.center_y(), 12.0F, th.accent);
+      ctx.dl.icon(IconKind::check, row.x + row.w - 13.0F, row.center_y(), 12.0F, th.text);
     }
     if (interactive) {
       ctx.add_hit(
@@ -393,8 +393,9 @@ void draw_composer_model_popover(UiCtx& ctx,
     y += kRowH;
   }
 
+  ctx.dl.divider(box.x + 1.0F, y + 6.0F, box.w - 2.0F, th.line_soft, 1.0F);
   y += 12.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "REASONING EFFORT", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Reasoning effort", type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
   static constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Med", "High", "XHigh"};
@@ -582,15 +583,20 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     draw_approval_banner(ctx, bridge, *snap.pending_approval, state, cbs, *layout.approval_rect);
   }
 
-  // 3. Borderless Tonal Composer Capsule (focus ring appears only when focused)
+  // 3. Floating composer sheet: soft ambient shadow, hairline that darkens on hover/focus (no tinted glow).
   const Rect composer_rect = layout.composer_rect;
   const float comp_radius = (layout.clamped_lines == 1U && !layout.has_quote_reply) ? (composer_rect.h * 0.5F) : 16.0F;
   const float comp_focus_t = ctx.smooth(widget_id("chat.composer.focus"), composer_focused ? 1.0F : 0.0F, 20.0F);
   const float comp_hov_t =
       ctx.smooth(widget_id("chat.composer.hov"), ctx.is_hovered(composer_rect) ? 1.0F : 0.0F, 18.0F);
-  const Color comp_bg = lerp_color(th.input_bg, th.hover, 0.35F * comp_hov_t);
-  const Color comp_ring = th.accent.with_alpha((th.dark ? 0.52F : 0.44F) * comp_focus_t);
-  ctx.dl.rect(composer_rect, comp_radius, comp_bg, comp_ring, comp_focus_t > 0.01F ? 1.5F : 0.0F);
+  ctx.dl.shadow(composer_rect,
+                comp_radius,
+                18.0F,
+                6.0F,
+                th.shadow.with_alpha((th.dark ? 0.30F : 0.06F) * (0.6F + 0.4F * comp_focus_t)));
+  const Color comp_border =
+      lerp_color(lerp_color(th.line, th.line_strong, comp_hov_t), focus_border_color(th), comp_focus_t * 0.75F);
+  ctx.dl.rect(composer_rect, comp_radius, th.input_bg, comp_border, 1.0F);
 
   float row_top = composer_rect.y + (layout.has_quote_reply ? 8.0F : 5.0F);
   if (layout.has_quote_reply) {
@@ -665,15 +671,15 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     const bool chip_hov = layout.show_model_chip && ctx.is_hovered(chip);
     const float chip_t =
         ctx.smooth(widget_id("chat.composer.model_chip"), (chip_hov || state.model_menu_open) ? 1.0F : 0.0F, 18.0F);
-    const Color chip_bg = state.model_menu_open ? th.accent_soft : th.fill(0.85F + 0.75F * chip_t);
-    ctx.dl.pill(chip, chip_bg);
+    const Color chip_bg = state.model_menu_open ? th.selected : lerp_color(th.panel, th.hover, chip_t);
+    ctx.dl.pill(chip, chip_bg, chip_bg, 0.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    chip.x + 8.0F,
                                    chip.y,
                                    chip.h,
                                    layout.model_chip_text,
                                    type::meta,
-                                   state.model_menu_open ? th.accent : lerp_color(th.muted, th.text, chip_t),
+                                   state.model_menu_open ? th.text : lerp_color(th.muted, th.text, chip_t),
                                    FontStyle::medium,
                                    std::max(24.0F, chip.w - 22.0F),
                                    true);
@@ -681,7 +687,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
                 chip.x + chip.w - 9.0F,
                 chip.center_y(),
                 9.5F,
-                state.model_menu_open ? th.accent : lerp_color(th.muted, th.subtext, chip_t));
+                state.model_menu_open ? th.text : lerp_color(th.muted, th.subtext, chip_t));
     if (chip_hov && !state.model_menu_open) {
       ctx.set_tooltip(chip,
                       std::format("{} · {} effort (click to switch)",
@@ -811,9 +817,9 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     const float prs_t = ctx.smooth(widget_id("chat.send.prs"), prs ? 1.0F : 0.0F, 28.0F);
     const float btn_r = 15.0F * (1.0F - 0.05F * prs_t);
     const Color active_bg =
-        lerp_color(lerp_color(th.accent, th.accent_hover, hov_t), lerp_color(th.accent_hover, th.text, 0.10F), prs_t);
-    const Color bg = lerp_color(th.fill(1.25F), active_bg, ready_t);
-    const Color fg = lerp_color(th.muted, th.on_accent, ready_t);
+        lerp_color(lerp_color(th.primary, th.primary_hover, hov_t), lerp_color(th.primary_hover, th.muted, 0.18F), prs_t);
+    const Color bg = lerp_color(th.panel, active_bg, ready_t);
+    const Color fg = lerp_color(th.muted, th.on_primary, ready_t);
     ctx.dl.circle(send_btn.center_x(), send_btn.center_y(), btn_r, bg);
     ctx.dl.icon(IconKind::send, send_btn.center_x(), send_btn.center_y(), 13.5F * (1.0F - 0.05F * prs_t), fg);
     if (has_text) {

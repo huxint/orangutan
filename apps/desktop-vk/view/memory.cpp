@@ -474,7 +474,7 @@ void render_memory_view(UiCtx& ctx,
 
       ry += 32.0F;
       ctx.dl.set_opacity(prev_op);
-      draw_scroll_fade(ctx.dl, reader_vp, th.surface, state.scroll.scroll_y, 16.0F);
+      draw_scroll_fade(ctx.dl, reader_vp, th.bg, state.scroll.scroll_y, 16.0F);
       ctx.pop_clip();
 
       state.scroll.set_bounds(ry - start_ry + 28.0F, reader_vp.h);

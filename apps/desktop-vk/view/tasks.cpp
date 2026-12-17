@@ -803,7 +803,7 @@ void render_tasks_view(UiCtx& ctx,
         my += 28.0F;
       }
 
-      draw_scroll_fade(ctx.dl, detail_vp, th.surface, state.detail_scroll.scroll_y, 16.0F);
+      draw_scroll_fade(ctx.dl, detail_vp, th.bg, state.detail_scroll.scroll_y, 16.0F);
       ctx.pop_clip();
       ctx.dl.set_opacity(prev_detail_op);
 

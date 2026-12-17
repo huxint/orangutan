@@ -512,27 +512,28 @@ void append_broken_chunks(TextMeasurer& measurer,
     }
 
     if (span.kind == InlineKind::inline_code) {
-      const float tw = measurer.advance(span.text, font_size, FontStyle::mono);
+      const float code_pt = font_size * kInlineCodeScale;
+      const float tw = measurer.advance(span.text, code_pt, FontStyle::mono) + kInlineCodePadX * 2.0F;
       if (tw <= max_width) {
         atoms.push_back(FlowAtom{
             .kind = InlineKind::inline_code,
             .style = FontStyle::mono,
-            .font_size = font_size,
+            .font_size = code_pt,
             .text = span.text,
             .url = span.url,
             .width = tw,
-            .pad_x = 0.0F,
+            .pad_x = kInlineCodePadX,
         });
       } else {
         append_broken_chunks(measurer,
                              atoms,
                              InlineKind::inline_code,
                              FontStyle::mono,
-                             font_size,
+                             code_pt,
                              span.text,
                              span.url,
                              max_width,
-                             0.0F);
+                             kInlineCodePadX);
       }
       continue;
     }
@@ -773,7 +774,7 @@ void finalize_flow_line(TextMeasurer& measurer, FlowLine& line) {
     }
 
     if (span.kind == InlineKind::inline_code) {
-      cur_w += measurer.advance(span.text, font_size, FontStyle::mono);
+      cur_w += measurer.advance(span.text, font_size * kInlineCodeScale, FontStyle::mono) + kInlineCodePadX * 2.0F;
     } else {
       cur_w += measurer.advance(span.text, font_size, font_style_for(span.kind, base_style));
     }
@@ -866,7 +867,19 @@ MarkdownMetrics emit_inlines(LaidBlock& out,
             .scroll_group = scroll_group,
         });
       } else if (run.kind == InlineKind::inline_code) {
-        // Pure typographic inline code: zero background box, zero pill padding, distinctive monospace ink directly on canvas.
+        // Quiet neutral chip (no tinted ink): a soft rounded wash hugging the monospace cap band.
+        const FontMetrics cm = measurer.metrics(run.font_size, FontStyle::mono);
+        const float chip_h = std::round(run.font_size * 1.5F);
+        const float chip_y = baseline_y - cm.cap_height * 0.5F - chip_h * 0.5F;
+        out.decor.push_back(LaidDecor{
+            .kind = LaidDecor::Kind::rect,
+            .rect = Rect{rx + 0.5F, chip_y, std::max(1.0F, run.width - 1.0F), chip_h},
+            .radius = 4.0F,
+            .fill = md_style.inline_code_bg,
+            .plain_begin = p_begin,
+            .plain_end = p_end,
+            .scroll_group = scroll_group,
+        });
         out.runs.push_back(LaidRun{
             .box = Rect{rx, cur_y, run.width, line.height},
             .baseline = baseline_y,
@@ -1848,16 +1861,18 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
           MarkdownStyle h_md = style;
           switch (node.level) {
             case 1:
-              scale = 1.58F;
-              top_pad = is_first_block ? 0.0F : 18.0F;
+              scale = 1.5F;
+              top_pad = is_first_block ? 0.0F : 22.0F;
+              hstyle = FontStyle::semibold;
               break;
             case 2:
-              scale = 1.32F;
-              top_pad = is_first_block ? 0.0F : 14.0F;
+              scale = 1.27F;
+              top_pad = is_first_block ? 0.0F : 18.0F;
+              hstyle = FontStyle::semibold;
               break;
             case 3:
-              scale = 1.16F;
-              top_pad = is_first_block ? 0.0F : 10.0F;
+              scale = 1.12F;
+              top_pad = is_first_block ? 0.0F : 12.0F;
               hstyle = FontStyle::semibold;
               break;
             case 4:
@@ -1927,12 +1942,18 @@ layout_table(const Table& table, const MarkdownStyle& style, float eff_w, TextMe
             return out;
           }
 
-          // Pure editorial blockquote: clean indentation + softened ink, zero box, zero border, zero bar.
+          // Editorial blockquote: a single hairline rule on the leading edge + softened ink; no box, no tint.
           const float inner_w = std::max(kMinLayoutWidth, eff_w - kQuoteIndent);
           MarkdownStyle qstyle = style;
           qstyle.text = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.86F} : lerp_color(style.text, style.muted, 0.34F);
           const LaidBlock children = layout_block_sequence(node.blocks, qstyle, inner_w, measurer, list_depth);
           const float total_h = std::max(children.height, min_h) + kQuotePadY * 2.0F;
+          out.decor.push_back(LaidDecor{
+              .kind = LaidDecor::Kind::rect,
+              .rect = Rect{0.0F, kQuotePadY + 1.0F, 2.0F, std::max(1.0F, total_h - kQuotePadY * 2.0F - 2.0F)},
+              .radius = 1.0F,
+              .fill = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.42F} : lerp_color(style.rule_color, style.muted, 0.35F),
+          });
           merge_child_block(out, children, kQuoteIndent, kQuotePadY);
           out.width = kQuoteIndent + children.width;
           out.height = total_h;
@@ -2249,6 +2270,7 @@ std::uint64_t MarkdownStyle::style_hash() const noexcept {
   h.mix_color(link);
   h.mix_color(accent);
   h.mix_color(inline_code_fg);
+  h.mix_color(inline_code_bg);
   h.mix_color(code_bg);
   h.mix_color(rule_color);
   h.mix_color(bullet_accent);
@@ -2280,12 +2302,13 @@ MarkdownStyle MarkdownStyle::for_agent(const Theme& theme) noexcept {
       .code_line_numbers = true,
       .collapse_long_code = true,
       .upgraded_tables = true,
-      .canvas_bg = theme.surface,
+      .canvas_bg = theme.bg,
       .text = theme.text,
       .muted = theme.muted,
       .link = theme.link,
       .accent = theme.accent,
-      .inline_code_fg = theme.dark ? hex(0xF08AA4) : hex(0xB83254),
+      .inline_code_fg = lerp_color(theme.text, theme.subtext, 0.2F),
+      .inline_code_bg = theme.dark ? hex(0x2A2A2E) : hex(0xEFEFEB),
       .code_bg = theme.code_bg,
       .rule_color = theme.line,
       .bullet_accent = lerp_color(theme.muted, theme.text, 0.15F),
@@ -2314,8 +2337,9 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .muted = theme.muted,
       .link = theme.link,
       .accent = theme.accent,
-      .inline_code_fg = theme.dark ? hex(0xF08AA4) : hex(0xB83254),
-      .code_bg = theme.dark ? hex(0x131726) : hex(0xE5EAF6),
+      .inline_code_fg = theme.bubble_user_text,
+      .inline_code_bg = theme.dark ? hex(0x323236) : hex(0xE6E6E1),
+      .code_bg = theme.dark ? hex(0x1E1E21) : hex(0xEAEAE5),
       .rule_color = theme.bubble_user_border,
       .bullet_accent = lerp_color(theme.muted, theme.text, 0.15F),
       .checkbox_checked_bg = theme.accent,
@@ -2701,7 +2725,7 @@ compute_block_selection_rects(const LaidBlock& block,
       x0 = run.box.x + run.box.w * (static_cast<float>(s0 - r0) / len);
       x1 = run.box.x + run.box.w * (static_cast<float>(s1 - r0) / len);
     } else {
-      const float pad_x = (run.role == RunRole::footnote_ref) ? kFootnoteRefPadX : 0.0F;
+      const float pad_x = run_text_pad_x(run.role);
       const float text_x = run.box.x + pad_x;
       if (s0 > r0) {
         x0 = text_x + (caret_x_fn ? caret_x_fn(run, s0 - r0) : 0.0F);

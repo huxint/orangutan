@@ -24,7 +24,6 @@ struct InspectorViewState {
 
 /// Host shell callbacks wired into the right context inspector.
 struct InspectorCallbacks {
-  std::function<void()> on_close{};
   std::function<void(CompanionId)> on_select_agent_dm{};
   std::function<void()> on_open_memory_view{};
   std::function<void()> on_open_files_view{};

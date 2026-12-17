@@ -35,6 +35,7 @@ struct LaunchOptions {
   bool help{false};
   float screenshot_time{0.0F};
   float stream_cut{-1.0F};
+  float chat_scroll{-1.0F};
   std::optional<StreamRevealStyle> stream_reveal{};
 };
 

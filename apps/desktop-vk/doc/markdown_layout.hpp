@@ -22,6 +22,8 @@ namespace orangutan::vkui::md {
 using TextMeasurer = orangutan::vkui::TextMeasurer;
 
 inline constexpr float kFootnoteRefPadX = 1.5F;
+inline constexpr float kInlineCodePadX = 4.0F;   ///< Horizontal inset of inline code text inside its neutral chip.
+inline constexpr float kInlineCodeScale = 0.9F;  ///< Inline monospace size relative to the surrounding prose.
 
 /// Visual and typographic configuration for Markdown layout and Vulkan rendering.
 struct MarkdownStyle {
@@ -43,6 +45,7 @@ struct MarkdownStyle {
   Color link{};
   Color accent{};
   Color inline_code_fg{};
+  Color inline_code_bg{};
   Color code_bg{};
   Color rule_color{};
   Color bullet_accent{};
@@ -57,7 +60,7 @@ struct MarkdownStyle {
   /// Standard theme-adaptive Markdown palette for assistant bubbles, handbooks, and inspector views.
   [[nodiscard]] static MarkdownStyle for_agent(const Theme& theme) noexcept;
 
-  /// Soft mist-tinted Markdown palette tuned for user chat bubbles.
+  /// Neutral Markdown palette tuned for borderless user chat bubbles.
   [[nodiscard]] static MarkdownStyle for_user_bubble(const Theme& theme) noexcept;
 };
 
@@ -82,6 +85,17 @@ enum class RunRole : std::uint8_t {
   math_text,
   diagram_anchor,
 };
+
+/// Horizontal text inset of a laid run inside its box (chip padding for inline code and footnote refs).
+[[nodiscard]] constexpr float run_text_pad_x(RunRole role) noexcept {
+  if (role == RunRole::footnote_ref) {
+    return kFootnoteRefPadX;
+  }
+  if (role == RunRole::inline_code) {
+    return kInlineCodePadX;
+  }
+  return 0.0F;
+}
 
 /// Positioned OpenType MATH glyph inside a laid-out Markdown block (STIX Two Math).
 struct LaidMathGlyph {

@@ -1662,25 +1662,31 @@ TEST_CASE("Theme elevation tokens, WCAG AA ink contrast, and concentric radii sa
   const Theme lt = light_theme();
   const Theme dt = dark_theme();
 
-  // Architectural sheet elevation stratification:
-  // Outer chrome (bg/sidebar/rail) is unified; Light lifts sheets above chrome (surface > panel > bg);
-  // Dark ascends monotonically (bg < surface < panel < raised).
-  REQUIRE(rel_lum(lt.surface) > rel_lum(lt.panel));
-  REQUIRE(rel_lum(lt.panel) > rel_lum(lt.bg));
-  REQUIRE(rel_lum(dt.bg) < rel_lum(dt.surface));
-  REQUIRE(rel_lum(dt.surface) < rel_lum(dt.panel));
-  REQUIRE(rel_lum(dt.panel) < rel_lum(dt.raised));
+  // Monotonic surface stratification: Light descends bg > inspector > sidebar > sidebar_hover;
+  // Dark ascends bg < inspector < sidebar < surface < raised.
+  REQUIRE(rel_lum(lt.bg) > rel_lum(lt.inspector));
+  REQUIRE(rel_lum(lt.inspector) > rel_lum(lt.sidebar));
+  REQUIRE(rel_lum(lt.sidebar) > rel_lum(lt.sidebar_hover));
+  REQUIRE(rel_lum(dt.bg) < rel_lum(dt.inspector));
+  REQUIRE(rel_lum(dt.inspector) < rel_lum(dt.sidebar));
+  REQUIRE(rel_lum(dt.sidebar) < rel_lum(dt.surface));
+  REQUIRE(rel_lum(dt.surface) < rel_lum(dt.raised));
 
-  // WCAG AA >= 4.5:1 contrast for primary text, subtext, and muted inks on both primary sheet and outer chrome.
-  REQUIRE(contrast(lt.text, lt.surface) >= 12.0);
+  // Ink primary actions stay AA-legible, and neutral selection never reuses the brand accent.
+  REQUIRE(contrast(lt.on_primary, lt.primary) >= 12.0);
+  REQUIRE(contrast(dt.on_primary, dt.primary) >= 12.0);
+  REQUIRE(lt.selected_text.r == Catch::Approx(lt.text.r));
+  REQUIRE(dt.selected_text.r == Catch::Approx(dt.text.r));
+  REQUIRE(contrast(focus_border_color(lt), lt.bg) > contrast(lt.line_strong, lt.bg));
+  REQUIRE(contrast(focus_border_color(dt), dt.bg) > contrast(dt.line_strong, dt.bg));
+
+  // WCAG AA >= 4.5:1 contrast for primary text, subtext, and muted inks on both primary canvas and sidebar.
   REQUIRE(contrast(lt.text, lt.bg) >= 12.0);
-  REQUIRE(contrast(lt.subtext, lt.surface) >= 7.0);
-  REQUIRE(contrast(lt.subtext, lt.bg) >= 7.0);
-  REQUIRE(contrast(lt.muted, lt.surface) >= 4.5);
-  REQUIRE(contrast(dt.text, dt.surface) >= 12.0);
+  REQUIRE(contrast(lt.subtext, lt.sidebar) >= 7.0);
+  REQUIRE(contrast(lt.muted, lt.bg) >= 4.5);
   REQUIRE(contrast(dt.text, dt.bg) >= 12.0);
-  REQUIRE(contrast(dt.subtext, dt.surface) >= 7.0);
-  REQUIRE(contrast(dt.muted, dt.surface) >= 4.5);
+  REQUIRE(contrast(dt.subtext, dt.sidebar) >= 7.0);
+  REQUIRE(contrast(dt.muted, dt.bg) >= 4.5);
 
   // Concentric inner radii obey R_inner = max(min_r, R_outer - inset).
   REQUIRE(concentric_radius(14.0F, 6.0F) == Catch::Approx(8.0F));
@@ -2253,8 +2259,13 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
       return r.role == md::RunRole::alert_title && r.text == "Tip" && !r.selectable;
     }));
 
-    // Plain blockquote uses pure indentation with zero box rect and zero vertical bar.
-    REQUIRE(laid.blocks[2]->decor.empty());
+    // Plain blockquote: one thin leading rule (no box, no tint) and text indented past it.
+    REQUIRE(laid.blocks[2]->decor.size() == 1U);
+    const md::LaidDecor& quote_rule = laid.blocks[2]->decor.front();
+    REQUIRE(quote_rule.kind == md::LaidDecor::Kind::rect);
+    REQUIRE(quote_rule.rect.x == Catch::Approx(0.0F));
+    REQUIRE(quote_rule.rect.w <= 2.5F);
+    REQUIRE(quote_rule.rect.h > 8.0F);
     REQUIRE_FALSE(laid.blocks[2]->runs.empty());
     REQUIRE(laid.blocks[2]->runs.front().box.x >= 14.0F);
 
@@ -2344,11 +2355,10 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
             Catch::Approx(0.5F * (light_theme().bubble_user_border.r + dark_theme().bubble_user_border.r)));
   }
 
-  SECTION("inline code renders background-free in distinctive monospace ink flush with line rhythm") {
+  SECTION("inline code renders as a neutral padded chip in slightly smaller monospace flush with line rhythm") {
     const md::Document doc = md::parse("Hooked live `provider_response` and `tnum` events.");
     const md::DocLayout laid = md::layout_markdown(doc, style, 520.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 1U);
-    REQUIRE(laid.blocks[0]->decor.empty());
     const auto& runs = laid.blocks[0]->runs;
     const auto it_prose = std::ranges::find_if(runs, [](const md::LaidRun& r) { return r.role == md::RunRole::text; });
     const auto it_code = std::ranges::find_if(runs, [](const md::LaidRun& r) {
@@ -2356,16 +2366,30 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     });
     REQUIRE(it_prose != runs.end());
     REQUIRE(it_code != runs.end());
-    // Exact font-size parity with surrounding text and zero horizontal pill padding.
-    REQUIRE(it_code->pt == Catch::Approx(it_prose->pt));
-    REQUIRE(it_code->box.w == Catch::Approx(measurer.advance("provider_response", it_code->pt, FontStyle::mono)));
+    // Monospace scaled under the prose size, with symmetric chip padding folded into the run box.
+    REQUIRE(it_code->pt == Catch::Approx(it_prose->pt * md::kInlineCodeScale));
+    REQUIRE(it_code->box.w == Catch::Approx(measurer.advance("provider_response", it_code->pt, FontStyle::mono) +
+                                            md::kInlineCodePadX * 2.0F));
+    REQUIRE(md::run_text_pad_x(md::RunRole::inline_code) == Catch::Approx(md::kInlineCodePadX));
     // Seamless line-height box matching surrounding prose for clean drag-selection highlighting.
     REQUIRE(it_code->box.y == Catch::Approx(it_prose->box.y));
     REQUIRE(it_code->box.h == Catch::Approx(it_prose->box.h));
-    // Distinct accent-colored code ink (separate from both body charcoal and link blue).
+    // One quiet neutral chip per code span, tied to the span's plain range so it streams in with the text.
+    const auto& decor = laid.blocks[0]->decor;
+    REQUIRE(decor.size() == 2U);
+    const auto it_chip = std::ranges::find_if(decor, [&](const md::LaidDecor& d) {
+      return d.plain_begin == it_code->plain_begin && d.plain_end == it_code->plain_end;
+    });
+    REQUIRE(it_chip != decor.end());
+    REQUIRE(it_chip->kind == md::LaidDecor::Kind::rect);
+    REQUIRE(it_chip->fill.r == Catch::Approx(style.inline_code_bg.r));
+    REQUIRE(it_chip->rect.x >= it_code->box.x);
+    REQUIRE(it_chip->rect.x + it_chip->rect.w <= it_code->box.x + it_code->box.w + 0.01F);
+    REQUIRE(it_chip->rect.h < it_code->box.h);
+    // Neutral ink: never the link blue, and the chip is a near-neutral wash (no strong hue).
     REQUIRE(it_code->color.r == Catch::Approx(style.inline_code_fg.r));
-    REQUIRE(it_code->color.r != Catch::Approx(style.text.r));
-    REQUIRE(it_code->color.r != Catch::Approx(style.link.r));
+    REQUIRE(it_code->color.b != Catch::Approx(style.link.b));
+    REQUIRE(std::abs(style.inline_code_bg.r - style.inline_code_bg.b) < 0.03F);
   }
 
   SECTION("selection merges multi-token code lines into one continuous rect per visual line with joined corners") {

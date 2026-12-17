@@ -44,6 +44,7 @@ void print_help() {
                "  --time <sec>            Advance animation clock before offscreen PNG capture\n"
                "  --stream-cut <0..1>     Truncate showcase Markdown message at fraction and mark streaming\n"
                "  --stream-reveal <mode>  Streaming text reveal style: blur_in|pixel_trail (default: blur_in)\n"
+               "  --chat-scroll <px>      Scroll the conversation timeline to <px> from the top before capture\n"
                "  --showcase              Populate realistic multi-agent workspace showcase state\n"
                "  --palette               Open the Ctrl+K Command Palette on startup\n"
                "  --validate              Enable VK_LAYER_KHRONOS_validation if available\n"
@@ -242,6 +243,13 @@ template <typename T>
         return false;
       }
       opts.stream_cut = *parsed;
+    } else if (a == "--chat-scroll" && i + 1 < argc) {
+      const auto parsed = parse_number<float>(argv[++i]);
+      if (!parsed || *parsed < 0.0F) {
+        std::println(stderr, "Invalid --chat-scroll value: expected >= 0");
+        return false;
+      }
+      opts.chat_scroll = *parsed;
     } else if (a == "--stream-reveal" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_stream_reveal(val);

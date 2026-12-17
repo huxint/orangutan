@@ -1126,7 +1126,7 @@ void render_chat_view(UiCtx& ctx,
     state.model_menu_open = false;
   }
 
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
+  ctx.dl.rect(area, 0.0F, th.bg);
 
   const ConversationSummary* active_conv = find_active_conversation(snap);
   const std::string active_title =
@@ -1238,6 +1238,11 @@ void render_chat_view(UiCtx& ctx,
 
   const float total_content_h = cursor_y + bottom_content_pad;
   state.scroll.set_bounds(total_content_h, timeline_rect.h);
+  if (state.pending_scroll_top >= 0.0F && !conv_switched) {
+    state.scroll.pinned_to_bottom = false;
+    state.scroll.scroll_to(state.pending_scroll_top, true);
+    state.pending_scroll_top = -1.0F;
+  }
   if (col_resized) {
     if (state.scroll.pinned_to_bottom) {
       state.scroll.scroll_to_bottom(true);
@@ -1645,10 +1650,7 @@ void render_chat_view(UiCtx& ctx,
       }
     }
 
-    // Soft top dissolve fade directly on the rounded surface sheet (replaces hard header divider).
-    draw_scroll_fade(ctx.dl, timeline_rect, th.surface, state.scroll.scroll_y, 18.0F);
-
-    // Draw deferred floating hover action bars above all bubbles & top scrim within the timeline clip.
+    // Draw deferred floating hover action bars above all bubbles within the timeline clip.
     for (const auto& bar : pending_hover_bars) {
       draw_floating_hover_bar(ctx, bridge, state, cbs, bar, min_hover_bar_y);
     }
@@ -1660,46 +1662,37 @@ void render_chat_view(UiCtx& ctx,
   draw_scrollbar(ctx, timeline_rect, state.scroll, kChatScrollId);
 
   // -------------------------------------------------------------------------
-  // 4. Borderless Top Header & Optional Search Strip (directly on `theme.surface`)
+  // 4. Header band: title + actions inside the shell's chrome-safe stretch; hairline only once scrolled.
   // -------------------------------------------------------------------------
   const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
+  const Rect hdr = header_safe_rect(ctx, header_rect);
+  ctx.dl.rect(header_rect, 0.0F, th.bg);
+  const float hdr_line_t =
+      state.search_open
+          ? 1.0F
+          : std::clamp(ctx.smooth(widget_id("chat.hdr.line"), state.scroll.scroll_y > 1.0F ? 1.0F : 0.0F, 16.0F),
+                       0.0F,
+                       1.0F);
+  if (hdr_line_t > 0.01F) {
+    ctx.dl.divider(header_rect.x,
+                   header_rect.y + header_rect.h - 1.0F,
+                   header_rect.w,
+                   th.line.with_alpha(th.line.a * hdr_line_t),
+                   1.0F);
+  }
 
   constexpr float kHdrBtn = 28.0F;
   const float btn_y = header_rect.y + (header_rect.h - kHdrBtn) * 0.5F;
-  const Rect inspector_btn{header_rect.x + header_rect.w - 10.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
+  const Rect inspector_btn{hdr.x + hdr.w - 12.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
   const Rect search_btn{inspector_btn.x - 4.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
+  const float left_x = hdr.x + (hdr.x > header_rect.x + 0.5F ? 8.0F : 20.0F);
 
-  // Smoothly slide in a left Chats sidebar toggle whenever the sidebar is collapsed or in compact drawer mode.
-  const float sb_toggle_t =
-      std::clamp(ctx.smooth(kChatHeaderSbToggleId, cbs.show_sidebar_toggle ? 1.0F : 0.0F, 22.0F), 0.0F, 1.0F);
-  const float left_shift = std::round(sb_toggle_t * 34.0F);
-  if (sb_toggle_t > 0.02F) {
-    const Rect sidebar_btn{header_rect.x + 10.0F, btn_y, kHdrBtn, kHdrBtn};
-    const float prev_op = ctx.dl.opacity();
-    ctx.dl.set_opacity(prev_op * sb_toggle_t);
-    draw_icon_button(
-        ctx,
-        sidebar_btn,
-        IconKind::sidebar_left,
-        [toggle = cbs.on_toggle_sidebar]() {
-          if (toggle) {
-            toggle();
-          }
-        },
-        cbs.sidebar_open ? "Hide chats (Ctrl+B)" : "Show chats (Ctrl+B)",
-        cbs.sidebar_open,
-        14.5F,
-        8.0F,
-        widget_id("chat.hdr.sidebar"));
-    ctx.dl.set_opacity(prev_op);
-  }
-
-  const float header_av_cx = header_rect.x + 28.0F + left_shift;
+  const float header_av_cx = left_x + 11.0F;
   const float header_av_cy = header_rect.center_y();
   const bool use_channel_icon =
       (active_conv != nullptr && (active_conv->kind == ConversationKind::channel || !active_conv->avatar_companion));
   if (use_channel_icon) {
-    draw_avatar_channel(ctx, header_av_cx, header_av_cy, 24.0F, false);
+    draw_avatar_channel(ctx, header_av_cx, header_av_cy, 22.0F, false);
   } else {
     const CompanionId cid = (active_conv != nullptr && active_conv->avatar_companion.has_value())
                                 ? *active_conv->avatar_companion
@@ -1709,13 +1702,13 @@ void render_chat_view(UiCtx& ctx,
     draw_avatar_companion(ctx,
                           header_av_cx,
                           header_av_cy,
-                          24.0F,
+                          22.0F,
                           cid,
                           snap.active_mood,
                           cbs.animate_companions,
                           bounce,
                           false);
-    const Rect av_hit{header_av_cx - 14.0F, header_av_cy - 14.0F, 28.0F, 28.0F};
+    const Rect av_hit{header_av_cx - 13.0F, header_av_cy - 13.0F, 26.0F, 26.0F};
     ctx.add_hit(
         av_hit,
         [&state,
@@ -1733,8 +1726,8 @@ void render_chat_view(UiCtx& ctx,
         CursorKind::pointer);
   }
 
-  // Title (14px semibold) + 8px gap + muted secondary label (12px) on one shared baseline
-  const float title_x = header_rect.x + 48.0F + left_shift;
+  // Title (body semibold) + 8px gap + muted secondary label on one shared baseline
+  const float title_x = left_x + 32.0F;
   const float max_left_x = search_btn.x - 12.0F;
   const FontMetrics title_fm = ctx.atlas.metrics(type::body, FontStyle::semibold);
   const float hdr_baseline = header_rect.y + title_fm.baseline_offset_for_center(header_rect.h);
@@ -1803,9 +1796,11 @@ void render_chat_view(UiCtx& ctx,
       8.0F,
       widget_id("chat.hdr.inspector"));
 
-  // Optional search bar directly beneath the borderless header
+  // Optional docked search strip directly below the header band
   if (state.search_open) {
     const Rect strip{area.x, area.y + kHeaderBarHeight, area.w, kSearchStripHeight};
+    ctx.dl.rect(strip, 0.0F, th.bg);
+    ctx.dl.divider(strip.x, strip.y + strip.h - 1.0F, strip.w, th.line_soft, 1.0F);
 
     const float bar_w = std::min(520.0F, std::max(180.0F, area.w - 32.0F));
     const float bar_x = area.x + (area.w - bar_w) * 0.5F;

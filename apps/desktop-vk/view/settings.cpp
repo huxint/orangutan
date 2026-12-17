@@ -49,13 +49,13 @@ constexpr std::string_view kChatPreviewMarkdown =
 [[nodiscard]] std::string_view group_label(SettingsGroup g) noexcept {
   switch (g) {
     case SettingsGroup::personal:
-      return "PERSONAL";
+      return "Personal";
     case SettingsGroup::agent:
-      return "AGENT";
+      return "Agent";
     case SettingsGroup::system:
-      return "SYSTEM";
+      return "System";
   }
-  return "PERSONAL";
+  return "Personal";
 }
 
 [[nodiscard]] int effort_to_index(ReasoningEffort effort) noexcept {
@@ -188,32 +188,27 @@ void draw_theme_mode_tile(UiCtx& ctx,
     const float r = kInnerR;
     // Outer chrome canvas (`pt.bg`) hosting rail + sidebar + rounded architectural sheet (`pt.surface`)
     ctx.dl.rect(win, r, pt.bg);
-    const float rail_w = std::clamp(std::round(win.w * 0.085F), 8.0F, 11.0F);
-    const float sb_w = std::clamp(std::round(win.w * 0.24F), 20.0F, 30.0F);
-    const float dot_w = std::max(3.0F, rail_w - 5.0F);
-    const float dot_x = win.x + (rail_w - dot_w) * 0.5F;
-    ctx.dl.rect(Rect{dot_x, win.y + 4.5F, dot_w, dot_w}, 1.5F, pt.accent);
-    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 13.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.accent.with_alpha(0.75F));
-    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 19.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.muted.with_alpha(0.55F));
-
-    const float sb_x = win.x + rail_w;
-    ctx.dl.rect(Rect{sb_x + 2.5F, win.y + 6.0F, std::max(6.0F, sb_w - 5.0F), 8.0F}, 2.5F, pt.selected);
-    ctx.dl.rect(Rect{sb_x + 4.5F, win.y + 9.0F, std::max(5.0F, sb_w * 0.48F), 2.0F}, 1.0F, pt.accent);
-    ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 19.0F, std::max(6.0F, sb_w * 0.58F), 2.0F}, 1.0F, pt.muted.with_alpha(0.55F));
-    ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 25.0F, std::max(5.0F, sb_w * 0.44F), 2.0F}, 1.0F, pt.muted.with_alpha(0.45F));
+    const float sb_w = std::clamp(std::round(win.w * 0.30F), 24.0F, 40.0F);
+    // Single persistent sidebar (brand, search, nav, conversations) matching outer rounded corners.
+    const float sb_x = win.x;
+    ctx.dl.rect_radii(Rect{sb_x, win.y, sb_w, win.h}, r, 0.0F, 0.0F, r, pt.sidebar);
+    ctx.dl.vdivider(sb_x + sb_w, win.y, win.h, pt.line, 1.0F);
+    ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 4.5F, 4.0F, 4.0F}, 1.2F, pt.text);
+    ctx.dl.rect(Rect{sb_x + 10.0F, win.y + 5.5F, std::max(5.0F, sb_w * 0.36F), 2.0F}, 1.0F, pt.subtext);
+    ctx.dl.rect(Rect{sb_x + 3.0F, win.y + 12.0F, std::max(6.0F, sb_w - 6.0F), 5.0F}, 1.5F, pt.input_bg, pt.line, 1.0F);
+    ctx.dl.rect(Rect{sb_x + 3.0F, win.y + 21.0F, std::max(6.0F, sb_w - 6.0F), 6.0F}, 2.0F, pt.selected);
+    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 23.0F, std::max(5.0F, sb_w * 0.50F), 2.0F}, 1.0F, pt.text);
+    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 30.5F, std::max(6.0F, sb_w * 0.58F), 2.0F}, 1.0F, pt.line_strong);
+    ctx.dl.rect(Rect{sb_x + 5.0F, win.y + 36.5F, std::max(5.0F, sb_w * 0.44F), 2.0F}, 1.0F, pt.line_strong);
 
     const float cx = sb_x + sb_w + 1.0F;
-    const float cw = std::max(8.0F, win.x + win.w - cx - 3.0F);
-    const Rect sheet_mini{cx, win.y + 5.0F, cw, std::max(10.0F, win.h - 8.0F)};
-    ctx.dl.rect(sheet_mini, 4.0F, pt.surface);
-    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + 7.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 7.5F},
-                3.0F,
-                pt.panel);
+    const float cw = std::max(8.0F, win.x + win.w - cx);
+    ctx.dl.divider(cx, win.y + 9.0F, cw - 1.0F, pt.line_soft, 1.0F);
+    ctx.dl.rect(Rect{cx + 4.0F, win.y + 13.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 8.0F}, 3.5F, pt.bubble_agent);
     const float uw = std::max(6.0F, std::min(30.0F, cw - 12.0F));
-    ctx.dl.rect(Rect{sheet_mini.x + cw - uw - 4.0F, sheet_mini.y + 18.0F, uw, 7.5F}, 3.0F, pt.bubble_user);
-    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + sheet_mini.h - 8.0F, std::max(8.0F, cw - 8.0F), 5.0F},
-                2.5F,
-                pt.input_bg);
+    ctx.dl.rect(Rect{cx + cw - uw - 4.0F, win.y + 24.0F, uw, 8.0F}, 3.5F, pt.bubble_user);
+    ctx.dl.rect(Rect{cx + 4.0F, win.y + win.h - 11.5F, std::max(8.0F, cw - 8.0F), 7.5F}, 3.0F, pt.input_bg, pt.line, 1.0F);
+    ctx.dl.circle(cx + cw - 7.5F, win.y + win.h - 7.75F, 2.2F, pt.primary);
   };
 
   if (mode == ThemeMode::system) {
@@ -469,7 +464,7 @@ void render_page_appearance(UiCtx& ctx,
   y += 14.0F;
   const Rect card{x, y, w, 92.0F};
   draw_card(ctx, card, 10.0F, false);
-  ctx.atlas.draw_text(ctx.dl, card.x + 14.0F, card.y + 11.0F, "TYPOGRAPHY SPECIMEN", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, card.x + 14.0F, card.y + 11.0F, "Typography specimen", type::meta, th.muted, FontStyle::semibold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                card.x + 14.0F,
                                card.y + 31.0F,
@@ -621,7 +616,7 @@ void render_page_chat(UiCtx& ctx,
 
   // Live Markdown Preview reflecting the live toggles above
   y += 14.0F;
-  draw_section_label(ctx, x, y, "LIVE RENDERING PREVIEW");
+  draw_section_label(ctx, x, y, "Live rendering preview");
   md::MarkdownStyle style = md::MarkdownStyle::for_agent(th);
   style.code_line_numbers = prefs.code_line_numbers;
   style.collapse_long_code = prefs.collapse_long_code;
@@ -678,7 +673,7 @@ void render_page_providers(UiCtx& ctx,
                 th.accent_line.with_alpha(route_hl * 0.7F),
                 1.0F);
   }
-  draw_section_label(ctx, x, y, "ACTIVE FAILOVER ROUTE");
+  draw_section_label(ctx, x, y, "Active failover route");
   if (s.route_chain.empty()) {
     ctx.atlas.draw_text(ctx.dl, x, y, "local-demo (built-in deterministic provider)", type::ui, th.subtext);
     y += 28.0F;
@@ -721,7 +716,7 @@ void render_page_providers(UiCtx& ctx,
                 8.0F,
                 th.accent_soft.with_alpha(prof_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "CONFIGURED PROFILES");
+  draw_section_label(ctx, x, y, "Configured profiles");
 
   if (s.profiles.empty()) {
     const Rect empty_card{x, y, w, 54.0F};
@@ -1044,7 +1039,7 @@ void render_page_permissions(UiCtx& ctx,
   }
 
   if (!s.extra_read_roots.empty() || !s.extra_write_roots.empty()) {
-    draw_section_label(ctx, x, y, "EXTRA WORKSPACE ROOTS");
+    draw_section_label(ctx, x, y, "Extra workspace roots");
     for (const auto& r : s.extra_read_roots) {
       draw_badge(ctx, x, y + 2.0F, "READ", th.panel, th.subtext, type::meta);
       ctx.atlas.draw_text_ellipsis(ctx.dl, x + 56.0F, y + 3.0F, std::max(40.0F, w - 56.0F), r, type::code, th.text, FontStyle::mono);
@@ -1261,7 +1256,7 @@ void render_page_storage(UiCtx& ctx,
   if (files_hl > 0.01F) {
     ctx.dl.rect(Rect{x - 10.0F, y - 4.0F, w + 20.0F, 28.0F}, 8.0F, th.accent_soft.with_alpha(files_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "STATE DATABASES & PREFERENCES");
+  draw_section_label(ctx, x, y, "State databases & preferences");
 
   const float col0 = x;
   const float col0_w = std::round(std::clamp(w * 0.34F, 110.0F, 186.0F));
@@ -1399,7 +1394,7 @@ void render_page_about(UiCtx& ctx,
   if (diag_hl > 0.01F) {
     ctx.dl.rect(Rect{x - 10.0F, y - 4.0F, w + 20.0F, 28.0F}, 8.0F, th.accent_soft.with_alpha(diag_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "VULKAN & ATLAS DIAGNOSTICS");
+  draw_section_label(ctx, x, y, "Vulkan & atlas diagnostics");
 
   const std::string gpu_str = ri.device_name.empty() ? std::string{"Vulkan GPU"} : ri.device_name;
   const std::string api_str = ri.api_version.empty() ? std::string{"Vulkan 1.0"} : ri.api_version;
@@ -1604,20 +1599,21 @@ void render_settings_sheet(UiCtx& ctx,
   ctx.dl.set_opacity(prev_op * open_t);
 
   constexpr float kRadius = 14.0F;
-  draw_elevated_surface(ctx, sheet, kRadius, ElevationTier::modal, th.surface);
+  draw_elevated_surface(ctx, sheet, kRadius, ElevationTier::modal, th.bg);
 
   if (is_open) {
     ctx.add_hit(sheet, {}, CursorKind::arrow);
   }
 
-  // Left navigation sidebar (`theme.bg` tonal contrast) + Right content sheet (`theme.surface`), zero vertical divider
+  // Left navigation sidebar (`theme.sidebar`) + 1px hairline + Right content pane (`theme.bg`)
   const float target_sidebar_w = sheet.w >= 760.0F ? 224.0F : (sheet.w >= 620.0F ? 192.0F : 168.0F);
   const float sidebar_w = std::round(
       ctx.spring_px(widget_id("settings.sidebar_w"), target_sidebar_w, kSpringResize, true));
   const Rect sidebar{sheet.x + 1.0F, sheet.y + 1.0F, sidebar_w, sheet.h - 2.0F};
-  const Rect content{sidebar.x + sidebar.w, sheet.y + 1.0F, std::max(0.0F, sheet.w - sidebar.w - 2.0F), sheet.h - 2.0F};
+  const Rect content{sidebar.x + sidebar.w + 1.0F, sheet.y + 1.0F, std::max(0.0F, sheet.w - sidebar.w - 3.0F), sheet.h - 2.0F};
 
-  ctx.dl.rect_radii(sidebar, kRadius - 1.0F, 0.0F, 0.0F, kRadius - 1.0F, th.bg);
+  ctx.dl.rect_radii(sidebar, kRadius - 1.0F, 0.0F, 0.0F, kRadius - 1.0F, th.sidebar);
+  ctx.dl.vdivider(sidebar.x + sidebar.w, sidebar.y, sidebar.h, th.line, 1.0F);
 
   // Search box at top of left sidebar
   const Rect search_rect{sidebar.x + 10.0F, sidebar.y + 10.0F, sidebar.w - 20.0F, 30.0F};
@@ -1706,7 +1702,7 @@ void render_settings_sheet(UiCtx& ctx,
       ctx.dl.rect(row, kNavR, th.sidebar_hover.with_alpha(hov_t));
     }
 
-    const Color icon_col = active ? th.accent : lerp_color(th.muted, th.text, hov_t);
+    const Color icon_col = active ? th.text : lerp_color(th.muted, th.text, hov_t);
     const Color text_col = active ? th.selected_text : lerp_color(th.subtext, th.text, hov_t);
     ctx.dl.icon(pspec.icon, row.x + 13.0F, row.center_y(), 13.5F, icon_col);
     ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1791,6 +1787,8 @@ void render_settings_sheet(UiCtx& ctx,
       8.0F,
       widget_id("settings.close"));
 
+  ctx.dl.divider(hdr.x, hdr.y + hdr.h - 1.0F, hdr.w, th.line_soft, 1.0F);
+
   // Scrollable content body with subtle spring settle on page switches
   const Rect body_vp{content.x, hdr.y + hdr.h, content.w, std::max(0.0F, content.h - hdr_h)};
   state.body_scroll.step(ctx.dt_sec);
@@ -1845,7 +1843,7 @@ void render_settings_sheet(UiCtx& ctx,
 
   y += 24.0F;
   ctx.dl.set_opacity(body_base_op);
-  draw_scroll_fade(ctx.dl, body_vp, th.surface, state.body_scroll.scroll_y, 16.0F);
+  draw_scroll_fade(ctx.dl, body_vp, th.bg, state.body_scroll.scroll_y, 16.0F);
   ctx.pop_clip();
 
   state.body_scroll.set_bounds(y - start_y + 18.0F, body_vp.h);

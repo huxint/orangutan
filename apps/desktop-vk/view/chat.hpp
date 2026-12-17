@@ -25,9 +25,6 @@ inline constexpr std::uint64_t kChatComposerFocusId = widget_id("chat.composer")
 /// Stable widget focus ID for the in-chat message search input.
 inline constexpr std::uint64_t kChatSearchFocusId = widget_id("chat.search");
 
-/// Motion key for the chat header left sidebar toggle slide-in animation.
-inline constexpr std::uint64_t kChatHeaderSbToggleId = widget_id("chat.hdr.sb_toggle_t");
-
 /// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
 struct MessageRender {
   std::uint64_t text_hash{0};
@@ -65,19 +62,17 @@ struct ChatViewState {
   float scroll_anchor_rel_y{0.0F};
   float scroll_anchor_ratio{0.0F};
   bool scroll_anchor_by_ratio{false};
+  float pending_scroll_top{-1.0F};  ///< One-shot absolute timeline offset applied once bounds are known (>= 0).
   std::array<float, 6> pet_bounces{};
 };
 
 /// Host shell callbacks wired into the chat conversation pane.
 struct ChatCallbacks {
-  std::function<void()> on_toggle_sidebar{};
   std::function<void()> on_toggle_inspector{};
   std::function<void(CompanionId)> on_open_agent{};
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
   std::function<void(std::string, ReasoningEffort)> on_set_model_and_effort{};
   std::function<void(std::string_view highlight_id)> on_open_model_settings{};
-  bool show_sidebar_toggle{false};
-  bool sidebar_open{true};
   bool inspector_open{true};
   bool animate_companions{true};
   bool code_line_numbers{true};
@@ -94,7 +89,7 @@ void converge_chat_reveals(ChatViewState& state) noexcept;
 /// Mark cached streaming text reveals detached so returning to Chats settles accumulated history crisply.
 void detach_chat_reveals(ChatViewState& state) noexcept;
 
-/// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.
+/// Render the header band, scrollable timeline, compact approval bar, and multi-line composer.
 void render_chat_view(UiCtx& ctx,
                       AgentBridge& bridge,
                       const AgentSnapshot& snap,

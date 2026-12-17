@@ -71,11 +71,17 @@ void draw_elevated_surface(UiCtx& ctx,
                                                              float& stored_size,
                                                              bool interactive = true);
 
-/// Paint a line-free splitter: invisible at rest, revealing a minimal rounded accent grip capsule on hover/drag.
+/// Paint a crisp 1px splitter hairline, revealing a neutral grip capsule on hover/drag.
 void draw_vertical_splitter(UiCtx& ctx,
                             const VerticalSplitterSpec& spec,
                             const VerticalSplitterResult& res,
                             bool interactive = true);
+
+/// Trim a pane header touching the window's top edge so its content clears the shell's sidebar toggle and window controls.
+[[nodiscard]] Rect header_safe_rect(const UiCtx& ctx, Rect header) noexcept;
+
+/// Header content span: `pad_x` gutters on free edges, a tight 8px gutter where the edge hugs shell chrome.
+[[nodiscard]] Rect header_content_rect(const UiCtx& ctx, Rect header, float pad_x) noexcept;
 
 /// Draw a sleek auto-thinning draggable vertical scrollbar along the right edge of viewport.
 void draw_scrollbar(UiCtx& ctx, Rect viewport, ScrollState& state, std::uint64_t id);

@@ -19,7 +19,7 @@ struct SpringPreset {
   float damping{34.0F};
 };
 
-/// zeta ~0.75: segmented pills, toggles, rail pill, micro-overshoot.
+/// zeta ~0.75: segmented pills, toggles, selection pills, micro-overshoot.
 inline constexpr SpringPreset kSpringSnappy{520.0F, 34.0F};
 
 /// zeta ~1.00: panels, accordions, view settle (critically damped, zero bounce).
@@ -370,7 +370,6 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
   return Theme{
       .dark = (u < 0.5F) ? a.dark : b.dark,
       .bg = lerp_color(a.bg, b.bg, u),
-      .rail = lerp_color(a.rail, b.rail, u),
       .sidebar = lerp_color(a.sidebar, b.sidebar, u),
       .inspector = lerp_color(a.inspector, b.inspector, u),
       .sidebar_hover = lerp_color(a.sidebar_hover, b.sidebar_hover, u),
@@ -404,6 +403,9 @@ lerp_syntax_palette(const SyntaxPalette& a, const SyntaxPalette& b, float t) noe
       .accent_soft = lerp_color(a.accent_soft, b.accent_soft, u),
       .accent_line = lerp_color(a.accent_line, b.accent_line, u),
       .on_accent = lerp_color(a.on_accent, b.on_accent, u),
+      .primary = lerp_color(a.primary, b.primary, u),
+      .primary_hover = lerp_color(a.primary_hover, b.primary_hover, u),
+      .on_primary = lerp_color(a.on_primary, b.on_primary, u),
       .green = lerp_color(a.green, b.green, u),
       .green_soft = lerp_color(a.green_soft, b.green_soft, u),
       .blue = lerp_color(a.blue, b.blue, u),

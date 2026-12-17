@@ -18,6 +18,8 @@
 namespace orangutan::vkui {
 namespace {
 
+constexpr float kHeaderResizeMargin = 6.0F;
+
 constexpr std::uint64_t kThemeTransitionId = widget_id("app.theme_t");
 constexpr std::uint64_t kWindowFocusId = widget_id("win.focus");
 constexpr std::uint64_t kWindowCornerId = widget_id("win.corner_r");
@@ -27,6 +29,7 @@ constexpr std::uint64_t kDrawerOpenId = widget_id("shell.drawer_open");
 constexpr std::uint64_t kViewEnterId = widget_id("shell.view_enter");
 constexpr std::uint64_t kHubBodyEnterId = widget_id("shell.hub_body_enter");
 constexpr std::uint64_t kAccountMenuOpenId = widget_id("shell.account_menu.open");
+constexpr std::uint64_t kSidebarToggleVisId = widget_id("shell.sidebar_toggle.vis");
 constexpr std::uint64_t kPaletteOpenId = widget_id("palette.open");
 constexpr std::uint64_t kPaletteSelYId = widget_id("palette.sel_y");
 constexpr std::uint64_t kSettingsOpenId = widget_id("settings.open");
@@ -37,13 +40,14 @@ constexpr std::uint64_t kMemoryNewTitleFocusId = widget_id("view.memory.new_titl
 constexpr std::uint64_t kTasksNewTitleFocusId = widget_id("view.tasks.new_title");
 constexpr std::uint64_t kRoutineNewTitleFocusId = widget_id("view.routines.new_title");
 
-constexpr float kMinSidebarWidth = 190.0F;
-constexpr float kMaxSidebarWidth = 380.0F;
-constexpr float kMinInspectorWidth = 248.0F;
+constexpr float kMinSidebarWidth = 216.0F;
+constexpr float kMaxSidebarWidth = 360.0F;
+constexpr float kMinInspectorWidth = 264.0F;
 constexpr float kMaxInspectorWidth = 440.0F;
-constexpr float kMinChatWidth = 340.0F;
+constexpr float kMinChatWidth = 360.0F;
+constexpr float kMinMainWidth = 420.0F;
 
-[[nodiscard]] int rail_slot_for_view(NavView view) noexcept {
+[[nodiscard]] int view_slot(NavView view) noexcept {
   switch (view) {
     case NavView::chat:
       return 0;
@@ -203,6 +207,7 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
 
   inspector_state_.active_tab = cfg.initial_inspector_tab;
   chat_state_.inspector_open = inspector_visible_;
+  chat_state_.pending_scroll_top = cfg.initial_chat_scroll;
   usage_state_.range = cfg.initial_usage_range;
   usage_state_.metric = cfg.initial_usage_metric;
   active_focus_id_ = palette_state_.open
@@ -284,7 +289,7 @@ void DesktopApp::flush_preferences() {
 }
 
 void DesktopApp::set_view(NavView v) noexcept {
-  rail_state_.account_menu_open = false;
+  sidebar_state_.account_menu_open = false;
   active_drawer_ = OverlayDrawer::none;
   if (view_ == v) {
     return;
@@ -292,8 +297,8 @@ void DesktopApp::set_view(NavView v) noexcept {
   if (view_ == NavView::chat || v == NavView::chat) {
     detach_chat_reveals(chat_state_);
   }
-  const int prev_slot = rail_slot_for_view(view_);
-  const int next_slot = rail_slot_for_view(v);
+  const int prev_slot = view_slot(view_);
+  const int next_slot = view_slot(v);
   view_ = v;
   active_drag_id_ = 0ULL;
   drag_started_during_press_ = false;
@@ -311,8 +316,24 @@ bool DesktopApp::is_window_maximized() const noexcept {
   return query_window_maximized_ ? query_window_maximized_() : false;
 }
 
-bool DesktopApp::is_titlebar_drag_point(float x, float y) const noexcept {
-  return titlebar_state_.is_drag_point(x, y, last_logical_w_, modal_open(), is_window_maximized());
+bool DesktopApp::is_header_drag_point(float x, float y) const noexcept {
+  if (modal_open() || sidebar_state_.account_menu_open || active_drawer_ != OverlayDrawer::none || y < 0.0F ||
+      y >= kHeaderBarHeight) {
+    return false;
+  }
+  if (last_logical_w_ > 0.0F && (x < 0.0F || x >= last_logical_w_)) {
+    return false;
+  }
+  if (!is_window_maximized()) {
+    if (y < kHeaderResizeMargin || x < kHeaderResizeMargin) {
+      return false;
+    }
+    if (last_logical_w_ > 0.0F && x >= last_logical_w_ - kHeaderResizeMargin) {
+      return false;
+    }
+  }
+  // Every empty stretch of the unified header band drags the window; interactive controls & splitters keep their input.
+  return std::ranges::none_of(header_hit_rects_, [x, y](const Rect& r) noexcept { return r.contains(x, y); });
 }
 
 void DesktopApp::set_window_callbacks(std::function<void()> on_minimize,
@@ -348,19 +369,7 @@ void DesktopApp::show_toast(std::string text, float duration_sec) {
 }
 
 void DesktopApp::toggle_sidebar() noexcept {
-  rail_state_.account_menu_open = false;
-  if (view_ != NavView::chat) {
-    set_view(NavView::chat);
-    if (size_class_ == WindowSizeClass::compact) {
-      active_drawer_ = OverlayDrawer::sidebar;
-      rendered_drawer_ = OverlayDrawer::sidebar;
-    } else {
-      sidebar_visible_ = true;
-      mark_prefs_dirty();
-    }
-    active_drag_id_ = 0ULL;
-    return;
-  }
+  sidebar_state_.account_menu_open = false;
   if (size_class_ == WindowSizeClass::compact) {
     if (active_drawer_ == OverlayDrawer::sidebar) {
       active_drawer_ = OverlayDrawer::none;
@@ -376,7 +385,7 @@ void DesktopApp::toggle_sidebar() noexcept {
 }
 
 void DesktopApp::toggle_inspector() noexcept {
-  rail_state_.account_menu_open = false;
+  sidebar_state_.account_menu_open = false;
   if (view_ != NavView::chat) {
     set_view(NavView::chat);
     if (size_class_ != WindowSizeClass::expanded) {
@@ -444,7 +453,7 @@ CommandPaletteCallbacks DesktopApp::make_palette_callbacks() {
 }
 
 void DesktopApp::open_command_palette() {
-  rail_state_.account_menu_open = false;
+  sidebar_state_.account_menu_open = false;
   active_drawer_ = OverlayDrawer::none;
   if (settings_open_) {
     close_settings();
@@ -480,7 +489,7 @@ void DesktopApp::close_command_palette() noexcept {
 }
 
 void DesktopApp::open_settings(SettingsPage page, std::string_view highlight_id) {
-  rail_state_.account_menu_open = false;
+  sidebar_state_.account_menu_open = false;
   active_drawer_ = OverlayDrawer::none;
   if (palette_state_.open) {
     close_command_palette();
@@ -531,13 +540,13 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
   if (active_focus_id_ == 0ULL) {
     return nullptr;
   }
+  if (sidebar_effectively_open()) {
+    if (TextEditor* sb_ed = active_editor(sidebar_state_, active_focus_id_); sb_ed != nullptr) {
+      return sb_ed;
+    }
+  }
   switch (view_) {
     case NavView::chat:
-      if (sidebar_effectively_open()) {
-        if (TextEditor* sb_ed = active_editor(sidebar_state_, active_focus_id_); sb_ed != nullptr) {
-          return sb_ed;
-        }
-      }
       return active_editor(chat_state_, active_focus_id_);
     case NavView::agents:
       return active_editor(agents_state_, active_focus_id_);
@@ -553,6 +562,12 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
       return nullptr;
   }
   return nullptr;
+}
+
+void DesktopApp::cancel_new_channel() noexcept {
+  sidebar_state_.creating_channel = false;
+  sidebar_state_.new_channel_editor.clear();
+  active_focus_id_ = (view_ == NavView::chat) ? kChatComposerFocusId : 0ULL;
 }
 
 void DesktopApp::submit_new_channel() {
@@ -571,6 +586,7 @@ void DesktopApp::submit_new_channel() {
   }
   sidebar_state_.new_channel_editor.clear();
   sidebar_state_.creating_channel = false;
+  set_view(NavView::chat);
   active_focus_id_ = kChatComposerFocusId;
   show_toast(std::format("Created channel {}", title));
 }
@@ -877,8 +893,16 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
 
     // Layered Escape dismissal
     if (ev.code == KeyCode::escape) {
-      if (rail_state_.account_menu_open) {
-        rail_state_.account_menu_open = false;
+      if (sidebar_state_.account_menu_open) {
+        sidebar_state_.account_menu_open = false;
+        return;
+      }
+      if (sidebar_state_.creating_channel) {
+        cancel_new_channel();
+        return;
+      }
+      if (active_drawer_ != OverlayDrawer::none) {
+        active_drawer_ = OverlayDrawer::none;
         return;
       }
       if (view_ == NavView::chat) {
@@ -896,25 +920,9 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           active_focus_id_ = kChatComposerFocusId;
           return;
         }
-        if (sidebar_state_.creating_channel) {
-          sidebar_state_.creating_channel = false;
-          sidebar_state_.new_channel_editor.clear();
-          active_focus_id_ = kChatComposerFocusId;
-          return;
-        }
-        if (sidebar_state_.search_open) {
-          sidebar_state_.search_open = false;
-          sidebar_state_.search_editor.clear();
-          active_focus_id_ = kChatComposerFocusId;
-          return;
-        }
         if (!chat_state_.replying_to_sender.empty() || !chat_state_.replying_to_text.empty()) {
           chat_state_.replying_to_sender.clear();
           chat_state_.replying_to_text.clear();
-          return;
-        }
-        if (active_drawer_ != OverlayDrawer::none) {
-          active_drawer_ = OverlayDrawer::none;
           return;
         }
       } else if (view_ == NavView::agents && agents_state_.editing_agent.has_value()) {
@@ -1112,66 +1120,80 @@ void DesktopApp::tick(float dt_sec) {
 }
 
 // ---------------------------------------------------------------------------
-// Chat Workspace: Outer-Chrome Sidebar + Rounded Architectural Sheets
+// Persistent App Sidebar Wiring & Chat Workspace
 // ---------------------------------------------------------------------------
 
-void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+AppSidebarCallbacks DesktopApp::make_sidebar_callbacks() {
+  return AppSidebarCallbacks{
+      .active_view = view_,
+      .settings_open = settings_open_,
+      .modal_open = modal_open(),
+      .palette_open = palette_state_.open,
+      .animate_companions = animate_companions_,
+      .theme_mode = prefs_.theme,
+      .on_collapse =
+          [this]() {
+            if (active_drawer_ == OverlayDrawer::sidebar) {
+              active_drawer_ = OverlayDrawer::none;
+            } else {
+              toggle_sidebar();
+            }
+          },
+      .on_open_palette = [this]() { open_command_palette(); },
+      .on_select_view = [this](NavView next) { set_view(next); },
+      .on_select_conversation =
+          [this](const std::string& cid) {
+            bridge_.select_conversation(cid);
+            bridge_.mark_conversation_read(cid);
+            set_view(NavView::chat);
+            active_focus_id_ = kChatComposerFocusId;
+          },
+      .on_toggle_settings =
+          [this]() {
+            if (settings_open_) {
+              close_settings();
+            } else {
+              open_settings(settings_state_.active_page);
+            }
+          },
+      .on_set_theme_mode = [this](ThemeMode mode) { set_theme_mode(mode); },
+      .on_open_settings_page = [this](SettingsPage p) { open_settings(p); },
+      .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+      .on_cancel_new_channel = [this]() { cancel_new_channel(); },
+      .on_submit_new_channel = [this]() { submit_new_channel(); },
+  };
+}
+
+void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas, float settled_w) {
   if (canvas.w <= 40.0F || canvas.h <= 40.0F) {
     return;
   }
 
-  const bool docked_sidebar_target = sidebar_is_docked(size_class_);
   const bool docked_inspector_target = inspector_is_docked(size_class_);
-  const float sidebar_open_t =
-      std::clamp(motion_.spring(kSidebarOpenId, docked_sidebar_target ? 1.0F : 0.0F, kSpringResize), 0.0F, 1.0F);
+
+  // Seamless drawer promotion when resizing from Compact/Medium back to the docked Expanded tier.
+  if (active_drawer_ == OverlayDrawer::inspector && size_class_ == WindowSizeClass::expanded) {
+    const float promoted_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(1.0F), 0.0F, 1.0F);
+    active_drawer_ = OverlayDrawer::none;
+    rendered_drawer_ = OverlayDrawer::none;
+    motion_.snap_spring(kDrawerOpenId, 0.0F);
+    if (inspector_visible_) {
+      motion_.snap_spring(kInspectorOpenId, promoted_t);
+    }
+  }
+
   const float inspector_open_t =
       std::clamp(motion_.spring(kInspectorOpenId, docked_inspector_target ? 1.0F : 0.0F, kSpringResize), 0.0F, 1.0F);
-
-  const float drawer_open_t =
-      std::clamp(motion_.spring(kDrawerOpenId, active_drawer_ != OverlayDrawer::none ? 1.0F : 0.0F, kSpringResize),
-                 0.0F,
-                 1.0F);
-  if (active_drawer_ != OverlayDrawer::none) {
-    rendered_drawer_ = active_drawer_;
-  } else if (drawer_open_t <= 0.005F) {
-    rendered_drawer_ = OverlayDrawer::none;
-  }
-  const bool drawer_showing = rendered_drawer_ != OverlayDrawer::none && drawer_open_t > 0.005F;
   const bool drawer_capturing = active_drawer_ != OverlayDrawer::none;
-
-  const bool sb_interactive = !drawer_capturing && docked_sidebar_target && sidebar_open_t > 0.98F;
   const bool insp_interactive = !drawer_capturing && docked_inspector_target && inspector_open_t > 0.98F;
 
-  const float sheet_h = std::max(0.0F, canvas.h - kShellGap);
-  const float insp_gap = std::round(kShellGap * inspector_open_t);
-  const float usable_w = std::max(0.0F, canvas.w - kShellGap - insp_gap);
-  const float target_insp_gap = docked_inspector_target ? kShellGap : 0.0F;
-  const float target_usable_w = std::max(0.0F, canvas.w - kShellGap - target_insp_gap);
-
-  const ChatPaneWidths bounds_w =
-      compute_chat_pane_widths(usable_w, sidebar_open_t, inspector_open_t, sidebar_width_, inspector_width_);
-
-  const VerticalSplitterSpec sb_spec{
-      .id = kSidebarSplitterId,
-      .bounds = Rect{canvas.x, canvas.y, usable_w, sheet_h},
-      .default_size = kSidebarWidth,
-      .min_size = std::min(kMinSidebarWidth, bounds_w.max_sidebar_w),
-      .max_size = bounds_w.max_sidebar_w,
-      .anchor_right = false,
-  };
-  VerticalSplitterResult sb_res = begin_vertical_splitter(ctx, sb_spec, sidebar_width_, sb_interactive);
-  if (sb_res.drag_ended || sb_res.reset_triggered) {
-    mark_prefs_dirty();
-  }
-
-  const ChatPaneWidths after_sb_w =
-      compute_chat_pane_widths(usable_w, sidebar_open_t, inspector_open_t, sb_res.size, inspector_width_);
+  const ChatPaneWidths bounds_w = compute_chat_pane_widths(canvas.w, 0.0F, inspector_open_t, 0.0F, inspector_width_);
   const VerticalSplitterSpec insp_spec{
       .id = kInspectorSplitterId,
-      .bounds = Rect{canvas.x, canvas.y, std::max(0.0F, canvas.w - kShellGap - insp_gap * 0.5F), sheet_h},
+      .bounds = canvas,
       .default_size = kInspectorWidth,
-      .min_size = std::min(kMinInspectorWidth, after_sb_w.max_inspector_w),
-      .max_size = after_sb_w.max_inspector_w,
+      .min_size = std::min(kMinInspectorWidth, bounds_w.max_inspector_w),
+      .max_size = bounds_w.max_inspector_w,
       .anchor_right = true,
   };
   VerticalSplitterResult insp_res = begin_vertical_splitter(ctx, insp_spec, inspector_width_, insp_interactive);
@@ -1179,69 +1201,30 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     mark_prefs_dirty();
   }
 
-  const ChatPaneWidths w =
-      compute_chat_pane_widths(usable_w, sidebar_open_t, inspector_open_t, sb_res.size, insp_res.size);
+  const ChatPaneWidths w = compute_chat_pane_widths(canvas.w, 0.0F, inspector_open_t, 0.0F, insp_res.size);
   const ChatPaneWidths target_w = compute_chat_pane_widths(
-      target_usable_w, docked_sidebar_target ? 1.0F : 0.0F, docked_inspector_target ? 1.0F : 0.0F, sb_res.size, insp_res.size);
-  const float eff_sidebar_w = w.eff_sidebar_w;
+      std::max(canvas.w, settled_w), 0.0F, docked_inspector_target ? 1.0F : 0.0F, 0.0F, insp_res.size);
   const float eff_inspector_w = w.eff_inspector_w;
+  const float insp_div_x = std::round(canvas.x + canvas.w - eff_inspector_w);
+  insp_res.divider_x = insp_div_x;
 
-  const bool draw_sidebar = eff_sidebar_w >= 1.0F;
   const bool draw_inspector = eff_inspector_w >= 1.0F;
+  const float chat_right = draw_inspector ? insp_div_x : (canvas.x + canvas.w);
+  const Rect chat_rect{canvas.x, canvas.y, std::max(0.0F, chat_right - canvas.x), canvas.h};
+  const Rect inspector_clip{insp_div_x, canvas.y, std::max(0.0F, (canvas.x + canvas.w) - insp_div_x), canvas.h};
 
-  const float sb_edge_x = std::round(canvas.x + eff_sidebar_w);
-  const Rect sidebar_clip{canvas.x, canvas.y, std::max(0.0F, sb_edge_x - canvas.x), canvas.h};
-  const Rect chat_rect{sb_edge_x, canvas.y, w.chat_w, sheet_h};
-  const float insp_x = std::round(chat_rect.x + chat_rect.w + insp_gap);
-  const Rect inspector_clip{insp_x, canvas.y, eff_inspector_w, sheet_h};
-
-  sb_res.divider_x = sb_edge_x;
-  insp_res.divider_x = std::round(chat_rect.x + chat_rect.w + insp_gap * 0.5F);
-
+  // Suppress hover & scroll interaction on underlying chat/inspector while the inspector slide-over drawer is active.
   const float saved_mx = ctx.mouse_x;
   const float saved_my = ctx.mouse_y;
-  if (drawer_capturing) {
+  if (active_drawer_ == OverlayDrawer::inspector) {
     ctx.mouse_x = -1.0F;
     ctx.mouse_y = -1.0F;
   }
 
-  const ChatSidebarCallbacks sidebar_cbs{
-      .animate_companions = animate_companions_,
-      .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
-      .on_after_select =
-          [this]() {
-            if (active_drawer_ == OverlayDrawer::sidebar) {
-              active_drawer_ = OverlayDrawer::none;
-            }
-            active_focus_id_ = kChatComposerFocusId;
-          },
-      .on_submit_new_channel = [this]() { submit_new_channel(); },
-  };
-
-  // Pane 2: Borderless Chats Sidebar resting directly on outer chrome (`theme.bg`)
-  if (draw_sidebar && sidebar_clip.w >= 1.0F) {
-    const Rect full_sidebar{canvas.x - (w.sidebar_w - sidebar_clip.w), canvas.y, w.sidebar_w, canvas.h};
-    const bool gliding = sidebar_open_t > 0.005F && sidebar_open_t < 0.995F;
-    const float prev_op = ctx.dl.opacity();
-    ctx.push_clip(sidebar_clip);
-    if (gliding) {
-      ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * sidebar_open_t));
-    }
-    render_chat_sidebar(ctx, bridge_, snap, full_sidebar, sidebar_state_, sidebar_cbs);
-    if (gliding) {
-      ctx.dl.set_opacity(prev_op);
-    }
-    ctx.pop_clip();
-  }
-
-  // Pane 3: Main Conversation Stream as a rounded architectural surface sheet
   const bool eff_inspector_open = inspector_effectively_open();
-  const bool eff_sidebar_open = sidebar_effectively_open();
   chat_state_.inspector_open = eff_inspector_open;
   if (chat_rect.w > 0.0F && chat_rect.h > 0.0F) {
-    draw_sheet(ctx, chat_rect, kSheetRadius);
     ChatCallbacks chat_cbs{
-        .on_toggle_sidebar = [this]() { toggle_sidebar(); },
         .on_toggle_inspector = [this]() { toggle_inspector(); },
         .on_open_agent =
             [this](CompanionId cid) {
@@ -1257,8 +1240,6 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               mark_prefs_dirty();
             },
         .on_open_model_settings = [this](std::string_view highlight_id) { open_settings(SettingsPage::models, highlight_id); },
-        .show_sidebar_toggle = !docked_sidebar_target,
-        .sidebar_open = eff_sidebar_open,
         .inspector_open = eff_inspector_open,
         .animate_companions = animate_companions_,
         .code_line_numbers = prefs_.code_line_numbers,
@@ -1273,17 +1254,6 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
 
   auto make_inspector_callbacks = [this](bool is_drawer) -> InspectorCallbacks {
     return InspectorCallbacks{
-        .on_close =
-            [this, is_drawer]() {
-              if (is_drawer) {
-                active_drawer_ = OverlayDrawer::none;
-              } else {
-                inspector_visible_ = false;
-                mark_prefs_dirty();
-              }
-              chat_state_.inspector_open = inspector_effectively_open();
-              active_drag_id_ = 0ULL;
-            },
         .on_select_agent_dm =
             [this, is_drawer](CompanionId cid) {
               bridge_.select_agent_dm(cid);
@@ -1305,9 +1275,9 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     };
   };
 
-  // Pane 4: Docked Right Context Inspector as a sibling rounded architectural sheet
+  // Docked right context inspector, clipped smoothly with a soft seam during its spring glide.
   if (draw_inspector && inspector_clip.w >= 1.0F && inspector_clip.h > 0.0F) {
-    const Rect full_inspector{inspector_clip.x, inspector_clip.y, w.inspector_w, sheet_h};
+    const Rect full_inspector{insp_div_x, canvas.y, w.inspector_w, canvas.h};
     const InspectorCallbacks insp_cbs = make_inspector_callbacks(false);
     const bool gliding = inspector_open_t > 0.005F && inspector_open_t < 0.995F;
     const float prev_op = ctx.dl.opacity();
@@ -1315,83 +1285,77 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     if (gliding) {
       ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * inspector_open_t));
     }
-    draw_sheet(ctx, full_inspector, kSheetRadius);
     render_inspector_view(ctx, bridge_, snap, full_inspector, inspector_state_, md_cache_, insp_cbs);
     if (gliding) {
       ctx.dl.set_opacity(prev_op);
+      const float seam_a = std::sin(inspector_open_t * 3.14159265F) * (ctx.theme.dark ? 0.24F : 0.08F);
+      ctx.dl.rect_gradient_h(Rect{inspector_clip.x, inspector_clip.y, 10.0F, inspector_clip.h},
+                             0.0F,
+                             Color{0.0F, 0.0F, 0.0F, seam_a},
+                             Color{0.0F, 0.0F, 0.0F, 0.0F});
     }
     ctx.pop_clip();
-  }
 
-  // Borderless splitters: completely invisible at rest; reveal a soft accent grip only on dwell/drag
-  if (draw_sidebar && sidebar_clip.w >= 1.0F) {
-    draw_vertical_splitter(ctx, sb_spec, sb_res, sb_interactive);
-  }
-  if (draw_inspector && inspector_clip.w >= 1.0F) {
+    const float prev_sp_op = ctx.dl.opacity();
+    if (inspector_open_t < 0.995F) {
+      ctx.dl.set_opacity(prev_sp_op * inspector_open_t);
+    }
     draw_vertical_splitter(ctx, insp_spec, insp_res, insp_interactive);
+    ctx.dl.set_opacity(prev_sp_op);
   }
 
-  // Restore pointer state for floating responsive Slide-Over Drawer (Compact / Medium modes)
-  if (drawer_capturing) {
+  // Restore pointer state for floating inspector slide-over drawer (Compact / Medium widths).
+  if (active_drawer_ == OverlayDrawer::inspector) {
     ctx.mouse_x = saved_mx;
     ctx.mouse_y = saved_my;
     ctx.scroll_regions.clear();
   }
 
-  if (drawer_showing) {
+  const float drawer_open_t = std::clamp(motion_.peek_spring(kDrawerOpenId).value_or(0.0F), 0.0F, 1.0F);
+  if (rendered_drawer_ == OverlayDrawer::inspector && drawer_open_t > 0.005F) {
     const Theme& th = ctx.theme;
     ctx.push_clip(canvas);
-    ctx.dl.rect(canvas, 0.0F, Color{0.0F, 0.0F, 0.0F, (th.dark ? 0.42F : 0.20F) * drawer_open_t});
+    ctx.dl.rect(canvas, 0.0F, th.overlay.with_alpha(th.overlay.a * drawer_open_t));
     if (drawer_capturing) {
       ctx.add_hit(canvas, [this]() { active_drawer_ = OverlayDrawer::none; }, CursorKind::arrow);
     }
-
-    if (rendered_drawer_ == OverlayDrawer::sidebar) {
-      const float dw = std::round(std::clamp(sidebar_width_, 240.0F, std::max(240.0F, std::min(320.0F, canvas.w - 56.0F))));
-      const float dx = std::round(canvas.x - (1.0F - drawer_open_t) * dw);
-      const Rect drawer_rect{dx, canvas.y, dw, sheet_h};
-      draw_elevated_surface(ctx, drawer_rect, kSheetRadius, ElevationTier::modal, th.bg);
-      if (drawer_capturing) {
-        ctx.add_hit(drawer_rect, {}, CursorKind::arrow);
-      }
-      ctx.push_clip(drawer_rect);
-      render_chat_sidebar(ctx, bridge_, snap, drawer_rect, sidebar_state_, sidebar_cbs);
-      ctx.pop_clip();
-    } else if (rendered_drawer_ == OverlayDrawer::inspector) {
-      const float dw = std::round(std::clamp(inspector_width_, 264.0F, std::max(264.0F, std::min(340.0F, canvas.w - 56.0F))));
-      const float dx = std::round(canvas.x + canvas.w - kShellGap - dw * drawer_open_t);
-      const Rect drawer_rect{dx, canvas.y, dw, sheet_h};
-      draw_elevated_surface(ctx, drawer_rect, kSheetRadius, ElevationTier::modal, th.surface);
-      if (drawer_capturing) {
-        ctx.add_hit(drawer_rect, {}, CursorKind::arrow);
-      }
-      const InspectorCallbacks insp_cbs = make_inspector_callbacks(true);
-      ctx.push_clip(drawer_rect);
-      render_inspector_view(ctx, bridge_, snap, drawer_rect, inspector_state_, md_cache_, insp_cbs);
-      ctx.pop_clip();
+    const float dw = std::round(std::clamp(inspector_width_, 280.0F, std::max(280.0F, std::min(360.0F, canvas.w - 56.0F))));
+    const float dx = std::round(canvas.x + canvas.w - dw * drawer_open_t);
+    const Rect drawer_rect{dx, canvas.y, dw, canvas.h};
+    ctx.dl.shadow(drawer_rect, 0.0F, 28.0F, 0.0F, th.shadow_strong.with_alpha((th.dark ? 0.56F : 0.18F) * drawer_open_t));
+    if (drawer_capturing) {
+      ctx.add_hit(drawer_rect, {}, CursorKind::arrow);
     }
+    const InspectorCallbacks insp_cbs = make_inspector_callbacks(true);
+    ctx.push_clip(drawer_rect);
+    render_inspector_view(ctx, bridge_, snap, drawer_rect, inspector_state_, md_cache_, insp_cbs);
+    ctx.pop_clip();
+    ctx.dl.vdivider(drawer_rect.x, drawer_rect.y, drawer_rect.h, th.line, 1.0F);
     ctx.pop_clip();
   }
 }
 
 // ---------------------------------------------------------------------------
-// Unified Architectural Hubs: Tasks (Threads | Routines) & Files (Workspace | Memory)
+// Hubs under the shared 52px header band: Tasks (Threads | Routines) & Files (Workspace | Memory)
 // ---------------------------------------------------------------------------
 
-void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet) {
-  if (sheet.w <= 40.0F || sheet.h <= kHeaderBarHeight) {
+void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+  if (canvas.w <= 40.0F || canvas.h <= kHeaderBarHeight) {
     return;
   }
   const Theme& th = ctx.theme;
   const bool on_routines = (view_ == NavView::routines);
 
-  const Rect header{sheet.x, sheet.y, sheet.w, kHeaderBarHeight};
-  const float pad_x = sheet.w >= 680.0F ? 22.0F : 16.0F;
+  const Rect header{canvas.x, canvas.y, canvas.w, kHeaderBarHeight};
+  ctx.dl.rect(header, 0.0F, th.bg);
+
+  const float pad_x = canvas.w >= 680.0F ? 24.0F : 16.0F;
+  const Rect hc = header_content_rect(ctx, header, pad_x);
   constexpr float kCtrlH = 28.0F;
   const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
 
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                       header.x + pad_x,
+                                                       hc.x,
                                                        header.y,
                                                        header.h,
                                                        "Tasks",
@@ -1401,8 +1365,8 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
 
   constexpr std::array<std::string_view, 2> kModeLabels{"Threads", "Routines"};
   constexpr float kSegW = 158.0F;
-  const float seg_x = header.x + pad_x + title_w + (sheet.w >= 680.0F ? 16.0F : 12.0F);
-  if (seg_x + kSegW + 92.0F < header.x + header.w) {
+  const float seg_x = hc.x + title_w + (canvas.w >= 680.0F ? 16.0F : 12.0F);
+  if (seg_x + kSegW + 92.0F < hc.x + hc.w) {
     draw_segmented_control(
         ctx,
         Rect{seg_x, ctrl_y, kSegW, kCtrlH},
@@ -1414,7 +1378,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
 
   const bool creating = on_routines ? routines_state_.creating_routine : tasks_state_.creating_task;
   constexpr float kBtnW = 78.0F;
-  const Rect new_btn{header.x + header.w - pad_x - kBtnW, ctrl_y, kBtnW, kCtrlH};
+  const Rect new_btn{hc.x + hc.w - kBtnW, ctrl_y, kBtnW, kCtrlH};
   draw_button(
       ctx,
       new_btn,
@@ -1478,7 +1442,9 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
                                    FontStyle::regular);
   }
 
-  const Rect body_clip{sheet.x, sheet.y + kHeaderBarHeight, sheet.w, std::max(0.0F, sheet.h - kHeaderBarHeight)};
+  ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line_soft, 1.0F);
+
+  const Rect body_clip{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
   const float body_enter_t = std::clamp(motion_.spring(kHubBodyEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
   const float body_offset_y = (1.0F - body_enter_t) * 6.0F;
   const Rect body = body_offset_y > 0.05F ? body_clip.translated(0.0F, body_offset_y) : body_clip;
@@ -1513,20 +1479,23 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   }
 }
 
-void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet) {
-  if (sheet.w <= 40.0F || sheet.h <= kHeaderBarHeight) {
+void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas) {
+  if (canvas.w <= 40.0F || canvas.h <= kHeaderBarHeight) {
     return;
   }
   const Theme& th = ctx.theme;
   const bool on_memory = (view_ == NavView::memory);
 
-  const Rect header{sheet.x, sheet.y, sheet.w, kHeaderBarHeight};
-  const float pad_x = sheet.w >= 680.0F ? 22.0F : 16.0F;
+  const Rect header{canvas.x, canvas.y, canvas.w, kHeaderBarHeight};
+  ctx.dl.rect(header, 0.0F, th.bg);
+
+  const float pad_x = canvas.w >= 680.0F ? 24.0F : 16.0F;
+  const Rect hc = header_content_rect(ctx, header, pad_x);
   constexpr float kCtrlH = 28.0F;
   const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
 
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                       header.x + pad_x,
+                                                       hc.x,
                                                        header.y,
                                                        header.h,
                                                        "Files",
@@ -1536,8 +1505,8 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
 
   constexpr std::array<std::string_view, 2> kModeLabels{"Workspace", "Memory"};
   constexpr float kSegW = 172.0F;
-  const float seg_x = header.x + pad_x + title_w + (sheet.w >= 680.0F ? 16.0F : 12.0F);
-  if (seg_x + kSegW + 104.0F < header.x + header.w) {
+  const float seg_x = hc.x + title_w + (canvas.w >= 680.0F ? 16.0F : 12.0F);
+  if (seg_x + kSegW + 104.0F < hc.x + hc.w) {
     draw_segmented_control(
         ctx,
         Rect{seg_x, ctrl_y, kSegW, kCtrlH},
@@ -1551,7 +1520,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   if (on_memory) {
     const bool creating = memory_state_.creating_note;
     constexpr float kBtnW = 102.0F;
-    const Rect new_btn{header.x + header.w - pad_x - kBtnW, ctrl_y, kBtnW, kCtrlH};
+    const Rect new_btn{hc.x + hc.w - kBtnW, ctrl_y, kBtnW, kCtrlH};
     draw_button(
         ctx,
         new_btn,
@@ -1581,9 +1550,9 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
                                      FontStyle::regular);
     }
   } else {
-    const bool compact_refresh = (header.w < 460.0F);
+    const bool compact_refresh = (hc.w < 420.0F);
     const float btn_w = compact_refresh ? 28.0F : 88.0F;
-    const Rect refresh_btn{header.x + header.w - pad_x - btn_w, ctrl_y, btn_w, kCtrlH};
+    const Rect refresh_btn{hc.x + hc.w - btn_w, ctrl_y, btn_w, kCtrlH};
     if (compact_refresh) {
       draw_icon_button(
           ctx,
@@ -1631,7 +1600,9 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     }
   }
 
-  const Rect body_clip{sheet.x, sheet.y + kHeaderBarHeight, sheet.w, std::max(0.0F, sheet.h - kHeaderBarHeight)};
+  ctx.dl.divider(header.x, header.y + header.h - 1.0F, header.w, th.line_soft, 1.0F);
+
+  const Rect body_clip{canvas.x, canvas.y + kHeaderBarHeight, canvas.w, std::max(0.0F, canvas.h - kHeaderBarHeight)};
   const float body_enter_t = std::clamp(motion_.spring(kHubBodyEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
   const float body_offset_y = (1.0F - body_enter_t) * 6.0F;
   const Rect body = body_offset_y > 0.05F ? body_clip.translated(0.0F, body_offset_y) : body_clip;
@@ -1681,7 +1652,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     size_class_ = classify_window_width(logical_w);
     motion_.snap_spring(kSidebarOpenId, sidebar_is_docked(size_class_) ? 1.0F : 0.0F);
     motion_.snap_spring(kInspectorOpenId, inspector_is_docked(size_class_) ? 1.0F : 0.0F);
-    motion_.snap_smooth(kChatHeaderSbToggleId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
+    motion_.snap_smooth(kSidebarToggleVisId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
     const float init_win_r = (!maximized_now && window_transparent_) ? kWindowCornerRadius : 0.0F;
     motion_.snap_spring(kWindowCornerId, init_win_r);
   } else if (width_changed) {
@@ -1708,7 +1679,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       if (live_resizing) {
         motion_.snap_spring(kSidebarOpenId, sidebar_is_docked(size_class_) ? 1.0F : 0.0F);
         motion_.snap_spring(kInspectorOpenId, inspector_is_docked(size_class_) ? 1.0F : 0.0F);
-        motion_.snap_smooth(kChatHeaderSbToggleId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
+        motion_.snap_smooth(kSidebarToggleVisId, sidebar_is_docked(size_class_) ? 0.0F : 1.0F);
       }
     }
   }
@@ -1771,74 +1742,106 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .on_show_toast = [this](std::string msg) { show_toast(std::move(msg)); },
   };
 
-  // Outer chrome canvas (`theme.bg`) shared seamlessly by titlebar, rail, and chats sidebar
   dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h}, 0.0F, th.bg);
 
-  // Borderless custom CSD Titlebar
-  const float titlebar_h = std::min(kTitlebarHeight, logical_h);
-  const TitlebarCallbacks titlebar_cbs{
-      .window_focused = window_focused_,
-      .window_maximized = maximized_now,
-      .palette_open = palette_state_.open,
-      .double_clicked = pending_double_click_,
-      .on_open_palette = [this]() { open_command_palette(); },
-      .on_minimize = on_window_minimize_,
-      .on_toggle_maximize = on_window_toggle_maximize_,
-      .on_close = on_window_close_,
-  };
-  render_titlebar(ctx, Rect{0.0F, 0.0F, logical_w, titlebar_h}, titlebar_state_, titlebar_cbs);
+  // Shell geometry: one persistent sidebar + the active workspace canvas sharing a single 52px header band
+  // that doubles as the borderless window's drag region.
+  const bool sb_docked_target = sidebar_is_docked(size_class_);
+  const float sidebar_open_t =
+      std::clamp(motion_.spring(kSidebarOpenId, sb_docked_target ? 1.0F : 0.0F, kSpringResize), 0.0F, 1.0F);
+  const float drawer_open_t =
+      std::clamp(motion_.spring(kDrawerOpenId, active_drawer_ != OverlayDrawer::none ? 1.0F : 0.0F, kSpringResize),
+                 0.0F,
+                 1.0F);
+  if (active_drawer_ != OverlayDrawer::none) {
+    rendered_drawer_ = active_drawer_;
+  } else if (drawer_open_t <= 0.005F) {
+    rendered_drawer_ = OverlayDrawer::none;
+  }
+  const bool drawer_capturing = active_drawer_ != OverlayDrawer::none;
 
-  // Left borderless Icon Rail + Active Workspace Area
-  const float shell_h = std::max(0.0F, logical_h - titlebar_h);
-  const Rect rail_rect{0.0F, titlebar_h, std::min(kRailWidth, logical_w), shell_h};
-  const IconRailCallbacks rail_cbs{
-      .active_view = view_,
-      .settings_open = settings_open_,
-      .modal_open = modal_open(),
-      .theme_mode = prefs_.theme,
-      .on_select_view = [this](NavView next) { set_view(next); },
-      .on_toggle_settings =
-          [this]() {
-            if (settings_open_) {
-              close_settings();
-            } else {
-              open_settings(settings_state_.active_page);
-            }
-          },
-      .on_set_theme_mode =
-          [this](ThemeMode mode) {
-            set_theme_mode(mode);
-            const char* lbl = (mode == ThemeMode::light) ? "Light" : ((mode == ThemeMode::dark) ? "Dark" : "System");
-            show_toast(std::format("Theme: {}", lbl));
-          },
-      .on_open_settings_page = [this](SettingsPage p) { open_settings(p); },
+  const Rect window_rect{0.0F, 0.0F, logical_w, logical_h};
+  const float max_sb_w = std::clamp(logical_w - kMinMainWidth, kMinSidebarWidth, kMaxSidebarWidth);
+  const bool sb_interactive = !drawer_capturing && sb_docked_target && sidebar_open_t > 0.98F;
+  const VerticalSplitterSpec sb_spec{
+      .id = kSidebarSplitterId,
+      .bounds = window_rect,
+      .default_size = kSidebarWidth,
+      .min_size = kMinSidebarWidth,
+      .max_size = max_sb_w,
+      .anchor_right = false,
   };
-  render_icon_rail(ctx, snap, rail_rect, rail_state_, rail_cbs);
+  VerticalSplitterResult sb_res = begin_vertical_splitter(ctx, sb_spec, sidebar_width_, sb_interactive);
+  if (sb_res.drag_ended || sb_res.reset_triggered) {
+    mark_prefs_dirty();
+  }
+  const float full_sb_w = std::round(sb_res.size);
+  const float eff_sb_w = std::round(full_sb_w * sidebar_open_t);
+  sb_res.divider_x = eff_sb_w;
+  const bool draw_sidebar = eff_sb_w >= 1.0F;
+  const float main_x = draw_sidebar ? eff_sb_w + 1.0F : 0.0F;
+  const float settled_main_w = std::max(0.0F, logical_w - (sb_docked_target ? full_sb_w + 1.0F : 0.0F));
 
-  const Rect canvas_clip{rail_rect.w, titlebar_h, std::max(0.0F, logical_w - rail_rect.w), shell_h};
+  // Header-band chrome reservations: floating "show sidebar" toggle (left) and window controls (right).
+  const float sb_toggle_t =
+      std::clamp(ctx.smooth(kSidebarToggleVisId, sb_docked_target ? 0.0F : 1.0F, 18.0F), 0.0F, 1.0F);
+  const Rect sb_toggle_rect{main_x + 12.0F, std::round(kHeaderBarHeight * 0.5F - 14.0F), 28.0F, 28.0F};
+  ctx.chrome_left_x = sb_docked_target ? 0.0F : (sb_toggle_rect.x + sb_toggle_rect.w + 2.0F);
+  ctx.chrome_right_x = logical_w - kWindowControlsWidth - 6.0F;
+
+  const AppSidebarCallbacks sidebar_cbs = make_sidebar_callbacks();
+
+  // Docked sidebar (clipped during its spring glide so content never squeezes or re-wraps).
+  if (draw_sidebar) {
+    const Rect sidebar_clip{0.0F, 0.0F, eff_sb_w, logical_h};
+    const Rect full_sidebar{eff_sb_w - full_sb_w, 0.0F, full_sb_w, logical_h};
+    const float saved_mx = ctx.mouse_x;
+    const float saved_my = ctx.mouse_y;
+    if (drawer_capturing) {
+      ctx.mouse_x = -1.0F;
+      ctx.mouse_y = -1.0F;
+    }
+    const bool gliding = sidebar_open_t > 0.005F && sidebar_open_t < 0.995F;
+    const float prev_op = dl.opacity();
+    ctx.push_clip(sidebar_clip);
+    if (gliding) {
+      dl.set_opacity(prev_op * (0.45F + 0.55F * sidebar_open_t));
+    }
+    render_app_sidebar(ctx, snap, full_sidebar, false, sidebar_state_, sidebar_cbs);
+    dl.set_opacity(prev_op);
+    ctx.pop_clip();
+    ctx.mouse_x = saved_mx;
+    ctx.mouse_y = saved_my;
+  }
+
+  // Active workspace canvas with a soft remount fade between destinations.
+  const Rect canvas_clip{main_x, 0.0F, std::max(0.0F, logical_w - main_x), logical_h};
   const float view_enter_t = std::clamp(motion_.spring(kViewEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
   const float view_offset_y = (1.0F - view_enter_t) * 6.0F;
   const Rect canvas = view_offset_y > 0.05F ? canvas_clip.translated(0.0F, view_offset_y) : canvas_clip;
   const float prev_view_op = dl.opacity();
   const bool animating_view = view_enter_t < 0.999F;
+  ctx.push_clip(canvas_clip);
   if (animating_view) {
-    ctx.push_clip(canvas_clip);
     dl.set_opacity(prev_view_op * std::clamp(0.35F + 0.65F * view_enter_t, 0.0F, 1.0F));
   }
-
-  const Rect page_sheet{canvas.x, canvas.y, std::max(0.0F, canvas.w - kShellGap), std::max(0.0F, canvas.h - kShellGap)};
+  const float saved_view_mx = ctx.mouse_x;
+  const float saved_view_my = ctx.mouse_y;
+  if (rendered_drawer_ == OverlayDrawer::sidebar && drawer_capturing) {
+    ctx.mouse_x = -1.0F;
+    ctx.mouse_y = -1.0F;
+  }
 
   switch (view_) {
     case NavView::chat:
-      render_chat_workspace(ctx, snap, canvas);
+      render_chat_workspace(ctx, snap, canvas, settled_main_w);
       break;
     case NavView::agents:
-      draw_sheet(ctx, page_sheet, kSheetRadius);
       render_agents_view(
           ctx,
           bridge_,
           snap,
-          page_sheet,
+          canvas,
           agents_state_,
           [this](CompanionId cid) {
             bridge_.select_agent_dm(cid);
@@ -1848,31 +1851,86 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
           [this]() { open_settings(SettingsPage::models, "default_model"); });
       break;
     case NavView::usage:
-      draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_usage_view(ctx, bridge_, snap, page_sheet, usage_state_, [this](CompanionId cid) {
+      render_usage_view(ctx, bridge_, snap, canvas, usage_state_, [this](CompanionId cid) {
         bridge_.select_agent_dm(cid);
         set_view(NavView::chat);
       });
       break;
     case NavView::tasks:
     case NavView::routines:
-      draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_tasks_hub(ctx, snap, page_sheet);
+      render_tasks_hub(ctx, snap, canvas);
       break;
     case NavView::files:
     case NavView::memory:
-      draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_files_hub(ctx, snap, page_sheet);
+      render_files_hub(ctx, snap, canvas);
       break;
   }
 
+  ctx.mouse_x = saved_view_mx;
+  ctx.mouse_y = saved_view_my;
   if (animating_view) {
     dl.set_opacity(prev_view_op);
-    ctx.pop_clip();
+  }
+  ctx.pop_clip();
+
+  // Floating "show sidebar" toggle whenever the sidebar is collapsed or living in a Compact drawer.
+  if (sb_toggle_t > 0.02F) {
+    const float prev_op = dl.opacity();
+    dl.set_opacity(prev_op * sb_toggle_t);
+    draw_icon_button(
+        ctx,
+        sb_toggle_rect,
+        IconKind::sidebar_left,
+        [this]() { toggle_sidebar(); },
+        "Show sidebar (Ctrl+B)",
+        false,
+        15.0F,
+        8.0F,
+        widget_id("shell.sidebar.show"));
+    dl.set_opacity(prev_op);
   }
 
-  // Anchored Account & Theme popover
-  render_account_menu(ctx, snap, rail_state_, rail_cbs);
+  // Sidebar hairline seam + draggable splitter.
+  if (draw_sidebar) {
+    const float prev_op = dl.opacity();
+    if (sidebar_open_t < 0.995F) {
+      dl.set_opacity(prev_op * sidebar_open_t);
+    }
+    draw_vertical_splitter(ctx, sb_spec, sb_res, sb_interactive);
+    dl.set_opacity(prev_op);
+  }
+
+  // Compact slide-over sidebar drawer above the dimmed workspace.
+  if (rendered_drawer_ == OverlayDrawer::sidebar && drawer_open_t > 0.005F) {
+    dl.rect(window_rect, 0.0F, th.overlay.with_alpha(th.overlay.a * drawer_open_t));
+    if (drawer_capturing) {
+      ctx.add_hit(window_rect, [this]() { active_drawer_ = OverlayDrawer::none; }, CursorKind::arrow);
+    }
+    const float dw = std::round(std::clamp(sidebar_width_, 248.0F, std::max(248.0F, std::min(320.0F, logical_w - 56.0F))));
+    const float dx = std::round(-(1.0F - drawer_open_t) * dw);
+    const Rect drawer_rect{dx, 0.0F, dw, logical_h};
+    dl.shadow(drawer_rect, 0.0F, 28.0F, 0.0F, th.shadow_strong.with_alpha((th.dark ? 0.56F : 0.18F) * drawer_open_t));
+    if (drawer_capturing) {
+      ctx.add_hit(drawer_rect, {}, CursorKind::arrow);
+    }
+    ctx.push_clip(drawer_rect);
+    render_app_sidebar(ctx, snap, drawer_rect, true, sidebar_state_, sidebar_cbs);
+    ctx.pop_clip();
+    dl.vdivider(drawer_rect.x + drawer_rect.w - 1.0F, 0.0F, logical_h, th.line, 1.0F);
+  }
+
+  // Window controls float on top of every pane header (always reachable, even above drawers).
+  const WindowControlsCallbacks win_cbs{
+      .window_focused = window_focused_,
+      .window_maximized = maximized_now,
+      .on_minimize = on_window_minimize_,
+      .on_toggle_maximize = on_window_toggle_maximize_,
+      .on_close = on_window_close_,
+  };
+  render_window_controls(ctx, logical_w, win_cbs);
+
+  // Account & Theme popover anchored to the sidebar footer.
+  render_account_menu(ctx, snap, sidebar_state_, sidebar_cbs);
 
   // Modal layer 1: Centered Settings Overlay Sheet (Ctrl+,)
   const float settings_t =
@@ -1999,6 +2057,21 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   // Clear read-only Markdown selection if clicked outside selectable text
   if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !modal_open()) {
     text_selection_.clear();
+  }
+
+  // Remember interactive & drag-gutter rects inside the header band so OS dragging never steals clicks or splitters.
+  header_hit_rects_.clear();
+  for (const HitTarget& h : ctx.hits) {
+    if ((h.on_click || h.cursor != CursorKind::arrow) && h.rect.y < kHeaderBarHeight && h.rect.w < logical_w * 0.9F) {
+      header_hit_rects_.push_back(h.rect);
+    }
+  }
+
+  // Double-clicking any empty stretch of the header band toggles maximize (respecting modals, menus, drawers & splitters).
+  if (pending_double_click_ && ctx.active_drag_id == 0ULL && is_header_drag_point(mouse_x_, mouse_y_)) {
+    if (on_window_toggle_maximize_) {
+      on_window_toggle_maximize_();
+    }
   }
 
   // Dispatch click on mouse release when not consumed by drag

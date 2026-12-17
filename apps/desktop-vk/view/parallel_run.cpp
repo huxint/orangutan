@@ -18,8 +18,7 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
-constexpr float kOuterRadius = 14.0F;
-constexpr float kInnerRadius = 11.0F;
+constexpr float kOuterRadius = 12.0F;
 constexpr float kTopHeaderH = 46.0F;
 constexpr float kBottomStripH = 50.0F;
 constexpr float kInnerInsetX = 10.0F;
@@ -72,11 +71,11 @@ eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset pr
 }
 
 [[nodiscard]] Color outer_shell_bg(const Theme& th) noexcept {
-  return th.panel;
+  return th.dark ? th.surface : th.bg;
 }
 
 [[nodiscard]] Color inner_canvas_bg(const Theme& th) noexcept {
-  return th.surface;
+  return th.dark ? th.surface : th.bg;
 }
 
 [[nodiscard]] Color faint_ink(const Theme& th) noexcept {
@@ -340,10 +339,22 @@ void draw_inline_pill_button(UiCtx& ctx,
     fg = th.on_accent;
     style = FontStyle::semibold;
   } else {
-    const Color base_bg = th.fill(1.15F);
+    const Color base_bg = th.dark ? th.raised : th.surface;
+    const Color base_border = th.dark ? th.line_strong.with_alpha(0.78F) : th.line;
+    const Color hot_border = th.red.with_alpha(th.dark ? 0.52F : 0.42F);
     bg = lerp_color(base_bg, th.red_soft, active_t);
     fg = lerp_color(th.subtext, th.red, active_t);
     style = FontStyle::medium;
+    const float inset_px = 0.5F * press_t;
+    const Rect draw_r = inset_px > 0.01F ? rect.inset(inset_px, inset_px) : rect;
+    ctx.dl.pill(draw_r, bg, lerp_color(base_border, hot_border, active_t), 1.0F);
+    const float tw = ctx.atlas.measure_text(label, type::label, style);
+    ctx.atlas.draw_text_centered_y(
+        ctx.dl, draw_r.x + (draw_r.w - tw) * 0.5F, draw_r.y, draw_r.h, label, type::label, fg, style);
+    if (interactive) {
+      ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+    }
+    return;
   }
 
   const float inset_px = 0.5F * press_t;
@@ -874,15 +885,14 @@ float render_parallel_run_card(UiCtx& ctx,
   const Color shell_bg = outer_shell_bg(th);
   const Color canvas_bg = inner_canvas_bg(th);
 
-  // 1. Borderless Tonal Outer Shell
-  ctx.dl.rect(shell, kOuterRadius, shell_bg);
+  // 1. Flat Single-Surface Outer Shell (1px border, no nested card)
+  ctx.dl.rect(shell, kOuterRadius, shell_bg, th.line, 1.0F);
 
   // 2. Top Header (46px tall, 16px horizontal padding)
   const float hdr_cy = shell.y + kTopHeaderH * 0.5F;
   const Rect icon_badge{shell.x + 16.0F, hdr_cy - 14.0F, 28.0F, 28.0F};
-  const Color badge_bg = th.dark ? th.raised : hex(0x141822);
-  ctx.dl.rect(icon_badge, 7.0F, badge_bg);
-  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.5F, hex(0xFFFFFF), 1.55F);
+  ctx.dl.rect(icon_badge, 7.0F, th.primary);
+  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.5F, th.on_primary, 1.55F);
 
   draw_status_pill(ctx, shell.x + shell.w - 16.0F, hdr_cy, frame.phase, frame.working_count);
 
@@ -923,9 +933,10 @@ float render_parallel_run_card(UiCtx& ctx,
     }
   }
 
-  // 3. Recessed Borderless Inner Canvas (contrasts cleanly with tonal outer shell)
+  // 3. Body: one flat surface; hairlines separate header / trace / footer instead of a nested card.
   const Rect canvas{shell.x + kInnerInsetX, shell.y + kTopHeaderH, lay.canvas_w, lay.canvas_h};
-  ctx.dl.rect(canvas, kInnerRadius, canvas_bg);
+  ctx.dl.divider(shell.x + 1.0F, canvas.y, shell.w - 2.0F, th.line_soft, 1.0F);
+  ctx.dl.divider(shell.x + 1.0F, canvas.y + canvas.h - 1.0F, shell.w - 2.0F, th.line_soft, 1.0F);
 
   const float cx0 = canvas.x + kCanvasPadX;
   const float canvas_right = canvas.x + canvas.w - kCanvasPadX;
@@ -1369,11 +1380,9 @@ float render_parallel_run_card(UiCtx& ctx,
 
   const float btn_hov = ctx.smooth(widget_id("prun.replay.hov", lay.run_hash), btn_hovered ? 1.0F : 0.0F, 18.0F);
   const float btn_press = ctx.smooth(widget_id("prun.replay.press", lay.run_hash), btn_pressed ? 1.0F : 0.0F, 28.0F);
-  const Color base_bg = th.dark ? hex(0xEDF0F7) : hex(0x14171F);
-  const Color hov_bg = th.dark ? hex(0xFFFFFF) : hex(0x252B3B);
-  const Color press_bg = th.dark ? hex(0xD5DBE8) : hex(0x0B0D12);
-  const Color primary_bg = lerp_color(lerp_color(base_bg, hov_bg, btn_hov), press_bg, btn_press);
-  const Color primary_fg = th.dark ? hex(0x111318) : hex(0xFFFFFF);
+  const Color primary_bg =
+      lerp_color(lerp_color(th.primary, th.primary_hover, btn_hov), th.muted, btn_press * 0.18F);
+  const Color primary_fg = th.on_primary;
 
   const float press_inset = 0.5F * btn_press;
   const Rect draw_btn = press_inset > 0.01F ? action_btn.inset(press_inset, press_inset) : action_btn;
@@ -1457,9 +1466,9 @@ float render_trace_steps_tree(UiCtx& ctx,
   const float body_h = full_body_h * trace_t;
   const float total_h = kHdrH + body_h;
   const Rect box{area.x, area.y, area.w, total_h};
-  const Color box_bg = th.panel;
+  const Color box_bg = th.dark ? th.surface : lerp_color(th.bg, th.panel, 0.5F);
 
-  ctx.dl.rect(box, 10.0F, box_bg);
+  ctx.dl.rect(box, 10.0F, box_bg, th.line, 1.0F);
 
   const Rect hdr_rect{box.x, box.y, box.w, kHdrH};
   const bool hdr_hovered = ctx.is_hovered(hdr_rect);

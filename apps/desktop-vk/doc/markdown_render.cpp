@@ -202,13 +202,6 @@ void draw_math_glyphs(UiCtx& ctx,
   return std::clamp(reveal.tracker->sample(p0, reveal.now_sec, reveal.style).alpha, 0.0F, 1.0F);
 }
 
-[[nodiscard]] float run_text_pad_x(RunRole role) noexcept {
-  if (role == RunRole::footnote_ref) {
-    return kFootnoteRefPadX;
-  }
-  return 0.0F;
-}
-
 void draw_run_with_reveal(UiCtx& ctx,
                           const LaidRun& run,
                           float ox,

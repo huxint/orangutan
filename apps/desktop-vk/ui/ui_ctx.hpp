@@ -166,6 +166,11 @@ struct UiCtx {
   std::function<void(std::string_view)> on_open_url{};
   std::function<void(std::string)> on_show_toast{};
 
+  /// Absolute x where shell chrome (floating sidebar toggle) ends inside the top header band; 0 when absent.
+  float chrome_left_x{0.0F};
+  /// Absolute x where the window controls cluster begins inside the top header band.
+  float chrome_right_x{1.0e9F};
+
   std::vector<Rect> clip_stack{};
   std::vector<HitTarget> hits{};
   std::vector<ScrollRegion> scroll_regions{};
