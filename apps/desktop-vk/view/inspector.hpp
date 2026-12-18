@@ -27,6 +27,7 @@ struct InspectorCallbacks {
   std::function<void()> on_close{};
   std::function<void(CompanionId)> on_select_agent_dm{};
   std::function<void()> on_open_memory_view{};
+  std::function<void(const std::string&)> on_open_memory_note{};
   std::function<void()> on_open_files_view{};
   std::function<void(const std::string&)> on_open_file{};
   bool animate_companions{true};

@@ -132,6 +132,14 @@ void fill_rgba(float (&dst)[4], Color c) noexcept {
       return 49;
     case IconKind::command:
       return 50;
+    case IconKind::new_chat:
+      return 52;
+    case IconKind::pin:
+      return 53;
+    case IconKind::bookmark:
+      return 54;
+    case IconKind::rotate_ccw:
+      return 55;
   }
   return 0;
 }

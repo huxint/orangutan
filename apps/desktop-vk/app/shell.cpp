@@ -421,6 +421,7 @@ CommandPaletteCallbacks DesktopApp::make_palette_callbacks() {
           },
       .on_toggle_inspector = [this]() { toggle_inspector(); },
       .on_toggle_sidebar = [this]() { toggle_sidebar(); },
+      .on_new_chat = [this]() { start_new_chat(); },
       .on_select_conversation =
           [this](const std::string& cid) {
             bridge_.select_conversation(cid);
@@ -439,6 +440,15 @@ CommandPaletteCallbacks DesktopApp::make_palette_callbacks() {
             files_state_.cached_path.clear();
             files_state_.preview_scroll.scroll_to(0.0F, true);
             set_view(NavView::files);
+          },
+      .on_open_memory_note =
+          [this](const std::string& nid) {
+            memory_state_.selected_note_id = nid;
+            memory_state_.creating_note = false;
+            memory_state_.editing_note_id.clear();
+            memory_state_.editing_original_scope.clear();
+            memory_state_.scroll.scroll_to(0.0F, true);
+            set_view(NavView::memory);
           },
   };
 }
@@ -555,6 +565,36 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
   return nullptr;
 }
 
+void DesktopApp::start_new_chat() {
+  if (bridge_.snapshot()->busy) {
+    show_toast("Finish or stop the current turn first");
+    return;
+  }
+  sidebar_state_.creating_channel = false;
+  sidebar_state_.renaming_conv_id.clear();
+  const std::string id = bridge_.new_conversation();
+  if (id.empty()) {
+    return;
+  }
+  set_view(NavView::chat);
+  active_focus_id_ = kChatComposerFocusId;
+  show_toast("New chat");
+}
+
+void DesktopApp::commit_sidebar_rename() {
+  if (sidebar_state_.renaming_conv_id.empty()) {
+    return;
+  }
+  const std::string next_title = trim_copy(sidebar_state_.rename_editor.text());
+  if (!next_title.empty()) {
+    bridge_.rename_conversation(sidebar_state_.renaming_conv_id, next_title);
+    show_toast("Renamed chat");
+  }
+  sidebar_state_.renaming_conv_id.clear();
+  sidebar_state_.rename_editor.clear();
+  active_focus_id_ = kChatComposerFocusId;
+}
+
 void DesktopApp::submit_new_channel() {
   std::string title = trim_copy(sidebar_state_.new_channel_editor.text());
   if (title.empty()) {
@@ -563,8 +603,24 @@ void DesktopApp::submit_new_channel() {
   if (!title.starts_with('#')) {
     title.insert(title.begin(), '#');
   }
-  const std::string created_id =
-      bridge_.create_channel(title, {CompanionId::oran, CompanionId::scout, CompanionId::fern});
+  constexpr std::array<CompanionId, 6U> kOrder{
+      CompanionId::oran,
+      CompanionId::scout,
+      CompanionId::moss,
+      CompanionId::fern,
+      CompanionId::pebble,
+      CompanionId::pip,
+  };
+  std::vector<CompanionId> members;
+  for (std::size_t i = 0U; i < kOrder.size(); ++i) {
+    if (sidebar_state_.new_channel_members[i]) {
+      members.push_back(kOrder[i]);
+    }
+  }
+  if (members.empty()) {
+    members = {CompanionId::oran, CompanionId::scout, CompanionId::fern};
+  }
+  const std::string created_id = bridge_.create_channel(title, std::move(members));
   if (!created_id.empty()) {
     bridge_.select_conversation(created_id);
     bridge_.mark_conversation_read(created_id);
@@ -845,6 +901,9 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           case '5':
             set_view(NavView::files);
             return;
+          case 'n':
+            start_new_chat();
+            return;
           case 'b':
             toggle_sidebar();
             return;
@@ -896,6 +955,12 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           active_focus_id_ = kChatComposerFocusId;
           return;
         }
+        if (!sidebar_state_.renaming_conv_id.empty()) {
+          sidebar_state_.renaming_conv_id.clear();
+          sidebar_state_.rename_editor.clear();
+          active_focus_id_ = kChatComposerFocusId;
+          return;
+        }
         if (sidebar_state_.creating_channel) {
           sidebar_state_.creating_channel = false;
           sidebar_state_.new_channel_editor.clear();
@@ -925,6 +990,8 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         return;
       } else if (view_ == NavView::memory && memory_state_.creating_note) {
         memory_state_.creating_note = false;
+        memory_state_.editing_note_id.clear();
+        memory_state_.editing_original_scope.clear();
         return;
       } else if (view_ == NavView::routines && routines_state_.creating_routine) {
         routines_state_.creating_routine = false;
@@ -1076,6 +1143,8 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         }
       } else if (active_focus_id_ == kSidebarNewChannelFocusId) {
         submit_new_channel();
+      } else if (active_focus_id_ == kSidebarRenameFocusId) {
+        commit_sidebar_rename();
       } else if (!ed->is_single_line()) {
         ed->insert_newline();
       }
@@ -1215,7 +1284,9 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
             }
             active_focus_id_ = kChatComposerFocusId;
           },
+      .on_new_chat = [this]() { start_new_chat(); },
       .on_submit_new_channel = [this]() { submit_new_channel(); },
+      .on_commit_rename = [this]() { commit_sidebar_rename(); },
   };
 
   // Pane 2: Borderless Chats Sidebar resting directly on outer chrome (`theme.bg`)
@@ -1293,6 +1364,15 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               active_focus_id_ = kChatComposerFocusId;
             },
         .on_open_memory_view = [this]() { set_view(NavView::memory); },
+        .on_open_memory_note =
+            [this](const std::string& note_id) {
+              memory_state_.selected_note_id = note_id;
+              memory_state_.creating_note = false;
+              memory_state_.editing_note_id.clear();
+              memory_state_.editing_original_scope.clear();
+              memory_state_.scroll.scroll_to(0.0F, true);
+              set_view(NavView::memory);
+            },
         .on_open_files_view = [this]() { set_view(NavView::files); },
         .on_open_file =
             [this](const std::string& rel_path) {
@@ -1489,7 +1569,17 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
   }
   if (on_routines) {
-    render_routines_view(ctx, bridge_, snap, body, routines_state_, [this](std::uint64_t fid) { set_focus(fid); });
+    render_routines_view(
+        ctx,
+        bridge_,
+        snap,
+        body,
+        routines_state_,
+        [this](std::uint64_t fid) { set_focus(fid); },
+        [this]() {
+          set_view(NavView::chat);
+          active_focus_id_ = kChatComposerFocusId;
+        });
   } else {
     render_tasks_view(
         ctx,
@@ -1559,6 +1649,8 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
         creating ? ButtonVariant::secondary : ButtonVariant::primary,
         [this]() {
           memory_state_.creating_note = !memory_state_.creating_note;
+          memory_state_.editing_note_id.clear();
+          memory_state_.editing_original_scope.clear();
           if (memory_state_.creating_note) {
             memory_state_.title_editor.clear();
             memory_state_.body_editor.clear();
@@ -1646,7 +1738,28 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
       set_focus(fid);
     });
   } else {
-    render_files_view(ctx, bridge_, snap, body, files_state_, md_cache_, [this](std::uint64_t fid) { set_focus(fid); });
+    render_files_view(
+        ctx,
+        bridge_,
+        snap,
+        body,
+        files_state_,
+        md_cache_,
+        [this](std::uint64_t fid) { set_focus(fid); },
+        [this](const std::string& rel_path) {
+          if (!rel_path.empty() && !std::ranges::contains(chat_state_.attached_files, rel_path)) {
+            if (chat_state_.attached_files.size() >= 4U) {
+              chat_state_.attached_files.erase(chat_state_.attached_files.begin());
+            }
+            chat_state_.attached_files.push_back(rel_path);
+          }
+          set_view(NavView::chat);
+          active_focus_id_ = kChatComposerFocusId;
+          const std::size_t slash = rel_path.find_last_of('/');
+          const std::string_view base =
+              (slash == std::string::npos) ? std::string_view{rel_path} : std::string_view{rel_path}.substr(slash + 1U);
+          show_toast(std::format("Attached {} to Chat", base));
+        });
   }
   if (animating_body) {
     ctx.dl.set_opacity(prev_op);
@@ -1725,6 +1838,12 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   const Theme& th = active_theme_;
   const auto snap_ptr = bridge_.snapshot();
   const AgentSnapshot& snap = *snap_ptr;
+  if (snap.due_reminder_seq != last_due_reminder_seq_) {
+    last_due_reminder_seq_ = snap.due_reminder_seq;
+    if (!snap.due_reminder_notice.empty()) {
+      show_toast(snap.due_reminder_notice, 4.5F);
+    }
+  }
 
   UiCtx ctx{
       .dl = dl,
@@ -1845,7 +1964,11 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
             set_view(NavView::chat);
           },
           [this](std::uint64_t fid) { set_focus(fid); },
-          [this]() { open_settings(SettingsPage::models, "default_model"); });
+          [this]() { open_settings(SettingsPage::models, "default_model"); },
+          [this](const std::string& tid) {
+            tasks_state_.selected_thread_id = tid;
+            set_view(NavView::tasks);
+          });
       break;
     case NavView::usage:
       draw_sheet(ctx, page_sheet, kSheetRadius);

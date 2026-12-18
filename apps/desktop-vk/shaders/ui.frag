@@ -630,9 +630,12 @@ vec4 shadeIconSDF() {
       d = abs(smax2(dFull, -dCut, 1.4)) - halfS;
       break;
     }
-    case 16: {  // rail_agents, users
-      float dHead = abs(length(p - vec2(0.0, -4.2)) - 3.2) - halfS;
-      float dShld = sdArc(p - vec2(0.0, 9.2), 7.0, -2.85, 2.56, halfS);
+    case 16: {  // rail_agents, users (balanced head + C1-continuous rounded shoulder arch)
+      float dHead = abs(length(p - vec2(0.0, -3.8)) - 3.5) - halfS;
+      float dTop = sdSegment(p, vec2(-3.0, 2.4), vec2(3.0, 2.4));
+      float dCorner = sdArc(vec2(abs(p.x) - 3.0, p.y - 6.2), 3.8, -1.5707963, 1.5707963, 0.0);
+      float dFoot = sdSegment(vec2(abs(p.x), p.y), vec2(6.8, 6.2), vec2(6.8, 7.2));
+      float dShld = min(min(dTop, dCorner), dFoot) - halfS;
       d = min(dHead, dShld);
       break;
     }
@@ -868,6 +871,41 @@ vec4 shadeIconSDF() {
       float dBox = abs(sdRoundedBox(p, vec2(8.5, 7.5), vec4(2.8))) - halfS;
       float dDiv = sdSegment(p, vec2(-3.0, -7.4), vec2(-3.0, 7.4)) - halfS;
       d = min(dBox, dDiv);
+      break;
+    }
+    case 52: {  // new_chat (rounded open square + diagonal compose pen)
+      float dBox = abs(sdRoundedBox(p - vec2(-0.8, 0.8), vec2(6.8, 6.8), vec4(2.4))) - halfS;
+      dBox = max(dBox, -sdRoundedBox(p - vec2(4.2, -4.2), vec2(4.3, 4.3), vec4(1.0)));
+      vec2 q = rot2(-0.78539816) * (p - vec2(2.6, -2.6));
+      float dBarrel = sdRoundedBox(q - vec2(0.9, 0.0), vec2(4.2, 1.6), vec4(0.0, 1.15, 1.15, 0.0));
+      float dTip = sdTriangle(q, vec2(-3.3, -1.5), vec2(-3.3, 1.5), vec2(-5.9, 0.0)) - 0.25;
+      float dPen = abs(min(dBarrel, dTip)) - halfS;
+      d = min(dBox, dPen);
+      break;
+    }
+    case 53: {  // pin (angled pushpin, outline or filled when pinned)
+      vec2 q = rot2(-0.78539816) * p;
+      float dCollar = sdRoundedBox(q - vec2(-1.4, 0.0), vec2(1.15, 4.2), vec4(1.0));
+      float dNeck = sdRoundedBox(q - vec2(1.6, 0.0), vec2(2.5, 2.2), vec4(0.55));
+      float dCap = sdRoundedBox(q - vec2(4.7, 0.0), vec2(1.15, 3.5), vec4(1.0));
+      float dHead = smin2(min(dCollar, dCap), dNeck, 0.65);
+      float dNeedle = sdSegment(q, vec2(-7.8, 0.0), vec2(-2.1, 0.0)) - halfS;
+      d = isFilled ? min(dHead - halfS * 0.2, dNeedle) : min(abs(dHead) - halfS, dNeedle);
+      break;
+    }
+    case 54: {  // bookmark (ribbon bookmark, outline or filled)
+      float dBody = sdRoundedBox(p - vec2(0.0, -0.4), vec2(5.6, 7.6), vec4(2.2, 2.2, 0.4, 0.4));
+      float dNotch = sdTriangle(p, vec2(-5.4, 7.8), vec2(5.4, 7.8), vec2(0.0, 2.6)) - 0.55;
+      float dShape = smax2(dBody, -dNotch, 0.45);
+      d = isFilled ? (dShape - halfS * 0.25) : (abs(dShape) - halfS);
+      break;
+    }
+    case 55: {  // rotate_ccw (single counter-clockwise retry arrow)
+      float dArc = sdArc(p, 6.8, -2.3561945, 4.95, halfS);
+      vec2 tip = vec2(-4.81, -4.81);
+      float w1 = sdSegment(p, tip, vec2(-4.81, -8.35)) - halfS;
+      float w2 = sdSegment(p, tip, vec2(-1.27, -4.81)) - halfS;
+      d = min(dArc, min(w1, w2));
       break;
     }
     default:

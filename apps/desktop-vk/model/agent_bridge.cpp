@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -9,6 +10,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -314,6 +316,23 @@ using json = nlohmann::json;
   return out;
 }
 
+[[nodiscard]] ConversationSummary make_companion_dm_conversation(CompanionId companion, std::int64_t ts_ms) {
+  const auto& prof = companion_profile(companion);
+  return ConversationSummary{
+      .id = std::format("dm-{}", prof.key),
+      .session_id = make_id(),
+      .title = std::format("{} · {}", prof.name, prof.nickname),
+      .kind = ConversationKind::employee_dm,
+      .subtitle = std::string{prof.role_title},
+      .avatar_companion = companion,
+      .preview_text = std::string{prof.greeting},
+      .time_label = format_clock_12h(ts_ms),
+      .unread_count = 0U,
+      .members = {companion},
+      .pinned = false,
+  };
+}
+
 [[nodiscard]] UsageRangeSeries
 build_usage_series(UsageRange range, std::int64_t now_epoch_ms, const std::vector<UsageEventRecord>& events) {
   std::size_t slot_count = 84U;
@@ -554,7 +573,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
                                   storage::PoolOptions{
                                       .path = personal_db,
                                       .reader_count = 1,
-                                      .statement_cache_capacity = 12,
+                                      .statement_cache_capacity = 32,
                                   });
   if (!pool) {
     error_out = std::string{pool.error().message()};
@@ -562,6 +581,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
   }
   impl_->personal_pool.emplace(std::move(*pool));
   impl_->reminders = std::make_unique<personal::ReminderStore>(*impl_->personal_pool);
+  impl_->desktop_store = std::make_unique<DesktopStore>(*impl_->personal_pool);
 
   std::vector<std::string> avail_models;
   if (opts.demo_mode) {
@@ -615,6 +635,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
     impl_->state.conversations = {
         ConversationSummary{
             .id = first_id,
+            .session_id = first_id,
             .title = "和 Oran 聊聊",
             .kind = ConversationKind::pinned,
             .subtitle = "6 members",
@@ -627,6 +648,11 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
         },
     };
     impl_->conv_messages[first_id] = {};
+    for (const auto cid : kAllCompanions) {
+      auto dm = make_companion_dm_conversation(cid, start_ts);
+      impl_->conv_messages[dm.id] = {};
+      impl_->state.conversations.push_back(std::move(dm));
+    }
     impl_->state.agents = default_agent_members(opts.demo_mode ? std::string_view{} : impl_->route.primary.model);
     impl_->state.workspace_files = scanned_files;
     impl_->state.computer = ComputerTelemetry{
@@ -662,15 +688,20 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
     return false;
   }
   impl_->started = true;
+  impl_->reminder_poll_cancel = std::make_shared<asio::cancellation_signal>();
+
+  // Ensure SQLite schemas exist before start() returns so early user writes never race migration.
+  static_cast<void>(
+      asio::co_spawn(impl_->runtime->cpu_executor(), impl_->reminders->migrate(), asio::use_future).get());
+  static_cast<void>(
+      asio::co_spawn(impl_->runtime->cpu_executor(), impl_->desktop_store->migrate(), asio::use_future).get());
 
   asio::co_spawn(
       *impl_->strand,
-      [this]() -> async::Awaitable<void> {
-        static_cast<void>(
-            co_await asio::co_spawn(impl_->runtime->cpu_executor(), impl_->reminders->migrate(), asio::use_awaitable));
-        static_cast<void>(
-            co_await asio::co_spawn(impl_->runtime->cpu_executor(), impl_->migrate_routines(), asio::use_awaitable));
+      [this, poll_cancel = impl_->reminder_poll_cancel]() -> async::Awaitable<void> {
+        co_await impl_->load_persisted_state();
         co_await impl_->refresh_memory_and_reminders();
+        asio::co_spawn(*impl_->strand, impl_->run_reminder_poller(poll_cancel), asio::detached);
       },
       asio::detached);
 
@@ -681,11 +712,17 @@ void AgentBridge::stop() {
   if (!impl_->started) {
     return;
   }
+  std::shared_ptr<asio::cancellation_signal> poll_cancel;
   {
     std::lock_guard lock{impl_->mu};
     impl_->wake = nullptr;
+    poll_cancel = std::move(impl_->reminder_poll_cancel);
+  }
+  if (poll_cancel && impl_->strand.has_value()) {
+    asio::post(*impl_->strand, [poll_cancel]() { poll_cancel->emit(asio::cancellation_type::terminal); });
   }
   stop_active_turn();
+  impl_->drain_pending_writes();
   if (impl_->runtime) {
     static_cast<void>(impl_->runtime->stop_and_join());
   }
@@ -728,32 +765,49 @@ void AgentBridge::set_permission_policy(std::string policy) {
   impl_->state.settings.permission_policy = std::move(policy);
 }
 
-void AgentBridge::new_conversation() {
-  Impl::StateWrite lock{*impl_};
-  if (impl_->state.busy) {
-    return;
+std::string AgentBridge::new_conversation() {
+  std::optional<ConversationSummary> to_persist;
+  std::string created_id;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return {};
+    }
+    const auto id = make_id();
+    const auto lead = impl_->state.lead_companion;
+    ConversationSummary conv{
+        .id = id,
+        .session_id = id,
+        .title = "新的协作对话",
+        .kind = ConversationKind::pinned,
+        .subtitle = "4 members",
+        .avatar_companion = lead,
+        .preview_text = "新对话已开启",
+        .time_label = format_clock_12h(ts),
+        .unread_count = 0U,
+        .members = {lead, CompanionId::scout, CompanionId::fern, CompanionId::pebble},
+        .pinned = false,
+    };
+    auto insert_it = std::ranges::find_if(impl_->state.conversations, [](const ConversationSummary& c) {
+      return !(c.kind == ConversationKind::pinned && c.pinned);
+    });
+    impl_->state.conversations.insert(insert_it, conv);
+    impl_->state.active_conversation_id = id;
+    impl_->conv_messages[id] = {};
+    impl_->state.messages.clear();
+    impl_->state.subtasks.clear();
+    impl_->state.active_mood = CompanionMood::idle;
+    impl_->state.status_line = "新对话已开启，说说你的目标吧";
+    created_id = id;
+    if (impl_->can_persist_locked()) {
+      to_persist = std::move(conv);
+    }
   }
-  const auto id = make_id();
-  const auto lead = impl_->state.lead_companion;
-  impl_->state.conversations.insert(impl_->state.conversations.begin(),
-                                    ConversationSummary{
-                                        .id = id,
-                                        .title = "新的协作对话",
-                                        .kind = ConversationKind::pinned,
-                                        .subtitle = "4 members",
-                                        .avatar_companion = lead,
-                                        .preview_text = "新对话已开启",
-                                        .time_label = format_clock_12h(now_ms()),
-                                        .unread_count = 0U,
-                                        .members = {lead, CompanionId::scout, CompanionId::fern, CompanionId::pebble},
-                                        .pinned = true,
-                                    });
-  impl_->state.active_conversation_id = id;
-  impl_->conv_messages[id] = {};
-  impl_->state.messages.clear();
-  impl_->state.subtasks.clear();
-  impl_->state.active_mood = CompanionMood::idle;
-  impl_->state.status_line = "新对话已开启，说说你的目标吧";
+  if (to_persist.has_value()) {
+    impl_->persist_conversation_async(std::move(*to_persist), ts);
+  }
+  return created_id;
 }
 
 void AgentBridge::select_conversation(std::string id) {
@@ -779,6 +833,139 @@ void AgentBridge::select_conversation(std::string id) {
   impl_->state.subtasks.clear();
 }
 
+void AgentBridge::rename_conversation(std::string id, std::string title) {
+  while (!title.empty() && std::isspace(static_cast<unsigned char>(title.front())) != 0) {
+    title.erase(title.begin());
+  }
+  while (!title.empty() && std::isspace(static_cast<unsigned char>(title.back())) != 0) {
+    title.pop_back();
+  }
+  if (id.empty() || title.empty()) {
+    return;
+  }
+  std::optional<ConversationSummary> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& c : impl_->state.conversations) {
+      if (c.id == id) {
+        c.title = std::move(title);
+        if (impl_->can_persist_locked()) {
+          to_persist = c;
+        }
+        break;
+      }
+    }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_conversation_async(std::move(*to_persist), ts);
+  }
+}
+
+void AgentBridge::toggle_pin_conversation(std::string id) {
+  if (id.empty()) {
+    return;
+  }
+  std::optional<ConversationSummary> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& c : impl_->state.conversations) {
+      if (c.id == id) {
+        c.pinned = !c.pinned;
+        if (impl_->can_persist_locked()) {
+          to_persist = c;
+        }
+        break;
+      }
+    }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_conversation_async(std::move(*to_persist), ts);
+  }
+}
+
+void AgentBridge::delete_conversation(std::string id) {
+  if (id.empty()) {
+    return;
+  }
+  std::optional<std::string> delete_id;
+  std::optional<ConversationSummary> persist_replacement;
+  std::optional<std::string> clear_msgs_id;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return;
+    }
+    const auto it = std::ranges::find(impl_->state.conversations, id, &ConversationSummary::id);
+    if (it == impl_->state.conversations.end()) {
+      return;
+    }
+    if (it->kind == ConversationKind::employee_dm) {
+      // For Companion DMs, clear history and mint a fresh TurnId so the companion stays reachable.
+      it->session_id = make_id();
+      it->preview_text =
+          it->avatar_companion.has_value() ? std::string{companion_profile(*it->avatar_companion).greeting} : "";
+      it->time_label = format_clock_12h(ts);
+      impl_->conv_messages[id].clear();
+      if (impl_->state.active_conversation_id == id) {
+        impl_->state.messages.clear();
+        impl_->state.subtasks.clear();
+      }
+      if (impl_->can_persist_locked()) {
+        persist_replacement = *it;
+        clear_msgs_id = id;
+      }
+    } else {
+      impl_->state.conversations.erase(it);
+      impl_->conv_messages.erase(id);
+      if (impl_->can_persist_locked()) {
+        delete_id = id;
+      }
+      if (impl_->state.conversations.empty()) {
+        const auto fresh_id = make_id();
+        ConversationSummary fresh{
+            .id = fresh_id,
+            .session_id = fresh_id,
+            .title = "和 Oran 聊聊",
+            .kind = ConversationKind::pinned,
+            .subtitle = "6 members",
+            .avatar_companion = CompanionId::oran,
+            .preview_text = "随时开始新的协作任务",
+            .time_label = format_clock_12h(ts),
+            .unread_count = 0U,
+            .members = {CompanionId::oran, CompanionId::scout, CompanionId::fern, CompanionId::pebble},
+            .pinned = true,
+        };
+        impl_->state.conversations.push_back(fresh);
+        impl_->conv_messages[fresh_id] = {};
+        if (impl_->can_persist_locked()) {
+          persist_replacement = std::move(fresh);
+        }
+      }
+      if (impl_->state.active_conversation_id == id) {
+        const auto& next = impl_->state.conversations.front();
+        impl_->state.active_conversation_id = next.id;
+        if (next.avatar_companion.has_value()) {
+          impl_->state.lead_companion = *next.avatar_companion;
+        }
+        impl_->state.messages = impl_->conv_messages[next.id];
+        impl_->state.subtasks.clear();
+      }
+    }
+  }
+  if (delete_id.has_value()) {
+    impl_->persist_delete_conversation_async(std::move(*delete_id));
+  }
+  if (persist_replacement.has_value()) {
+    impl_->persist_conversation_async(std::move(*persist_replacement), ts);
+  }
+  if (clear_msgs_id.has_value()) {
+    impl_->persist_messages_async(std::move(*clear_msgs_id), {});
+  }
+}
+
 std::string AgentBridge::create_channel(std::string title, std::vector<CompanionId> members) {
   if (title.empty()) {
     title = "#new-channel";
@@ -786,71 +973,87 @@ std::string AgentBridge::create_channel(std::string title, std::vector<Companion
   if (members.empty()) {
     members = {CompanionId::oran, CompanionId::fern};
   }
-  Impl::StateWrite lock{*impl_};
-  const auto id = make_id();
-  const auto lead = members.front();
-  const auto subtitle = std::format("{} members", members.size());
-  impl_->state.conversations.push_back(ConversationSummary{
-      .id = id,
-      .title = title,
-      .kind = ConversationKind::channel,
-      .subtitle = subtitle,
-      .avatar_companion = lead,
-      .preview_text = "Channel created",
-      .time_label = format_clock_12h(now_ms()),
-      .unread_count = 0U,
-      .members = std::move(members),
-      .pinned = false,
-  });
-  impl_->conv_messages[id] = {};
-  if (!impl_->state.busy) {
-    impl_->state.active_conversation_id = id;
-    impl_->state.messages.clear();
-    impl_->state.subtasks.clear();
-    impl_->state.lead_companion = lead;
+  std::optional<ConversationSummary> to_persist;
+  std::string created_id;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    const auto id = make_id();
+    const auto lead = members.front();
+    const auto subtitle = std::format("{} members", members.size());
+    ConversationSummary ch{
+        .id = id,
+        .session_id = id,
+        .title = title,
+        .kind = ConversationKind::channel,
+        .subtitle = subtitle,
+        .avatar_companion = lead,
+        .preview_text = "Channel created",
+        .time_label = format_clock_12h(ts),
+        .unread_count = 0U,
+        .members = std::move(members),
+        .pinned = false,
+    };
+    impl_->state.conversations.push_back(ch);
+    impl_->conv_messages[id] = {};
+    if (!impl_->state.busy) {
+      impl_->state.active_conversation_id = id;
+      impl_->state.messages.clear();
+      impl_->state.subtasks.clear();
+      impl_->state.lead_companion = lead;
+    }
+    created_id = id;
+    if (impl_->can_persist_locked()) {
+      to_persist = std::move(ch);
+    }
   }
-  return id;
+  if (to_persist.has_value()) {
+    impl_->persist_conversation_async(std::move(*to_persist), ts);
+  }
+  return created_id;
 }
 
 void AgentBridge::select_agent_dm(CompanionId companion) {
-  Impl::StateWrite lock{*impl_};
-  if (impl_->state.busy) {
-    return;
-  }
-  impl_->state.lead_companion = companion;
-  const auto it = std::ranges::find_if(impl_->state.conversations, [companion](const ConversationSummary& c) {
-    return c.kind == ConversationKind::employee_dm && c.avatar_companion == companion;
-  });
-  if (it != impl_->state.conversations.end()) {
-    it->unread_count = 0U;
-    impl_->state.active_conversation_id = it->id;
-    if (const auto mit = impl_->conv_messages.find(it->id); mit != impl_->conv_messages.end()) {
-      impl_->state.messages = mit->second;
-    } else {
-      impl_->state.messages.clear();
+  std::optional<ConversationSummary> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return;
     }
-    impl_->state.subtasks.clear();
-    return;
-  }
+    impl_->state.lead_companion = companion;
+    const auto it = std::ranges::find_if(impl_->state.conversations, [companion](const ConversationSummary& c) {
+      return c.kind == ConversationKind::employee_dm && c.avatar_companion == companion;
+    });
+    if (it != impl_->state.conversations.end()) {
+      it->unread_count = 0U;
+      if (it->session_id.empty() || !core::parse_turn_id_hex(it->session_id)) {
+        it->session_id = make_id();
+      }
+      impl_->state.active_conversation_id = it->id;
+      if (const auto mit = impl_->conv_messages.find(it->id); mit != impl_->conv_messages.end()) {
+        impl_->state.messages = mit->second;
+      } else {
+        impl_->state.messages.clear();
+      }
+      impl_->state.subtasks.clear();
+      return;
+    }
 
-  const auto& prof = companion_profile(companion);
-  const auto id = std::format("dm-{}", prof.key);
-  impl_->state.conversations.push_back(ConversationSummary{
-      .id = id,
-      .title = std::format("{} · {}", prof.name, prof.nickname),
-      .kind = ConversationKind::employee_dm,
-      .subtitle = std::string{prof.role_title},
-      .avatar_companion = companion,
-      .preview_text = std::string{prof.greeting},
-      .time_label = format_clock_12h(now_ms()),
-      .unread_count = 0U,
-      .members = {companion},
-      .pinned = false,
-  });
-  impl_->conv_messages[id] = {};
-  impl_->state.active_conversation_id = id;
-  impl_->state.messages.clear();
-  impl_->state.subtasks.clear();
+    ConversationSummary dm = make_companion_dm_conversation(companion, ts);
+    const std::string id = dm.id;
+    impl_->state.conversations.push_back(dm);
+    impl_->conv_messages[id] = {};
+    impl_->state.active_conversation_id = id;
+    impl_->state.messages.clear();
+    impl_->state.subtasks.clear();
+    if (impl_->can_persist_locked()) {
+      to_persist = std::move(dm);
+    }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_conversation_async(std::move(*to_persist), ts);
+  }
 }
 
 void AgentBridge::mark_conversation_read(std::string id) {
@@ -864,14 +1067,58 @@ void AgentBridge::mark_conversation_read(std::string id) {
 }
 
 bool AgentBridge::send_message(std::string text) {
-  return send_message_with_reply(std::move(text), {}, {});
+  return send_message_with_context(std::move(text), {}, {}, {});
 }
 
 bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text) {
-  if (text.empty() || !impl_->started) {
+  return send_message_with_context(std::move(text), std::move(quoted_sender), std::move(quoted_text), {});
+}
+
+bool AgentBridge::launch_turn(std::string text,
+                              std::string quoted_sender,
+                              std::string quoted_text,
+                              std::vector<std::string> attached_files,
+                              std::string linked_thread_id,
+                              bool append_user_message) {
+  auto& impl = *impl_;
+  using namespace bridge_detail;
+  if (text.empty() || !impl.started) {
     return false;
   }
+
+  // Deduplicate and cap workspace attachments cleanly at the boundary.
+  std::vector<std::string> clean_attachments;
+  clean_attachments.reserve(std::min<std::size_t>(attached_files.size(), 4U));
+  for (auto& path : attached_files) {
+    if (!path.empty() && !std::ranges::contains(clean_attachments, path)) {
+      clean_attachments.push_back(std::move(path));
+      if (clean_attachments.size() >= 4U) {
+        break;
+      }
+    }
+  }
+
+  // Build prompt payload sent to AgentSession while keeping the displayed user message concise.
+  std::string prompt_payload;
+  if (!quoted_text.empty()) {
+    prompt_payload.append(std::format("> Replying to {}: {}\n\n",
+                                      quoted_sender.empty() ? std::string_view{"previous message"}
+                                                            : std::string_view{quoted_sender},
+                                      truncate_utf8(quoted_text, 400U)));
+  }
+  for (const auto& rel_path : clean_attachments) {
+    const std::string content = read_workspace_file(rel_path);
+    if (!content.empty()) {
+      prompt_payload.append(std::format("<attached_file path=\"{}\">\n{}\n</attached_file>\n\n",
+                                        rel_path,
+                                        truncate_utf8(content, 6144U)));
+    }
+  }
+  prompt_payload.append(text);
+
   std::string conv_id;
+  std::string conv_session_id;
+  bool is_dm_conv = false;
   const std::string assistant_msg_id = make_id();
   std::string parallel_msg_id;
   CompanionId lead = CompanionId::oran;
@@ -879,47 +1126,66 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
   const auto ts_label = format_clock_12h(turn_start_ms);
   auto cancel = std::make_shared<asio::cancellation_signal>();
 
+  std::optional<ConversationSummary> conv_to_persist;
+  std::optional<std::vector<ChatMessage>> msgs_to_persist;
+
   {
-    Impl::StateWrite lock{*impl_};
-    if (impl_->state.busy) {
+    AgentBridge::Impl::StateWrite lock{impl};
+    if (impl.state.busy) {
       return false;
     }
-    impl_->state.busy = true;
-    impl_->state.active_mood = CompanionMood::thinking;
-    impl_->state.waiting_agent_banner.clear();
-    lead = impl_->state.lead_companion;
-    conv_id = impl_->state.active_conversation_id;
-    impl_->active_turn_conv_id = conv_id;
-    impl_->active_turn_msg_id = assistant_msg_id;
-    impl_->active_turn_recorded_usage = false;
-    impl_->active_cancel = cancel;
+    impl.state.busy = true;
+    impl.state.active_mood = CompanionMood::thinking;
+    impl.state.waiting_agent_banner.clear();
+    lead = impl.state.lead_companion;
+    conv_id = impl.state.active_conversation_id;
+    impl.active_turn_conv_id = conv_id;
+    impl.active_turn_msg_id = assistant_msg_id;
+    impl.active_turn_thread_id = linked_thread_id;
+    impl.active_turn_start_ms = turn_start_ms;
+    impl.active_turn_recorded_usage = false;
+    impl.active_cancel = cancel;
 
-    for (auto& c : impl_->state.conversations) {
+    for (auto& c : impl.state.conversations) {
       if (c.id == conv_id) {
+        if (c.session_id.empty() || !core::parse_turn_id_hex(c.session_id)) {
+          c.session_id = core::parse_turn_id_hex(c.id) ? c.id : make_id();
+        }
+        conv_session_id = c.session_id;
+        is_dm_conv = (c.kind == ConversationKind::employee_dm);
         if (c.title == "和 Oran 聊聊" || c.title == "新的协作对话") {
           c.title = truncate_utf8(text, 36U);
         }
         c.preview_text = std::format("You: {}", truncate_utf8(text, 48U));
         c.time_label = ts_label;
+        if (impl.can_persist_locked()) {
+          conv_to_persist = c;
+        }
         break;
       }
     }
+    if (conv_session_id.empty()) {
+      conv_session_id = core::parse_turn_id_hex(conv_id) ? conv_id : make_id();
+    }
 
-    auto& list = impl_->conv_messages[conv_id];
-    const bool need_date_header = list.empty();
-    list.push_back(ChatMessage{
-        .id = make_id(),
-        .is_user = true,
-        .speaker = lead,
-        .text = text,
-        .streaming = false,
-        .kind = ChatItemKind::message,
-        .timestamp_label = ts_label,
-        .date_group = need_date_header ? "Today" : std::string{},
-        .quoted_sender = std::move(quoted_sender),
-        .quoted_text = std::move(quoted_text),
-    });
-    if (impl_->state.demo_mode && should_emit_demo_parallel_run(text)) {
+    auto& list = impl.conv_messages[conv_id];
+    if (append_user_message) {
+      const bool need_date_header = list.empty();
+      list.push_back(ChatMessage{
+          .id = make_id(),
+          .is_user = true,
+          .speaker = lead,
+          .text = text,
+          .streaming = false,
+          .kind = ChatItemKind::message,
+          .timestamp_label = ts_label,
+          .date_group = need_date_header ? "Today" : std::string{},
+          .quoted_sender = std::move(quoted_sender),
+          .quoted_text = std::move(quoted_text),
+          .attachments = std::move(clean_attachments),
+      });
+    }
+    if (impl.state.demo_mode && should_emit_demo_parallel_run(text)) {
       parallel_msg_id = make_id();
       ParallelRunView live_run = make_demo_parallel_run(text, lead, "pr-" + parallel_msg_id, false);
       const auto branch_count = static_cast<std::uint32_t>(live_run.branches.size());
@@ -948,25 +1214,45 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         .streaming = true,
         .kind = ChatItemKind::message,
         .timestamp_label = ts_label,
-        .ctx_limit_tokens = impl_->state.settings.context_budget,
+        .ctx_limit_tokens = impl.state.settings.context_budget,
     });
-    impl_->state.messages = list;
-    impl_->state.subtasks = plan_team_subtasks(text, lead);
-    for (auto& a : impl_->state.agents) {
+    impl.state.messages = list;
+    impl.state.subtasks = plan_team_subtasks(text, lead);
+    for (auto& a : impl.state.agents) {
       if (a.id == lead) {
         a.status = AgentOnlineStatus::working;
         a.current_task = truncate_utf8(text, 56U);
       }
     }
-    impl_->state.status_line = std::format("{} 正在拆解任务并调度小队协作…", companion_profile(lead).nickname);
+    impl.state.status_line = std::format("{} 正在拆解任务并调度小队协作…", companion_profile(lead).nickname);
+    if (impl.can_persist_locked()) {
+      msgs_to_persist = list;
+    }
+  }
+
+  if (conv_to_persist.has_value()) {
+    impl.persist_conversation_async(std::move(*conv_to_persist), turn_start_ms);
+  }
+  if (msgs_to_persist.has_value()) {
+    impl.persist_messages_async(conv_id, std::move(*msgs_to_persist));
   }
 
   asio::co_spawn(
-      *impl_->strand,
-      [this, conv_id, assistant_msg_id, parallel_msg_id, text, lead, turn_start_ms, cancel]()
-          -> async::Awaitable<void> {
+      *impl.strand,
+      [&impl,
+       conv_id,
+       conv_session_id,
+       is_dm_conv,
+       assistant_msg_id,
+       parallel_msg_id,
+       linked_thread_id = std::move(linked_thread_id),
+       text = std::move(text),
+       prompt_payload = std::move(prompt_payload),
+       lead,
+       turn_start_ms,
+       cancel]() -> async::Awaitable<void> {
         struct UiSink final : provider::EventSink {
-          Impl* self;
+          AgentBridge::Impl* self;
           std::string conv_id;
           std::string msg_id;
 
@@ -974,7 +1260,7 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
             if (delta.empty()) {
               return;
             }
-            Impl::StateWrite lock{*self};
+            AgentBridge::Impl::StateWrite lock{*self};
             self->state.active_mood = CompanionMood::working;
             auto& msgs = self->conv_messages[conv_id];
             for (auto& m : std::views::reverse(msgs)) {
@@ -995,34 +1281,53 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         };
 
         UiSink sink{};
-        sink.self = impl_.get();
+        sink.self = &impl;
         sink.conv_id = conv_id;
         sink.msg_id = assistant_msg_id;
 
-        auto parsed_sid = core::parse_turn_id_hex(conv_id);
+        auto parsed_sid = core::parse_turn_id_hex(conv_session_id);
         core::TurnId sid = parsed_sid ? *parsed_sid : core::TurnId{};
 
         std::string policy;
         std::uint64_t ctx_budget = 200000U;
         ReasoningEffort effort = ReasoningEffort::high;
         provider::Route active_route;
+        std::string agent_overlay;
         {
-          std::lock_guard lock{impl_->mu};
-          policy = impl_->state.permission_policy;
-          ctx_budget = impl_->state.settings.context_budget;
-          effort = impl_->state.settings.reasoning_effort;
-          active_route = impl_->route;
+          std::lock_guard lock{impl.mu};
+          policy = impl.state.permission_policy;
+          ctx_budget = impl.state.settings.context_budget;
+          effort = impl.state.settings.reasoning_effort;
+          active_route = impl.route;
+          const auto& prof = companion_profile(lead);
+          agent_overlay = std::format("You are {} ({}), {}.", prof.name, prof.nickname, prof.role_title);
+          for (const auto& a : impl.state.agents) {
+            if (a.id == lead) {
+              if (!a.handbook_excerpt.empty()) {
+                agent_overlay.append("\nWorking guidelines: ");
+                agent_overlay.append(a.handbook_excerpt);
+              }
+              if (is_dm_conv || !linked_thread_id.empty()) {
+                effort = a.reasoning_effort;
+                if (!impl.state.demo_mode && !a.assigned_model.empty()) {
+                  active_route.primary.model = a.assigned_model;
+                }
+              }
+              break;
+            }
+          }
         }
+        active_route.primary.thinking_budget = thinking_budget_for_effort(effort);
 
         agent::ContextOptions ctx_opts{};
         ctx_opts.max_tokens = static_cast<std::size_t>(std::clamp<std::uint64_t>(ctx_budget, 16384U, 2'000'000U));
 
         auto session = bootstrap::AgentSession::create(bootstrap::AgentSessionOptions{
-            .executor = *impl_->strand,
-            .blocking_executor = impl_->runtime->cpu_executor(),
-            .assembly = &*impl_->assembly,
-            .config = &impl_->cfg,
-            .provider = impl_->provider_ptr,
+            .executor = *impl.strand,
+            .blocking_executor = impl.runtime->cpu_executor(),
+            .assembly = &*impl.assembly,
+            .config = &impl.cfg,
+            .provider = impl.provider_ptr,
             .route = active_route,
             .mode = policy == "allow" ? permission::Mode::permissive
                                       : (policy == "deny" ? permission::Mode::sandboxed : permission::Mode::default_),
@@ -1030,6 +1335,7 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
             .agent_key = std::string{companion_profile(lead).key},
             .identity = "owner",
             .origin = "desktop-vk",
+            .per_agent_overlay = std::move(agent_overlay),
             .thinking_budget = thinking_budget_for_effort(effort),
             .context = ctx_opts,
             .stream = true,
@@ -1043,8 +1349,8 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         if (!session) {
           final_text = std::format("无法创建会话：{}", session.error().message());
         } else {
-          auto res = co_await asio::co_spawn(*impl_->strand,
-                                             (*session)->run_prompt(agent::PromptRequest{.prompt = text}),
+          auto res = co_await asio::co_spawn(*impl.strand,
+                                             (*session)->run_prompt(agent::PromptRequest{.prompt = prompt_payload}),
                                              asio::bind_cancellation_slot(cancel->slot(), asio::use_awaitable));
           if (res) {
             ok = true;
@@ -1060,10 +1366,16 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
         const auto end_ms = now_ms();
         const auto elapsed_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(1, end_ms - turn_start_ms));
 
+        std::optional<ConversationSummary> final_conv;
+        std::optional<std::vector<ChatMessage>> final_msgs;
+        std::optional<UsageEventRecord> fallback_usage;
+        std::optional<CodingThreadView> finished_thread;
+
         {
-          Impl::StateWrite lock{*impl_};
-          auto& msgs = impl_->conv_messages[conv_id];
+          AgentBridge::Impl::StateWrite lock{impl};
+          auto& msgs = impl.conv_messages[conv_id];
           std::string response_preview;
+          std::string full_reply_text;
           std::uint64_t turn_tokens = 0U;
           for (auto& m : msgs) {
             if (m.id == assistant_msg_id) {
@@ -1083,10 +1395,11 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
               if (m.ctx_used_tokens == 0U && ok) {
                 const auto est_tokens = static_cast<std::uint64_t>(1800U + (text.size() + m.text.size()) * 2U);
                 m.ctx_used_tokens = est_tokens;
-                m.ctx_limit_tokens = impl_->state.settings.context_budget;
+                m.ctx_limit_tokens = impl.state.settings.context_budget;
                 m.cache_hit_pct = 92.4;
               }
               turn_tokens = m.ctx_used_tokens;
+              full_reply_text = m.text;
               response_preview = truncate_utf8(m.text, 54U);
               break;
             }
@@ -1111,7 +1424,7 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
                 m.streaming = false;
                 m.timestamp_label = format_clock_12h(end_ms);
                 m.ctx_used_tokens = final_run.total_tokens;
-                m.ctx_limit_tokens = impl_->state.settings.context_budget;
+                m.ctx_limit_tokens = impl.state.settings.context_budget;
                 m.latency_ms = static_cast<std::uint32_t>(final_run.total_elapsed_sec * 1000.0F);
                 m.tool_summary = std::format("{} parallel branches · {} sources",
                                              final_run.branches.size(),
@@ -1123,59 +1436,157 @@ bool AgentBridge::send_message_with_reply(std::string text, std::string quoted_s
             }
           }
 
-          if (!impl_->active_turn_recorded_usage && ok) {
+          if (!impl.active_turn_recorded_usage && ok) {
             const auto est_tokens = static_cast<std::uint64_t>(2200U + (text.size() + final_text.size()) * 2U);
             const auto hatched = est_tokens / 3U;
             const double est_cost = (static_cast<double>(est_tokens) / 1'000'000.0) * 3.8;
-            impl_->usage_records.push_back(UsageEventRecord{
+            UsageEventRecord rec{
                 .timestamp_ms = end_ms,
                 .companion = lead,
                 .tokens = est_tokens - hatched,
                 .hatched_tokens = hatched,
                 .cost_usd = est_cost * 0.67,
                 .hatched_cost_usd = est_cost * 0.33,
-            });
-            impl_->rebuild_usage_locked(end_ms);
+            };
+            impl.usage_records.push_back(rec);
+            impl.rebuild_usage_locked(end_ms);
+            if (impl.can_persist_locked()) {
+              fallback_usage = rec;
+            }
           }
 
-          for (auto& c : impl_->state.conversations) {
+          for (auto& c : impl.state.conversations) {
             if (c.id == conv_id) {
               c.preview_text = std::format("{}: {}", companion_profile(lead).name, response_preview);
               c.time_label = format_clock_12h(end_ms);
+              if (impl.can_persist_locked()) {
+                final_conv = c;
+              }
               break;
             }
           }
 
-          if (impl_->state.active_conversation_id == conv_id) {
-            impl_->state.messages = msgs;
+          if (!linked_thread_id.empty()) {
+            const float total_sec = std::max(0.1F, static_cast<float>(elapsed_ms) / 1000.0F);
+            for (auto& th : impl.state.coding_threads) {
+              if (th.id == linked_thread_id) {
+                th.status = ok ? CodingThreadStatus::settled : CodingThreadStatus::waiting_on_you;
+                th.summary = response_preview.empty() ? "Completed in workspace" : response_preview;
+                th.detail_markdown = full_reply_text;
+                th.time_ago = "just now";
+                th.elapsed_sec = total_sec;
+                for (auto& st : th.trace_steps) {
+                  if (st.status == RunStepStatus::running || st.status == RunStepStatus::pending) {
+                    st.status = ok ? RunStepStatus::done : RunStepStatus::failed;
+                    st.done_offset_sec = total_sec;
+                  }
+                }
+                if (impl.can_persist_locked()) {
+                  finished_thread = th;
+                }
+                break;
+              }
+            }
           }
-          for (auto& st : impl_->state.subtasks) {
+
+          if (impl.state.active_conversation_id == conv_id) {
+            impl.state.messages = msgs;
+          }
+          if (impl.can_persist_locked()) {
+            final_msgs = msgs;
+          }
+          for (auto& st : impl.state.subtasks) {
             st.status = ok ? "done" : "waiting";
           }
-          for (auto& a : impl_->state.agents) {
+          for (auto& a : impl.state.agents) {
             if (a.id == lead) {
               a.status = AgentOnlineStatus::online;
               a.current_task = ok ? "Completed turn" : "Turn paused";
             }
           }
-          impl_->state.busy = false;
-          impl_->state.active_mood = ok ? CompanionMood::celebrating : CompanionMood::idle;
-          impl_->state.status_line = ok ? "小队已完成本轮子任务协作" : "已暂停，随时可以继续";
-          impl_->active_cancel.reset();
-          impl_->active_turn_conv_id.clear();
-          impl_->active_turn_msg_id.clear();
+          impl.state.busy = false;
+          impl.state.active_mood = ok ? CompanionMood::celebrating : CompanionMood::idle;
+          impl.state.status_line = ok ? "小队已完成本轮子任务协作" : "已暂停，随时可以继续";
+          impl.active_cancel.reset();
+          impl.active_turn_conv_id.clear();
+          impl.active_turn_msg_id.clear();
+          impl.active_turn_thread_id.clear();
         }
-        co_await impl_->refresh_memory_and_reminders();
+
+        if (final_conv.has_value()) {
+          impl.persist_conversation_async(std::move(*final_conv), end_ms);
+        }
+        if (final_msgs.has_value()) {
+          impl.persist_messages_async(conv_id, std::move(*final_msgs));
+        }
+        if (fallback_usage.has_value()) {
+          impl.persist_usage_event_async(*fallback_usage);
+        }
+        if (finished_thread.has_value()) {
+          impl.persist_coding_thread_async(std::move(*finished_thread), end_ms);
+        }
+        co_await impl.refresh_memory_and_reminders();
       },
       asio::detached);
   return true;
+}
+
+bool AgentBridge::send_message_with_context(std::string text,
+                                            std::string quoted_sender,
+                                            std::string quoted_text,
+                                            std::vector<std::string> attached_files) {
+  return launch_turn(std::move(text),
+                     std::move(quoted_sender),
+                     std::move(quoted_text),
+                     std::move(attached_files),
+                     {},
+                     true);
+}
+
+bool AgentBridge::regenerate_last_response() {
+  if (!impl_->started) {
+    return false;
+  }
+  std::string text;
+  std::string quoted_sender;
+  std::string quoted_text;
+  std::vector<std::string> attachments;
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return false;
+    }
+    const std::string conv_id = impl_->state.active_conversation_id;
+    auto& list = impl_->conv_messages[conv_id];
+    std::size_t last_user_idx = list.size();
+    for (std::size_t i = list.size(); i-- > 0U;) {
+      if (list[i].is_user && list[i].kind == ChatItemKind::message) {
+        last_user_idx = i;
+        break;
+      }
+    }
+    if (last_user_idx >= list.size()) {
+      return false;
+    }
+    text = list[last_user_idx].text;
+    quoted_sender = list[last_user_idx].quoted_sender;
+    quoted_text = list[last_user_idx].quoted_text;
+    attachments = list[last_user_idx].attachments;
+    list.resize(last_user_idx + 1U);
+    impl_->state.messages = list;
+  }
+  return launch_turn(std::move(text),
+                     std::move(quoted_sender),
+                     std::move(quoted_text),
+                     std::move(attachments),
+                     {},
+                     false);
 }
 
 void AgentBridge::toggle_reaction(std::string msg_id, std::string reaction_key) {
   if (msg_id.empty() || reaction_key.empty()) {
     return;
   }
-  Impl::StateWrite lock{*impl_};
   auto apply_toggle = [&](ChatMessage& m) {
     auto it = std::ranges::find(m.reactions, reaction_key, &MessageReaction::key);
     if (it != m.reactions.end()) {
@@ -1199,16 +1610,29 @@ void AgentBridge::toggle_reaction(std::string msg_id, std::string reaction_key) 
     }
   };
 
-  for (auto& [cid, list] : impl_->conv_messages) {
-    for (auto& m : list) {
-      if (m.id == msg_id) {
-        apply_toggle(m);
-        if (cid == impl_->state.active_conversation_id) {
-          impl_->state.messages = list;
+  std::optional<std::pair<std::string, std::vector<ChatMessage>>> to_persist;
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& [cid, list] : impl_->conv_messages) {
+      for (auto& m : list) {
+        if (m.id == msg_id) {
+          apply_toggle(m);
+          if (cid == impl_->state.active_conversation_id) {
+            impl_->state.messages = list;
+          }
+          if (impl_->can_persist_locked()) {
+            to_persist.emplace(cid, list);
+          }
+          break;
         }
-        return;
+      }
+      if (to_persist.has_value()) {
+        break;
       }
     }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_messages_async(std::move(to_persist->first), std::move(to_persist->second));
   }
 }
 
@@ -1369,6 +1793,77 @@ void AgentBridge::add_memory_note(std::string title, std::string body, std::stri
       asio::detached);
 }
 
+void AgentBridge::update_memory_note(std::string id,
+                                     std::string title,
+                                     std::string body,
+                                     std::string scope,
+                                     std::string old_scope) {
+  if (!impl_->started || id.empty() || title.empty() || body.empty()) {
+    return;
+  }
+  if (old_scope.empty()) {
+    old_scope = scope;
+  }
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->showcase_pinned) {
+      for (auto& n : impl_->state.notes) {
+        if (n.id == id) {
+          n.title = title;
+          n.body = body;
+          n.scope = scope;
+          return;
+        }
+      }
+      return;
+    }
+  }
+  asio::co_spawn(
+      *impl_->strand,
+      [this,
+       id = std::move(id),
+       title = std::move(title),
+       body = std::move(body),
+       scope = std::move(scope),
+       old_scope = std::move(old_scope)]() -> async::Awaitable<void> {
+        if (auto* backend = impl_->assembly->longterm_memory_backend(); backend != nullptr) {
+          const auto now = core::time::now_utc();
+          const std::string new_sk = scope == "shared" ? std::string{kSharedScopeKey} : std::string{kPersonalScopeKey};
+          const std::string old_sk =
+              old_scope == "shared" ? std::string{kSharedScopeKey} : std::string{kPersonalScopeKey};
+
+          auto existing = co_await asio::co_spawn(
+              impl_->runtime->cpu_executor(),
+              backend->get(memory::longterm::RecordKey{.id = id, .scope_key = old_sk}),
+              asio::use_awaitable);
+          if (old_sk != new_sk) {
+            static_cast<void>(co_await asio::co_spawn(
+                impl_->runtime->cpu_executor(),
+                backend->remove(memory::longterm::RecordKey{.id = id, .scope_key = old_sk}),
+                asio::use_awaitable));
+          }
+          memory::longterm::Record rec{
+              .key = memory::longterm::RecordKey{.id = id, .scope_key = new_sk},
+              .kind = scope == "shared" ? memory::longterm::RecordKind::project : memory::longterm::RecordKind::user,
+              .title = title,
+              .body = body,
+              .created_at = existing ? existing->created_at : now,
+              .updated_at = now,
+              .last_read_at = now,
+              .importance = existing ? existing->importance : 0.7,
+              .tags = existing ? existing->tags : std::vector<std::string>{},
+              .linked_record_ids = existing ? existing->linked_record_ids : std::vector<std::string>{},
+              .shadow = false,
+          };
+          static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
+                                                    backend->upsert(std::move(rec)),
+                                                    asio::use_awaitable));
+        }
+        co_await impl_->refresh_memory_and_reminders();
+      },
+      asio::detached);
+}
+
 void AgentBridge::delete_memory_note(std::string id, std::string scope) {
   if (!impl_->started) {
     return;
@@ -1493,12 +1988,15 @@ void AgentBridge::toggle_routine(std::string routine_id, bool enabled) {
   if (!persist) {
     return;
   }
+  auto token = std::make_shared<Impl::PendingWriteToken>(*impl_);
   asio::co_spawn(
       *impl_->strand,
-      [this, routine_id = std::move(routine_id), enabled]() -> async::Awaitable<void> {
-        static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
-                                                  impl_->update_routine_enabled_db(routine_id, enabled),
-                                                  asio::use_awaitable));
+      [this, routine_id = std::move(routine_id), enabled, token = std::move(token)]() -> async::Awaitable<void> {
+        if (impl_->desktop_store != nullptr) {
+          static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
+                                                    impl_->desktop_store->update_routine_enabled(routine_id, enabled),
+                                                    asio::use_awaitable));
+        }
         co_await impl_->refresh_memory_and_reminders();
       },
       asio::detached);
@@ -1518,6 +2016,7 @@ void AgentBridge::add_routine(std::string title,
     schedule_label = "On trigger";
   }
 
+  const auto ts = now_ms();
   RoutineView item{
       .id = make_id(),
       .title = std::move(title),
@@ -1534,20 +2033,74 @@ void AgentBridge::add_routine(std::string title,
     Impl::StateWrite lock{*impl_};
     item.conversation_id = impl_->state.active_conversation_id;
     impl_->state.routines.insert(impl_->state.routines.begin(), item);
-    persist = impl_->started && !impl_->showcase_pinned;
+    persist = impl_->can_persist_locked();
   }
   if (!persist) {
     return;
   }
+  auto token = std::make_shared<Impl::PendingWriteToken>(*impl_);
   asio::co_spawn(
       *impl_->strand,
-      [this, item = std::move(item)]() mutable -> async::Awaitable<void> {
-        static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
-                                                  impl_->insert_routine_db(std::move(item)),
-                                                  asio::use_awaitable));
+      [this, item = std::move(item), ts, token = std::move(token)]() mutable -> async::Awaitable<void> {
+        if (impl_->desktop_store != nullptr) {
+          static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
+                                                    impl_->desktop_store->upsert_routine(std::move(item), ts),
+                                                    asio::use_awaitable));
+        }
         co_await impl_->refresh_memory_and_reminders();
       },
       asio::detached);
+}
+
+bool AgentBridge::run_routine_now(std::string routine_id) {
+  if (routine_id.empty() || !impl_->started) {
+    return false;
+  }
+  std::string title;
+  std::string trigger_desc;
+  std::string target_conv_id;
+  std::string run_label = format_clock_12h(now_ms());
+  bool persist = false;
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return false;
+    }
+    const auto it = std::ranges::find(impl_->state.routines, routine_id, &RoutineView::id);
+    if (it == impl_->state.routines.end()) {
+      return false;
+    }
+    title = it->title;
+    trigger_desc = it->trigger_desc;
+    target_conv_id = it->conversation_id;
+    it->last_run_label = run_label;
+    persist = impl_->can_persist_locked();
+
+    if (!target_conv_id.empty()) {
+      const bool exists = std::ranges::any_of(impl_->state.conversations,
+                                              [&](const ConversationSummary& c) { return c.id == target_conv_id; });
+      if (exists) {
+        impl_->state.active_conversation_id = target_conv_id;
+        impl_->state.messages = impl_->conv_messages[target_conv_id];
+      }
+    }
+  }
+  if (persist) {
+    auto token = std::make_shared<Impl::PendingWriteToken>(*impl_);
+    asio::co_spawn(
+        *impl_->strand,
+        [this, routine_id = std::move(routine_id), run_label = std::move(run_label), token = std::move(token)]() mutable
+            -> async::Awaitable<void> {
+          if (impl_->desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(
+                impl_->runtime->cpu_executor(),
+                impl_->desktop_store->update_routine_last_run(std::move(routine_id), std::move(run_label)),
+                asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+  return send_message_with_context(std::format("Run routine \"{}\": {}", title, trigger_desc), {}, {}, {});
 }
 
 void AgentBridge::delete_routine(std::string routine_id) {
@@ -1558,35 +2111,134 @@ void AgentBridge::delete_routine(std::string routine_id) {
   {
     Impl::StateWrite lock{*impl_};
     std::erase_if(impl_->state.routines, [&](const RoutineView& r) { return r.id == routine_id; });
-    persist = impl_->started && !impl_->showcase_pinned;
+    persist = impl_->can_persist_locked();
   }
   if (!persist) {
     return;
   }
+  auto token = std::make_shared<Impl::PendingWriteToken>(*impl_);
   asio::co_spawn(
       *impl_->strand,
-      [this, routine_id = std::move(routine_id)]() -> async::Awaitable<void> {
-        static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
-                                                  impl_->delete_routine_db(routine_id),
-                                                  asio::use_awaitable));
+      [this, routine_id = std::move(routine_id), token = std::move(token)]() -> async::Awaitable<void> {
+        if (impl_->desktop_store != nullptr) {
+          static_cast<void>(co_await asio::co_spawn(impl_->runtime->cpu_executor(),
+                                                    impl_->desktop_store->delete_routine(routine_id),
+                                                    asio::use_awaitable));
+        }
         co_await impl_->refresh_memory_and_reminders();
       },
       asio::detached);
 }
 
 void AgentBridge::settle_coding_thread(std::string thread_id) {
-  Impl::StateWrite lock{*impl_};
-  for (auto& t : impl_->state.coding_threads) {
-    if (t.id == thread_id) {
-      t.status = CodingThreadStatus::settled;
-      t.time_ago = "just now";
-      for (auto& step : t.trace_steps) {
-        if (step.status != RunStepStatus::done && step.status != RunStepStatus::failed) {
-          step.status = RunStepStatus::done;
+  std::optional<CodingThreadView> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& t : impl_->state.coding_threads) {
+      if (t.id == thread_id) {
+        t.status = CodingThreadStatus::settled;
+        t.time_ago = "just now";
+        for (auto& step : t.trace_steps) {
+          if (step.status != RunStepStatus::done && step.status != RunStepStatus::failed) {
+            step.status = RunStepStatus::done;
+          }
         }
+        if (impl_->can_persist_locked()) {
+          to_persist = t;
+        }
+        break;
       }
-      break;
     }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_coding_thread_async(std::move(*to_persist), ts);
+  }
+}
+
+void AgentBridge::reopen_coding_thread(std::string thread_id) {
+  std::optional<CodingThreadView> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& t : impl_->state.coding_threads) {
+      if (t.id == thread_id) {
+        t.status = CodingThreadStatus::waiting_on_you;
+        t.time_ago = "just now";
+        if (impl_->can_persist_locked()) {
+          to_persist = t;
+        }
+        break;
+      }
+    }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_coding_thread_async(std::move(*to_persist), ts);
+  }
+}
+
+bool AgentBridge::run_coding_thread(std::string thread_id) {
+  if (thread_id.empty() || !impl_->started) {
+    return false;
+  }
+  std::string prompt;
+  std::optional<CodingThreadView> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    if (impl_->state.busy) {
+      return false;
+    }
+    const auto it = std::ranges::find(impl_->state.coding_threads, thread_id, &CodingThreadView::id);
+    if (it == impl_->state.coding_threads.end()) {
+      return false;
+    }
+    it->status = CodingThreadStatus::running;
+    it->time_ago = "running";
+    it->trace_steps.clear();
+    it->trace_steps.push_back(ParallelRunStep{
+        .label = std::format("Starting thread: {}", it->title),
+        .status = RunStepStatus::running,
+        .icon = RunStepIcon::sliders,
+        .start_offset_sec = 0.0F,
+        .done_offset_sec = 0.0F,
+    });
+    impl_->state.lead_companion = it->assignee;
+    const bool conv_exists =
+        !it->conversation_id.empty() &&
+        std::ranges::any_of(impl_->state.conversations,
+                            [&](const ConversationSummary& c) { return c.id == it->conversation_id; });
+    if (conv_exists) {
+      impl_->state.active_conversation_id = it->conversation_id;
+      impl_->state.messages = impl_->conv_messages[it->conversation_id];
+    } else {
+      it->conversation_id = impl_->state.active_conversation_id;
+    }
+    prompt = it->summary.empty() || it->summary == "Queued from desktop workspace"
+                 ? std::format("Work on coding thread: {}", it->title)
+                 : std::format("Work on coding thread \"{}\": {}", it->title, it->summary);
+    if (impl_->can_persist_locked()) {
+      to_persist = *it;
+    }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_coding_thread_async(std::move(*to_persist), ts);
+  }
+  return launch_turn(std::move(prompt), {}, {}, {}, std::move(thread_id), true);
+}
+
+void AgentBridge::delete_coding_thread(std::string thread_id) {
+  if (thread_id.empty()) {
+    return;
+  }
+  bool persist = false;
+  {
+    Impl::StateWrite lock{*impl_};
+    std::erase_if(impl_->state.coding_threads, [&](const CodingThreadView& t) { return t.id == thread_id; });
+    persist = impl_->can_persist_locked();
+  }
+  if (persist) {
+    impl_->persist_delete_coding_thread_async(std::move(thread_id));
   }
 }
 
@@ -1594,56 +2246,79 @@ void AgentBridge::add_coding_thread(std::string title, CompanionId assignee, std
   if (title.empty()) {
     return;
   }
-  Impl::StateWrite lock{*impl_};
-  std::string model = impl_->state.settings.model_name;
-  ReasoningEffort effort = impl_->state.settings.reasoning_effort;
-  for (const auto& a : impl_->state.agents) {
-    if (a.id == assignee) {
-      model = a.assigned_model;
-      effort = a.reasoning_effort;
-      break;
+  std::optional<CodingThreadView> to_persist;
+  const auto ts = now_ms();
+  {
+    Impl::StateWrite lock{*impl_};
+    std::string model = impl_->state.settings.model_name;
+    ReasoningEffort effort = impl_->state.settings.reasoning_effort;
+    for (const auto& a : impl_->state.agents) {
+      if (a.id == assignee) {
+        model = a.assigned_model;
+        effort = a.reasoning_effort;
+        break;
+      }
+    }
+    CodingThreadView created{
+        .id = make_id(),
+        .title = std::move(title),
+        .summary = summary.empty() ? "Queued from desktop workspace" : std::move(summary),
+        .status = CodingThreadStatus::waiting_on_you,
+        .pr_tag = std::move(pr_tag),
+        .model_label = format_model_effort_label(model, effort),
+        .time_ago = "just now",
+        .assignee = assignee,
+        .detail_markdown = {},
+        .conversation_id = impl_->state.active_conversation_id,
+        .trace_steps =
+            {
+                ParallelRunStep{
+                    .label = "Queued coding thread in desktop workspace",
+                    .status = RunStepStatus::pending,
+                    .icon = RunStepIcon::file,
+                    .start_offset_sec = 0.0F,
+                    .done_offset_sec = 0.0F,
+                },
+            },
+        .elapsed_sec = 0.0F,
+    };
+    impl_->state.coding_threads.insert(impl_->state.coding_threads.begin(), created);
+    if (impl_->can_persist_locked()) {
+      to_persist = std::move(created);
     }
   }
-  impl_->state.coding_threads.insert(
-      impl_->state.coding_threads.begin(),
-      CodingThreadView{
-          .id = make_id(),
-          .title = std::move(title),
-          .summary = summary.empty() ? "Queued from desktop workspace" : std::move(summary),
-          .status = CodingThreadStatus::waiting_on_you,
-          .pr_tag = std::move(pr_tag),
-          .model_label = format_model_effort_label(model, effort),
-          .time_ago = "just now",
-          .assignee = assignee,
-          .detail_markdown = {},
-          .conversation_id = impl_->state.active_conversation_id,
-          .trace_steps =
-              {
-                  ParallelRunStep{
-                      .label = "Queued coding thread in desktop workspace",
-                      .status = RunStepStatus::pending,
-                      .icon = RunStepIcon::file,
-                      .start_offset_sec = 0.0F,
-                      .done_offset_sec = 0.0F,
-                  },
-              },
-          .elapsed_sec = 0.0F,
-      });
+  if (to_persist.has_value()) {
+    impl_->persist_coding_thread_async(std::move(*to_persist), ts);
+  }
 }
 
 void AgentBridge::update_agent_config(CompanionId id, std::string model, ReasoningEffort effort, std::string handbook) {
-  Impl::StateWrite lock{*impl_};
-  for (auto& a : impl_->state.agents) {
-    if (a.id == id) {
-      if (!model.empty()) {
-        a.assigned_model = std::move(model);
+  std::optional<AgentOverrideRecord> to_persist;
+  {
+    Impl::StateWrite lock{*impl_};
+    for (auto& a : impl_->state.agents) {
+      if (a.id == id) {
+        if (!model.empty()) {
+          a.assigned_model = std::move(model);
+        }
+        a.reasoning_effort = effort;
+        if (!handbook.empty()) {
+          a.handbook_excerpt = std::move(handbook);
+        }
+        if (impl_->can_persist_locked()) {
+          to_persist = AgentOverrideRecord{
+              .companion = a.id,
+              .assigned_model = a.assigned_model,
+              .reasoning_effort = a.reasoning_effort,
+              .handbook_excerpt = a.handbook_excerpt,
+          };
+        }
+        break;
       }
-      a.reasoning_effort = effort;
-      if (!handbook.empty()) {
-        a.handbook_excerpt = std::move(handbook);
-      }
-      break;
     }
+  }
+  if (to_persist.has_value()) {
+    impl_->persist_agent_override_async(std::move(*to_persist));
   }
 }
 

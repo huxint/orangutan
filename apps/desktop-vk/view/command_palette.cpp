@@ -80,6 +80,18 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
 
   push_if_match(
       PaletteEntry{
+          .id = "action.new_chat",
+          .category = "Action",
+          .title = "New Chat",
+          .subtitle = "Ctrl+N",
+          .icon = IconKind::new_chat,
+          .companion = std::nullopt,
+          .action = cbs.on_new_chat,
+      },
+      "create compose conversation start fresh");
+
+  push_if_match(
+      PaletteEntry{
           .id = "action.settings",
           .category = "Action",
           .title = "Open Settings",
@@ -201,6 +213,33 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
     });
     ++files_added;
     if (files_added >= max_files) {
+      break;
+    }
+  }
+
+  const std::size_t max_notes = query.empty() ? 3U : 10U;
+  std::size_t notes_added = 0U;
+  for (const MemoryNoteView& note : snap.notes) {
+    if (!query.empty() && !icontains(note.title, query) && !icontains(note.body, query) &&
+        !icontains("Memory", query)) {
+      continue;
+    }
+    raw.push_back(PaletteEntry{
+        .id = "note." + note.id,
+        .category = "Memory",
+        .title = note.title,
+        .subtitle = note.scope == "shared" ? "Shared" : "Personal",
+        .icon = IconKind::memory,
+        .companion = std::nullopt,
+        .action =
+            [cb = cbs.on_open_memory_note, nid = note.id]() {
+              if (cb) {
+                cb(nid);
+              }
+            },
+    });
+    ++notes_added;
+    if (notes_added >= max_notes) {
       break;
     }
   }

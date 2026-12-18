@@ -248,6 +248,8 @@ void render_memory_view(UiCtx& ctx,
                 }
               }
               state.creating_note = false;
+              state.editing_note_id.clear();
+              state.editing_original_scope.clear();
               state.scroll.scroll_to(0.0F, true);
             },
             CursorKind::pointer);
@@ -269,25 +271,25 @@ void render_memory_view(UiCtx& ctx,
   if (right_pane.w > 40.0F) {
     const ContentColumn col =
         smooth_content_column(ctx, widget_id("memory.detail.col_x"), right_pane, 740.0F, 16.0F, 44.0F, 10.0F);
-    const float pad_x = col.pad_x;
     const float doc_w = std::max(180.0F, col.w);
     const float doc_x = std::round(col.x);
 
     if (state.creating_note) {
+      const bool is_editing = !state.editing_note_id.empty();
       const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
       ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     dhead.x + 20.0F,
+                                     doc_x,
                                      dhead.y,
                                      dhead.h,
-                                     "New note",
+                                     is_editing ? "Edit note" : "New note",
                                      type::ui,
                                      th.text,
                                      FontStyle::semibold);
       constexpr std::array<std::string_view, 2> kNewScopes{"Personal", "Shared"};
-      const float scope_seg_w = std::min(156.0F, std::max(116.0F, dhead.w * 0.25F));
+      const float scope_seg_w = std::min(156.0F, std::max(116.0F, doc_w * 0.30F));
       draw_segmented_control(
           ctx,
-          Rect{dhead.x + dhead.w - 14.0F - scope_seg_w, dhead.y + (kSubBarHeight - 26.0F) * 0.5F, scope_seg_w, 26.0F},
+          Rect{doc_x + doc_w - scope_seg_w, dhead.y + (kSubBarHeight - 26.0F) * 0.5F, scope_seg_w, 26.0F},
           kNewScopes,
           std::clamp(state.new_scope_idx, 0, 1),
           [&state](int idx) { state.new_scope_idx = idx; },
@@ -351,9 +353,15 @@ void render_memory_view(UiCtx& ctx,
               return;
             }
             const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
-            bridge.add_memory_note(title, body, scope);
+            if (!state.editing_note_id.empty()) {
+              bridge.update_memory_note(state.editing_note_id, title, body, scope, state.editing_original_scope);
+            } else {
+              bridge.add_memory_note(title, body, scope);
+            }
             state.title_editor.clear();
             state.body_editor.clear();
+            state.editing_note_id.clear();
+            state.editing_original_scope.clear();
             state.creating_note = false;
             if (toast_fn) {
               toast_fn("Note saved");
@@ -363,6 +371,8 @@ void render_memory_view(UiCtx& ctx,
           can_save);
       draw_button(ctx, Rect{doc_x + doc_w - 174.0F, ry, 74.0F, 30.0F}, "Cancel", ButtonVariant::ghost, [&state]() {
         state.creating_note = false;
+        state.editing_note_id.clear();
+        state.editing_original_scope.clear();
       });
 
       ry += 52.0F;
@@ -382,11 +392,13 @@ void render_memory_view(UiCtx& ctx,
       const MemoryNoteView& note = *selected_note;
       const bool is_shared = (note.scope == "shared");
 
-      // Borderless 38px action bar: scope tag on left, Copy + Delete on right (title lives strictly as H1 below).
+      // Borderless 38px action bar aligned strictly with the optically centered reading column (doc_x .. doc_x + doc_w)
       const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
+      const float col_right = doc_x + doc_w;
+      const float act_y = dhead.y + (kSubBarHeight - 26.0F) * 0.5F;
 
       draw_badge(ctx,
-                 dhead.x + pad_x,
+                 doc_x,
                  dhead.center_y() - 9.5F,
                  is_shared ? "Shared" : "Personal",
                  is_shared ? th.accent_soft : th.green_soft,
@@ -395,12 +407,29 @@ void render_memory_view(UiCtx& ctx,
 
       constexpr float kCopyBtnW = 72.0F;
       const std::string copy_payload = note.body.empty() ? note.title : std::format("{}\n\n{}", note.title, note.body);
+
+      draw_icon_button(
+          ctx,
+          Rect{col_right - 26.0F, act_y, 26.0F, 26.0F},
+          IconKind::trash,
+          [&bridge, &state, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
+            bridge.delete_memory_note(id, scope);
+            if (state.selected_note_id == id) {
+              state.selected_note_id.clear();
+            }
+            if (toast_fn) {
+              toast_fn("Note deleted");
+            }
+          },
+          "Delete",
+          false,
+          13.5F,
+          7.0F,
+          widget_id("mem.note.del"));
+
       draw_button(
           ctx,
-          Rect{dhead.x + dhead.w - 14.0F - 26.0F - 6.0F - kCopyBtnW,
-               dhead.y + (kSubBarHeight - 26.0F) * 0.5F,
-               kCopyBtnW,
-               26.0F},
+          Rect{col_right - 26.0F - 6.0F - kCopyBtnW, act_y, kCopyBtnW, 26.0F},
           "Copy",
           ButtonVariant::secondary,
           [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, copy_payload]() {
@@ -415,20 +444,25 @@ void render_memory_view(UiCtx& ctx,
 
       draw_icon_button(
           ctx,
-          Rect{dhead.x + dhead.w - 14.0F - 26.0F, dhead.y + (kSubBarHeight - 26.0F) * 0.5F, 26.0F, 26.0F},
-          IconKind::trash,
-          [&bridge, &state, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
-            bridge.delete_memory_note(id, scope);
-            if (state.selected_note_id == id) {
-              state.selected_note_id.clear();
-            }
-            if (toast_fn) {
-              toast_fn("Note deleted");
+          Rect{col_right - 26.0F - 6.0F - kCopyBtnW - 6.0F - 26.0F, act_y, 26.0F, 26.0F},
+          IconKind::edit,
+          [&state, note, on_set_focus]() {
+            state.creating_note = true;
+            state.editing_note_id = note.id;
+            state.editing_original_scope = note.scope;
+            state.new_scope_idx = (note.scope == "shared") ? 1 : 0;
+            state.title_editor.set_text(note.title);
+            state.body_editor.set_text(note.body);
+            state.scroll.scroll_to(0.0F, true);
+            if (on_set_focus) {
+              on_set_focus(kMemBodyEditorId);
             }
           },
-          "Delete",
+          "Edit note",
           false,
-          13.5F);
+          13.5F,
+          7.0F,
+          widget_id("mem.note.edit"));
 
       const Rect reader_vp{right_pane.x,
                            dhead.y + kSubBarHeight,

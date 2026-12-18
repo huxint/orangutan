@@ -880,9 +880,9 @@ float render_parallel_run_card(UiCtx& ctx,
   // 2. Top Header (46px tall, 16px horizontal padding)
   const float hdr_cy = shell.y + kTopHeaderH * 0.5F;
   const Rect icon_badge{shell.x + 16.0F, hdr_cy - 14.0F, 28.0F, 28.0F};
-  const Color badge_bg = th.dark ? th.raised : hex(0x141822);
-  ctx.dl.rect(icon_badge, 7.0F, badge_bg);
-  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.5F, hex(0xFFFFFF), 1.55F);
+  const Color badge_bg = th.accent_soft;
+  ctx.dl.rect(icon_badge, 8.0F, badge_bg);
+  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.5F, accent_pill_fg(th), 1.50F);
 
   draw_status_pill(ctx, shell.x + shell.w - 16.0F, hdr_cy, frame.phase, frame.working_count);
 
@@ -1358,29 +1358,29 @@ float render_parallel_run_card(UiCtx& ctx,
   const float strip_cy = strip_y + kBottomStripH * 0.5F;
   const Color faint = faint_ink(th);
 
-  // High-contrast primary Replay / Stop pill on right with smooth hover & tactile press silk
+  // Harmonized tonal Replay / Stop pill on right with smooth hover & tactile press silk
   const std::string_view btn_label = ui_state.replay_active ? "Stop" : "Replay";
   const IconKind btn_icon = ui_state.replay_active ? IconKind::stop : IconKind::play;
-  const float btn_tw = ctx.atlas.measure_text(btn_label, type::label, FontStyle::semibold);
-  const float btn_w = std::max(88.0F, std::ceil(btn_tw + 42.0F));
-  const Rect action_btn{shell.x + shell.w - 16.0F - btn_w, strip_cy - 16.0F, btn_w, 32.0F};
+  const float btn_tw = ctx.atlas.measure_text(btn_label, type::label, FontStyle::medium);
+  const float btn_w = std::max(84.0F, std::ceil(btn_tw + 40.0F));
+  const Rect action_btn{shell.x + shell.w - 16.0F - btn_w, strip_cy - 15.0F, btn_w, 30.0F};
   const bool btn_hovered = ctx.is_hovered(action_btn);
   const bool btn_pressed = btn_hovered && ctx.mouse_down;
 
   const float btn_hov = ctx.smooth(widget_id("prun.replay.hov", lay.run_hash), btn_hovered ? 1.0F : 0.0F, 18.0F);
   const float btn_press = ctx.smooth(widget_id("prun.replay.press", lay.run_hash), btn_pressed ? 1.0F : 0.0F, 28.0F);
-  const Color base_bg = th.dark ? hex(0xEDF0F7) : hex(0x14171F);
-  const Color hov_bg = th.dark ? hex(0xFFFFFF) : hex(0x252B3B);
-  const Color press_bg = th.dark ? hex(0xD5DBE8) : hex(0x0B0D12);
+  const Color base_bg = ui_state.replay_active ? th.accent_soft : th.surface;
+  const Color hov_bg = ui_state.replay_active ? lerp_color(th.accent_soft, th.accent, 0.14F) : th.hover;
+  const Color press_bg = ui_state.replay_active ? lerp_color(th.accent_soft, th.accent, 0.22F) : th.fill(1.6F);
   const Color primary_bg = lerp_color(lerp_color(base_bg, hov_bg, btn_hov), press_bg, btn_press);
-  const Color primary_fg = th.dark ? hex(0x111318) : hex(0xFFFFFF);
+  const Color primary_fg = ui_state.replay_active ? accent_pill_fg(th) : th.text;
 
   const float press_inset = 0.5F * btn_press;
   const Rect draw_btn = press_inset > 0.01F ? action_btn.inset(press_inset, press_inset) : action_btn;
   ctx.dl.pill(draw_btn, primary_bg);
   const float content_w = 14.0F + btn_tw;
   const float bx = draw_btn.x + (draw_btn.w - content_w) * 0.5F;
-  ctx.dl.icon(btn_icon, bx + 4.5F, draw_btn.center_y(), 10.5F, primary_fg);
+  ctx.dl.icon(btn_icon, bx + 4.5F, draw_btn.center_y(), 10.0F, primary_fg);
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  bx + 14.0F,
                                  draw_btn.y,
@@ -1388,7 +1388,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                  btn_label,
                                  type::label,
                                  primary_fg,
-                                 FontStyle::semibold);
+                                 FontStyle::medium);
 
   ctx.add_hit(
       action_btn,

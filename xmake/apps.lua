@@ -72,6 +72,7 @@ target("desktop-vk-model")
     add_deps("desktop-vk-core", "oran-bootstrap")
     add_packages("nlohmann_json", "libsodium")
     add_files(
+        path.join(vk_root, "model/desktop_store.cpp"),
         path.join(vk_root, "model/agent_bridge.cpp"),
         path.join(vk_root, "model/agent_bridge_workspace.cpp"),
         path.join(vk_root, "model/agent_bridge_showcase.cpp"),

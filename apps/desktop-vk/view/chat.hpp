@@ -52,10 +52,13 @@ struct ChatViewState {
   bool search_open{false};
   std::string replying_to_sender{};
   std::string replying_to_text{};
+  std::vector<std::string> attached_files{};
+  std::unordered_set<std::string> saved_memory_msgs{};
   std::unordered_set<std::string> expanded_exchanges{};
   std::unordered_map<std::string, ParallelRunUiState> parallel_runs{};
   std::unordered_map<std::string, MessageRender> msg_cache{};
   bool quick_prompt_menu_open{false};
+  int quick_menu_tab{0};
   bool model_menu_open{false};
   bool inspector_open{true};
   bool reduce_motion{false};

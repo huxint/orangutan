@@ -19,6 +19,8 @@ struct MemoryViewState {
   int scope_filter{0};
   TextEditor search_editor{true};
   bool creating_note{false};
+  std::string editing_note_id{};
+  std::string editing_original_scope{};
   TextEditor title_editor{true};
   TextEditor body_editor{false};
   int new_scope_idx{0};

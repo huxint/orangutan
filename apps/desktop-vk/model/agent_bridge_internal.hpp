@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -11,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,6 +27,7 @@
 #include <asio/detached.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/use_awaitable.hpp>
+#include <asio/use_future.hpp>
 #include <nlohmann/json.hpp>
 
 #include <oran/async.hpp>
@@ -42,6 +46,7 @@
 #include "local_provider.hpp"
 #include "reminders.hpp"
 #include "model/agent_bridge.hpp"
+#include "model/desktop_store.hpp"
 #include "model/parallel_run_ops.hpp"
 
 namespace orangutan::vkui {
@@ -67,49 +72,6 @@ inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
     CompanionId::pip,
 };
 
-inline constexpr std::string_view kCreateRoutinesTableSql = R"sql(
-CREATE TABLE IF NOT EXISTS desktop_routines (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  trigger_desc TEXT NOT NULL,
-  schedule_label TEXT NOT NULL,
-  enabled INTEGER NOT NULL,
-  icon_kind INTEGER NOT NULL,
-  last_run_label TEXT NOT NULL,
-  conversation_id TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL
-);
-)sql";
-
-inline constexpr std::string_view kListRoutinesSql = R"sql(
-SELECT id, title, trigger_desc, schedule_label, enabled, icon_kind, last_run_label, conversation_id
-FROM desktop_routines
-ORDER BY created_at_ms ASC;
-)sql";
-
-inline constexpr std::string_view kInsertRoutineSql = R"sql(
-INSERT OR REPLACE INTO desktop_routines
-(id, title, trigger_desc, schedule_label, enabled, icon_kind, last_run_label, conversation_id, created_at_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-)sql";
-
-inline constexpr std::string_view kUpdateRoutineEnabledSql = R"sql(
-UPDATE desktop_routines SET enabled = ? WHERE id = ?;
-)sql";
-
-inline constexpr std::string_view kDeleteRoutineSql = R"sql(
-DELETE FROM desktop_routines WHERE id = ?;
-)sql";
-
-struct UsageEventRecord {
-  std::int64_t timestamp_ms{0};
-  CompanionId companion{CompanionId::oran};
-  std::uint64_t tokens{0};
-  std::uint64_t hatched_tokens{0};
-  double cost_usd{0.0};
-  double hatched_cost_usd{0.0};
-};
-
 [[nodiscard]] std::int64_t now_ms() noexcept;
 [[nodiscard]] std::string make_id();
 [[nodiscard]] std::string format_clock_12h(std::int64_t epoch_ms);
@@ -119,6 +81,7 @@ struct UsageEventRecord {
 [[nodiscard]] std::string truncate_utf8(std::string_view text, std::size_t max_bytes);
 [[nodiscard]] std::string summarize_target(std::string_view tool_name, std::string_view input_json);
 [[nodiscard]] std::vector<AgentMemberState> default_agent_members(std::string_view default_model);
+[[nodiscard]] ConversationSummary make_companion_dm_conversation(CompanionId companion, std::int64_t ts_ms);
 [[nodiscard]] TokenUsageSnapshot build_usage_snapshot(std::int64_t now_epoch_ms,
                                                       const std::vector<UsageEventRecord>& events);
 [[nodiscard]] std::vector<UsageEventRecord> generate_showcase_usage_events(std::int64_t now_epoch_ms);
@@ -129,8 +92,6 @@ void populate_config_settings(const config::Config& cfg,
                               DesktopSettingsView& dst);
 
 }  // namespace bridge_detail
-
-using bridge_detail::UsageEventRecord;
 
 struct AgentBridge::Impl {
   mutable std::mutex mu;
@@ -162,6 +123,7 @@ struct AgentBridge::Impl {
   std::optional<bootstrap::RuntimeAssembly> assembly;
   std::optional<storage::Pool> personal_pool;
   std::unique_ptr<personal::ReminderStore> reminders;
+  std::unique_ptr<DesktopStore> desktop_store;
   std::optional<bootstrap::HttpProviderBackend> http_backend;
   personal::LocalDemoProvider demo_provider;
   provider::System* provider_ptr{nullptr};
@@ -170,8 +132,11 @@ struct AgentBridge::Impl {
   std::unordered_map<std::string, std::vector<ChatMessage>> conv_messages;
   std::vector<UsageEventRecord> usage_records;
   std::shared_ptr<asio::cancellation_signal> active_cancel;
+  std::shared_ptr<asio::cancellation_signal> reminder_poll_cancel;
   std::string active_turn_conv_id;
   std::string active_turn_msg_id;
+  std::string active_turn_thread_id;
+  std::int64_t active_turn_start_ms{0};
   std::string showcase_stream_full_text;
   bool active_turn_recorded_usage{false};
 
@@ -183,151 +148,268 @@ struct AgentBridge::Impl {
   bool started{false};
   bool showcase_pinned{false};
 
-  async::Awaitable<core::Result<void>> migrate_routines() {
-    auto writer = co_await personal_pool->acquire_writer();
-    if (!writer) {
-      co_return std::unexpected(std::move(writer).error());
+  std::mutex write_drain_mu;
+  std::condition_variable write_drain_cv;
+  std::size_t pending_db_writes{0U};
+
+  struct PendingWriteToken {
+    Impl* owner{nullptr};
+    explicit PendingWriteToken(Impl& impl) noexcept : owner{&impl} {
+      std::lock_guard lock{owner->write_drain_mu};
+      ++owner->pending_db_writes;
     }
-    auto tx = storage::Transaction::begin(writer->connection());
-    if (!tx) {
-      co_return std::unexpected(std::move(tx).error());
+    PendingWriteToken(const PendingWriteToken&) = delete;
+    PendingWriteToken& operator=(const PendingWriteToken&) = delete;
+    PendingWriteToken(PendingWriteToken&& other) noexcept : owner{std::exchange(other.owner, nullptr)} {}
+    PendingWriteToken& operator=(PendingWriteToken&& other) noexcept {
+      if (this != &other) {
+        release();
+        owner = std::exchange(other.owner, nullptr);
+      }
+      return *this;
     }
-    if (auto exec = writer->connection().execute(bridge_detail::kCreateRoutinesTableSql); !exec) {
-      co_return std::unexpected(std::move(exec).error());
+    ~PendingWriteToken() {
+      release();
     }
-    if (auto committed = tx->commit(); !committed) {
-      co_return std::unexpected(std::move(committed).error());
+    void release() noexcept {
+      if (owner != nullptr) {
+        bool done = false;
+        {
+          std::lock_guard lock{owner->write_drain_mu};
+          if (owner->pending_db_writes > 0U) {
+            --owner->pending_db_writes;
+          }
+          done = (owner->pending_db_writes == 0U);
+        }
+        if (done) {
+          owner->write_drain_cv.notify_all();
+        }
+        owner = nullptr;
+      }
     }
-    co_return core::Result<void>{};
+  };
+
+  void drain_pending_writes(std::chrono::milliseconds timeout = std::chrono::milliseconds{2000}) {
+    std::unique_lock lock{write_drain_mu};
+    write_drain_cv.wait_for(lock, timeout, [this]() { return pending_db_writes == 0U; });
   }
 
-  async::Awaitable<core::Result<std::vector<RoutineView>>> list_routines_db() {
-    auto reader = co_await personal_pool->acquire_reader();
-    if (!reader) {
-      co_return std::unexpected(std::move(reader).error());
+  [[nodiscard]] bool can_persist_locked() const noexcept {
+    return started && !showcase_pinned && desktop_store != nullptr && runtime != nullptr && strand.has_value();
+  }
+
+  void persist_conversation_async(ConversationSummary conv, std::int64_t ts_ms) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, conv = std::move(conv), ts_ms, token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->upsert_conversation(std::move(conv), ts_ms),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_messages_async(std::string conv_id, std::vector<ChatMessage> msgs) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, conv_id = std::move(conv_id), msgs = std::move(msgs), token = std::move(token)]() mutable
+            -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(
+                runtime->cpu_executor(),
+                desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)),
+                asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_delete_conversation_async(std::string conv_id) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, conv_id = std::move(conv_id), token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->delete_conversation(std::move(conv_id)),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_agent_override_async(AgentOverrideRecord rec) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, rec = std::move(rec), token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->upsert_agent_override(std::move(rec)),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_coding_thread_async(CodingThreadView thread, std::int64_t ts_ms) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, thread = std::move(thread), ts_ms, token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->upsert_coding_thread(std::move(thread), ts_ms),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_delete_coding_thread_async(std::string id) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, id = std::move(id), token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->delete_coding_thread(std::move(id)),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  void persist_usage_event_async(UsageEventRecord rec) {
+    auto token = std::make_shared<PendingWriteToken>(*this);
+    asio::co_spawn(
+        *strand,
+        [this, rec = std::move(rec), token = std::move(token)]() mutable -> async::Awaitable<void> {
+          if (desktop_store != nullptr) {
+            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
+                                                      desktop_store->insert_usage_event(std::move(rec)),
+                                                      asio::use_awaitable));
+          }
+        },
+        asio::detached);
+  }
+
+  async::Awaitable<void> load_persisted_state() {
+    if (desktop_store == nullptr) {
+      co_return;
     }
-    auto cached = reader->statement_cache().acquire(reader->connection(), bridge_detail::kListRoutinesSql);
-    if (!cached) {
-      co_return std::unexpected(std::move(cached).error());
+    const auto now = bridge_detail::now_ms();
+    auto convs_res =
+        co_await asio::co_spawn(runtime->cpu_executor(), desktop_store->list_conversations(), asio::use_awaitable);
+    auto msgs_res =
+        co_await asio::co_spawn(runtime->cpu_executor(), desktop_store->load_all_messages(), asio::use_awaitable);
+    auto agents_res =
+        co_await asio::co_spawn(runtime->cpu_executor(), desktop_store->list_agent_overrides(), asio::use_awaitable);
+    auto threads_res =
+        co_await asio::co_spawn(runtime->cpu_executor(), desktop_store->list_coding_threads(), asio::use_awaitable);
+    auto usage_res = co_await asio::co_spawn(runtime->cpu_executor(),
+                                             desktop_store->list_usage_events(now - 30LL * bridge_detail::kDayMs),
+                                             asio::use_awaitable);
+
+    StateWrite lock{*this};
+    if (showcase_pinned) {
+      co_return;
     }
-    auto& stmt = cached->statement();
-    std::vector<RoutineView> out;
+
+    if (agents_res) {
+      for (const auto& ov : *agents_res) {
+        for (auto& a : state.agents) {
+          if (a.id == ov.companion) {
+            if (!ov.assigned_model.empty()) {
+              a.assigned_model = ov.assigned_model;
+            }
+            a.reasoning_effort = ov.reasoning_effort;
+            if (!ov.handbook_excerpt.empty()) {
+              a.handbook_excerpt = ov.handbook_excerpt;
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    if (convs_res && !convs_res->empty()) {
+      auto loaded = std::move(*convs_res);
+      for (auto& c : loaded) {
+        if (c.session_id.empty() || !core::parse_turn_id_hex(c.session_id)) {
+          c.session_id = core::parse_turn_id_hex(c.id) ? c.id : bridge_detail::make_id();
+        }
+      }
+      // Ensure every Forest Companion DM remains reachable in the sidebar.
+      for (const auto cid : bridge_detail::kAllCompanions) {
+        const bool exists = std::ranges::any_of(loaded, [cid](const ConversationSummary& c) {
+          return c.kind == ConversationKind::employee_dm && c.avatar_companion == cid;
+        });
+        if (!exists) {
+          loaded.push_back(bridge_detail::make_companion_dm_conversation(cid, now));
+        }
+      }
+      state.conversations = std::move(loaded);
+      conv_messages.clear();
+      if (msgs_res) {
+        conv_messages = std::move(*msgs_res);
+      }
+      for (const auto& c : state.conversations) {
+        conv_messages.try_emplace(c.id);
+      }
+      if (!state.conversations.empty()) {
+        const auto& first = state.conversations.front();
+        state.active_conversation_id = first.id;
+        if (first.avatar_companion.has_value()) {
+          state.lead_companion = *first.avatar_companion;
+        }
+        state.messages = conv_messages[first.id];
+      }
+    }
+
+    if (threads_res && !threads_res->empty()) {
+      state.coding_threads = std::move(*threads_res);
+    }
+
+    if (usage_res && !usage_res->empty()) {
+      usage_records = std::move(*usage_res);
+      rebuild_usage_locked(now);
+    }
+  }
+
+  async::Awaitable<void> run_reminder_poller(std::shared_ptr<asio::cancellation_signal> cancel) {
+    asio::steady_timer timer{*strand};
     while (true) {
-      auto step = stmt.step();
-      if (!step) {
-        co_return std::unexpected(std::move(step).error());
+      timer.expires_after(std::chrono::seconds{15});
+      auto [ec] =
+          co_await timer.async_wait(asio::bind_cancellation_slot(cancel->slot(), asio::as_tuple(asio::use_awaitable)));
+      if (ec) {
+        co_return;
       }
-      if (*step == storage::StepResult::done) {
-        break;
-      }
-      auto id = stmt.required_text(0, "id");
-      auto title = stmt.required_text(1, "title");
-      auto trigger_desc = stmt.required_text(2, "trigger_desc");
-      auto schedule_label = stmt.required_text(3, "schedule_label");
-      auto enabled = stmt.column_int64(4);
-      auto icon_kind = stmt.column_int64(5);
-      auto last_run = stmt.required_text(6, "last_run_label");
-      auto conv_id = stmt.required_text(7, "conversation_id");
-      if (!id || !title || !trigger_desc || !schedule_label || !enabled || !icon_kind || !last_run || !conv_id) {
+      if (reminders == nullptr) {
         continue;
       }
-      out.push_back(RoutineView{
-          .id = std::move(*id),
-          .title = std::move(*title),
-          .trigger_desc = std::move(*trigger_desc),
-          .schedule_label = std::move(*schedule_label),
-          .enabled = *enabled != 0,
-          .icon_kind = bridge_detail::icon_kind_from_int(*icon_kind),
-          .last_run_label = std::move(*last_run),
-          .conversation_id = std::move(*conv_id),
-      });
+      auto due = co_await asio::co_spawn(runtime->cpu_executor(),
+                                         reminders->claim_due(bridge_detail::now_ms()),
+                                         asio::use_awaitable);
+      if (due && !due->empty()) {
+        {
+          StateWrite lock{*this};
+          if (!showcase_pinned) {
+            state.due_reminder_notice =
+                due->size() == 1U
+                    ? std::format("Reminder due: {}", due->front().title)
+                    : std::format("{} reminders due: {}", due->size(), due->front().title);
+            ++state.due_reminder_seq;
+          }
+        }
+        co_await refresh_memory_and_reminders();
+      }
     }
-    co_return out;
-  }
-
-  async::Awaitable<core::Result<void>> insert_routine_db(RoutineView item) {
-    auto writer = co_await personal_pool->acquire_writer();
-    if (!writer) {
-      co_return std::unexpected(std::move(writer).error());
-    }
-    auto tx = storage::Transaction::begin(writer->connection());
-    if (!tx) {
-      co_return std::unexpected(std::move(tx).error());
-    }
-    auto cached = writer->statement_cache().acquire(writer->connection(), bridge_detail::kInsertRoutineSql);
-    if (!cached) {
-      co_return std::unexpected(std::move(cached).error());
-    }
-    auto& stmt = cached->statement();
-    if (auto bound = stmt.bind_all(item.id,
-                                   item.title,
-                                   item.trigger_desc,
-                                   item.schedule_label,
-                                   item.enabled,
-                                   static_cast<std::int64_t>(item.icon_kind),
-                                   item.last_run_label,
-                                   item.conversation_id,
-                                   bridge_detail::now_ms());
-        !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = stmt.expect_done("insert_routine"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-    if (auto committed = tx->commit(); !committed) {
-      co_return std::unexpected(std::move(committed).error());
-    }
-    co_return core::Result<void>{};
-  }
-
-  async::Awaitable<core::Result<void>> update_routine_enabled_db(std::string id, bool enabled) {
-    auto writer = co_await personal_pool->acquire_writer();
-    if (!writer) {
-      co_return std::unexpected(std::move(writer).error());
-    }
-    auto tx = storage::Transaction::begin(writer->connection());
-    if (!tx) {
-      co_return std::unexpected(std::move(tx).error());
-    }
-    auto cached = writer->statement_cache().acquire(writer->connection(), bridge_detail::kUpdateRoutineEnabledSql);
-    if (!cached) {
-      co_return std::unexpected(std::move(cached).error());
-    }
-    if (auto bound = cached->statement().bind_all(enabled, id); !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = cached->statement().expect_done("update_routine_enabled"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-    if (auto committed = tx->commit(); !committed) {
-      co_return std::unexpected(std::move(committed).error());
-    }
-    co_return core::Result<void>{};
-  }
-
-  async::Awaitable<core::Result<void>> delete_routine_db(std::string id) {
-    auto writer = co_await personal_pool->acquire_writer();
-    if (!writer) {
-      co_return std::unexpected(std::move(writer).error());
-    }
-    auto tx = storage::Transaction::begin(writer->connection());
-    if (!tx) {
-      co_return std::unexpected(std::move(tx).error());
-    }
-    auto cached = writer->statement_cache().acquire(writer->connection(), bridge_detail::kDeleteRoutineSql);
-    if (!cached) {
-      co_return std::unexpected(std::move(cached).error());
-    }
-    if (auto bound = cached->statement().bind_all(id); !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = cached->statement().expect_done("delete_routine"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-    if (auto committed = tx->commit(); !committed) {
-      co_return std::unexpected(std::move(committed).error());
-    }
-    co_return core::Result<void>{};
   }
 
   void sync_agent_totals_locked() {
@@ -455,7 +537,8 @@ struct AgentBridge::Impl {
               if (ev == hook::Event::tool_before) {
                 if (const auto* tb = std::get_if<hook::ToolBeforePayload>(payload.get()); tb != nullptr) {
                   const auto target = bridge_detail::summarize_target(tb->tool_name, tb->input_json);
-                  const auto ts_label = bridge_detail::format_clock_12h(bridge_detail::now_ms());
+                  const auto now = bridge_detail::now_ms();
+                  const auto ts_label = bridge_detail::format_clock_12h(now);
                   StateWrite lock{*this};
                   const auto who = bridge_detail::companion_from_agent_key(tb->who.agent_key, state.lead_companion);
                   ++state.computer.total_tool_calls;
@@ -479,6 +562,48 @@ struct AgentBridge::Impl {
                       a.current_task = std::format("{} · {}", tb->tool_name, target);
                     }
                   }
+                  if (!active_turn_conv_id.empty() && !active_turn_msg_id.empty()) {
+                    auto& msgs = conv_messages[active_turn_conv_id];
+                    auto insert_pos =
+                        std::ranges::find_if(msgs, [&](const ChatMessage& m) { return m.id == active_turn_msg_id; });
+                    msgs.insert(insert_pos,
+                                ChatMessage{
+                                    .id = bridge_detail::make_id(),
+                                    .is_user = false,
+                                    .speaker = who,
+                                    .text = {},
+                                    .streaming = true,
+                                    .kind = ChatItemKind::tool_trace,
+                                    .timestamp_label = ts_label,
+                                    .tool_name = tb->tool_name,
+                                    .tool_summary = target,
+                                    .status = "running",
+                                });
+                    if (state.active_conversation_id == active_turn_conv_id) {
+                      state.messages = msgs;
+                    }
+                  }
+                  if (!active_turn_thread_id.empty()) {
+                    const float start_sec =
+                        static_cast<float>(std::max<std::int64_t>(0, now - active_turn_start_ms)) / 1000.0F;
+                    for (auto& th : state.coding_threads) {
+                      if (th.id == active_turn_thread_id) {
+                        th.trace_steps.push_back(ParallelRunStep{
+                            .label = std::format("{} · {}", tb->tool_name, target),
+                            .status = RunStepStatus::running,
+                            .icon = tb->tool_name == "ShellExec"
+                                        ? RunStepIcon::terminal
+                                        : ((tb->tool_name == "FileRead" || tb->tool_name == "Grep" ||
+                                            tb->tool_name == "Glob")
+                                               ? RunStepIcon::search
+                                               : RunStepIcon::file),
+                            .start_offset_sec = start_sec,
+                            .done_offset_sec = start_sec,
+                        });
+                        break;
+                      }
+                    }
+                  }
                 }
                 co_return;
               }
@@ -486,77 +611,122 @@ struct AgentBridge::Impl {
               if (ev == hook::Event::tool_after) {
                 if (const auto* ta = std::get_if<hook::ToolAfterPayload>(payload.get()); ta != nullptr) {
                   const auto target = bridge_detail::summarize_target(ta->tool_name, ta->input_json);
+                  const auto now = bridge_detail::now_ms();
                   const auto dur_ms = static_cast<std::uint32_t>(
                       std::chrono::duration_cast<std::chrono::milliseconds>(ta->duration).count());
                   const auto excerpt =
                       ta->succeeded ? bridge_detail::truncate_utf8(ta->output_text, 320U) : bridge_detail::truncate_utf8(ta->error_message, 320U);
-                  StateWrite lock{*this};
-                  const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, state.lead_companion);
-                  auto it = std::ranges::find_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
-                    return e.tool_name == ta->tool_name && e.status == "running";
-                  });
-                  if (it != state.computer.recent_tools.end()) {
-                    it->status = ta->succeeded ? "done" : (ta->error_kind == "permission_denied" ? "denied" : "error");
-                    it->duration_ms = dur_ms;
-                    it->output_excerpt = excerpt;
-                  } else {
-                    state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
-                                                       ToolExecutionEntry{
-                                                           .id = bridge_detail::make_id(),
-                                                           .tool_name = ta->tool_name,
-                                                           .target = target,
-                                                           .status = ta->succeeded ? "done" : "error",
-                                                           .output_excerpt = excerpt,
-                                                           .duration_ms = dur_ms,
-                                                           .time_label = bridge_detail::format_clock_12h(bridge_detail::now_ms()),
-                                                           .agent = who,
-                                                       });
-                    if (state.computer.recent_tools.size() > bridge_detail::kMaxRecentTools) {
-                      state.computer.recent_tools.resize(bridge_detail::kMaxRecentTools);
+                  std::optional<CodingThreadView> new_thread_to_persist;
+                  {
+                    StateWrite lock{*this};
+                    const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, state.lead_companion);
+                    const std::string status_str =
+                        ta->succeeded ? "done" : (ta->error_kind == "permission_denied" ? "denied" : "error");
+                    auto it = std::ranges::find_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
+                      return e.tool_name == ta->tool_name && e.status == "running";
+                    });
+                    if (it != state.computer.recent_tools.end()) {
+                      it->status = status_str;
+                      it->duration_ms = dur_ms;
+                      it->output_excerpt = excerpt;
+                    } else {
+                      state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
+                                                         ToolExecutionEntry{
+                                                             .id = bridge_detail::make_id(),
+                                                             .tool_name = ta->tool_name,
+                                                             .target = target,
+                                                             .status = status_str,
+                                                             .output_excerpt = excerpt,
+                                                             .duration_ms = dur_ms,
+                                                             .time_label = bridge_detail::format_clock_12h(now),
+                                                             .agent = who,
+                                                         });
+                      if (state.computer.recent_tools.size() > bridge_detail::kMaxRecentTools) {
+                        state.computer.recent_tools.resize(bridge_detail::kMaxRecentTools);
+                      }
+                    }
+
+                    if (!active_turn_conv_id.empty()) {
+                      auto& msgs = conv_messages[active_turn_conv_id];
+                      for (auto& m : std::views::reverse(msgs)) {
+                        if (m.kind == ChatItemKind::tool_trace && m.tool_name == ta->tool_name && m.status == "running") {
+                          m.status = status_str;
+                          m.streaming = false;
+                          m.latency_ms = dur_ms;
+                          m.tool_output = excerpt;
+                          break;
+                        }
+                      }
+                      if (state.active_conversation_id == active_turn_conv_id) {
+                        state.messages = msgs;
+                      }
+                    }
+
+                    if (!active_turn_thread_id.empty()) {
+                      const float done_sec =
+                          static_cast<float>(std::max<std::int64_t>(0, now - active_turn_start_ms)) / 1000.0F;
+                      for (auto& th : state.coding_threads) {
+                        if (th.id == active_turn_thread_id) {
+                          for (auto& st : std::views::reverse(th.trace_steps)) {
+                            if (st.status == RunStepStatus::running) {
+                              st.status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed;
+                              st.done_offset_sec = std::max(st.start_offset_sec + 0.05F, done_sec);
+                              break;
+                            }
+                          }
+                          break;
+                        }
+                      }
+                    }
+
+                    // Record workspace-modifying tools as live coding threads when not already running a dedicated thread.
+                    if (active_turn_thread_id.empty() &&
+                        (ta->tool_name == "FileWrite" || ta->tool_name == "ShellExec" || ta->tool_name == "FileEdit")) {
+                      const float elapsed = std::max(0.1F, static_cast<float>(dur_ms) / 1000.0F);
+                      const float split = elapsed * 0.35F;
+                      CodingThreadView created{
+                          .id = bridge_detail::make_id(),
+                          .title = std::format("{}: {}", ta->tool_name, target),
+                          .summary = excerpt.empty() ? "Executed in local workspace" : bridge_detail::truncate_utf8(excerpt, 96U),
+                          .status = ta->succeeded ? CodingThreadStatus::settled : CodingThreadStatus::waiting_on_you,
+                          .pr_tag = {},
+                          .model_label =
+                              bridge_detail::format_model_effort_label(state.settings.model_name, state.settings.reasoning_effort),
+                          .time_ago = "just now",
+                          .assignee = who,
+                          .detail_markdown = excerpt,
+                          .conversation_id = active_turn_conv_id,
+                          .trace_steps =
+                              {
+                                  ParallelRunStep{
+                                      .label = "Evaluating workspace permission rule",
+                                      .status = RunStepStatus::done,
+                                      .icon = RunStepIcon::shield,
+                                      .start_offset_sec = 0.0F,
+                                      .done_offset_sec = split,
+                                  },
+                                  ParallelRunStep{
+                                      .label = std::format("{} · {}", ta->tool_name, target),
+                                      .status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed,
+                                      .icon =
+                                          ta->tool_name == "ShellExec" ? RunStepIcon::terminal : RunStepIcon::file,
+                                      .start_offset_sec = split,
+                                      .done_offset_sec = elapsed,
+                                  },
+                              },
+                          .elapsed_sec = elapsed,
+                      };
+                      state.coding_threads.insert(state.coding_threads.begin(), created);
+                      if (state.coding_threads.size() > 32U) {
+                        state.coding_threads.resize(32U);
+                      }
+                      if (can_persist_locked()) {
+                        new_thread_to_persist = std::move(created);
+                      }
                     }
                   }
-
-                  // Record workspace-modifying tools as live coding threads.
-                  if (ta->tool_name == "FileWrite" || ta->tool_name == "ShellExec" || ta->tool_name == "FileEdit") {
-                    const float elapsed = std::max(0.1F, static_cast<float>(dur_ms) / 1000.0F);
-                    const float split = elapsed * 0.35F;
-                    state.coding_threads.insert(
-                        state.coding_threads.begin(),
-                        CodingThreadView{
-                            .id = bridge_detail::make_id(),
-                            .title = std::format("{}: {}", ta->tool_name, target),
-                            .summary = excerpt.empty() ? "Executed in local workspace" : bridge_detail::truncate_utf8(excerpt, 96U),
-                            .status = ta->succeeded ? CodingThreadStatus::settled : CodingThreadStatus::waiting_on_you,
-                            .pr_tag = {},
-                            .model_label =
-                                bridge_detail::format_model_effort_label(state.settings.model_name, state.settings.reasoning_effort),
-                            .time_ago = "just now",
-                            .assignee = who,
-                            .detail_markdown = excerpt,
-                            .conversation_id = active_turn_conv_id,
-                            .trace_steps =
-                                {
-                                    ParallelRunStep{
-                                        .label = "Evaluating workspace permission rule",
-                                        .status = RunStepStatus::done,
-                                        .icon = RunStepIcon::shield,
-                                        .start_offset_sec = 0.0F,
-                                        .done_offset_sec = split,
-                                    },
-                                    ParallelRunStep{
-                                        .label = std::format("{} · {}", ta->tool_name, target),
-                                        .status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed,
-                                        .icon =
-                                            ta->tool_name == "ShellExec" ? RunStepIcon::terminal : RunStepIcon::file,
-                                        .start_offset_sec = split,
-                                        .done_offset_sec = elapsed,
-                                    },
-                                },
-                            .elapsed_sec = elapsed,
-                        });
-                    if (state.coding_threads.size() > 32U) {
-                      state.coding_threads.resize(32U);
-                    }
+                  if (new_thread_to_persist.has_value()) {
+                    persist_coding_thread_async(std::move(*new_thread_to_persist), now);
                   }
                 }
                 co_return;
@@ -580,40 +750,51 @@ struct AgentBridge::Impl {
                                                         static_cast<double>(pr->usage.cache_read_tokens) * 0.3) /
                                                        1'000'000.0);
 
-                  StateWrite lock{*this};
-                  ++state.computer.total_turns;
-                  const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, state.lead_companion);
-                  if (total_tok > 0U) {
-                    active_turn_recorded_usage = true;
-                    const bool is_coding_turn = !state.subtasks.empty() && state.subtasks.size() > 1U;
-                    const std::uint64_t hatched = is_coding_turn ? total_tok / 3U : 0U;
-                    const std::uint64_t solid = total_tok - hatched;
-                    const double hatched_cost = is_coding_turn ? cost / 3.0 : 0.0;
-                    usage_records.push_back(UsageEventRecord{
-                        .timestamp_ms = ts,
-                        .companion = who,
-                        .tokens = solid,
-                        .hatched_tokens = hatched,
-                        .cost_usd = cost - hatched_cost,
-                        .hatched_cost_usd = hatched_cost,
-                    });
-                    rebuild_usage_locked(ts);
+                  std::optional<UsageEventRecord> usage_to_persist;
+                  {
+                    StateWrite lock{*this};
+                    ++state.computer.total_turns;
+                    const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, state.lead_companion);
+                    if (total_tok > 0U) {
+                      active_turn_recorded_usage = true;
+                      const bool is_coding_turn = !active_turn_thread_id.empty() ||
+                                                  (!state.subtasks.empty() && state.subtasks.size() > 1U);
+                      const std::uint64_t hatched = is_coding_turn ? total_tok / 3U : 0U;
+                      const std::uint64_t solid = total_tok - hatched;
+                      const double hatched_cost = is_coding_turn ? cost / 3.0 : 0.0;
+                      UsageEventRecord rec{
+                          .timestamp_ms = ts,
+                          .companion = who,
+                          .tokens = solid,
+                          .hatched_tokens = hatched,
+                          .cost_usd = cost - hatched_cost,
+                          .hatched_cost_usd = hatched_cost,
+                      };
+                      usage_records.push_back(rec);
+                      rebuild_usage_locked(ts);
+                      if (can_persist_locked()) {
+                        usage_to_persist = rec;
+                      }
 
-                    if (!active_turn_conv_id.empty() && !active_turn_msg_id.empty()) {
-                      auto& msgs = conv_messages[active_turn_conv_id];
-                      for (auto& m : msgs) {
-                        if (m.id == active_turn_msg_id) {
-                          m.ctx_used_tokens = total_tok;
-                          m.ctx_limit_tokens = state.settings.context_budget;
-                          m.cache_hit_pct = cache_pct;
-                          m.latency_ms = lat_ms;
-                          break;
+                      if (!active_turn_conv_id.empty() && !active_turn_msg_id.empty()) {
+                        auto& msgs = conv_messages[active_turn_conv_id];
+                        for (auto& m : msgs) {
+                          if (m.id == active_turn_msg_id) {
+                            m.ctx_used_tokens = total_tok;
+                            m.ctx_limit_tokens = state.settings.context_budget;
+                            m.cache_hit_pct = cache_pct;
+                            m.latency_ms = lat_ms;
+                            break;
+                          }
+                        }
+                        if (state.active_conversation_id == active_turn_conv_id) {
+                          state.messages = msgs;
                         }
                       }
-                      if (state.active_conversation_id == active_turn_conv_id) {
-                        state.messages = msgs;
-                      }
                     }
+                  }
+                  if (usage_to_persist.has_value()) {
+                    persist_usage_event_async(*usage_to_persist);
                   }
                 }
               }
@@ -681,8 +862,8 @@ struct AgentBridge::Impl {
     }
 
     std::vector<RoutineView> routines;
-    if (personal_pool.has_value()) {
-      auto listed = co_await asio::co_spawn(runtime->cpu_executor(), list_routines_db(), asio::use_awaitable);
+    if (desktop_store != nullptr) {
+      auto listed = co_await asio::co_spawn(runtime->cpu_executor(), desktop_store->list_routines(), asio::use_awaitable);
       if (listed) {
         routines = std::move(*listed);
       }

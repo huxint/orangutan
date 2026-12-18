@@ -198,6 +198,8 @@ private:
   void show_toast(std::string text, float duration_sec = 2.6F);
   void open_command_palette();
   void close_command_palette() noexcept;
+  void start_new_chat();
+  void commit_sidebar_rename();
   void submit_new_channel();
   void copy_latest_assistant_message();
   void scroll_active_view_page(float pages);
@@ -288,6 +290,7 @@ private:
   CursorKind desired_cursor_{CursorKind::arrow};
   FrameDemand last_frame_demand_{FrameDemand::active};
   std::uint64_t last_rendered_revision_{0U};
+  std::uint64_t last_due_reminder_seq_{0U};
   std::array<float, 120> frame_times_ms_{};
   std::size_t frame_time_count_{0U};
   std::size_t frame_time_cursor_{0U};

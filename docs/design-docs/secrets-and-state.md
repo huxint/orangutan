@@ -80,7 +80,11 @@ files and a directory lock. `orangutan-desktop` stores UI preferences atomically
 under `<state_dir>/desktop-preferences.json` via `io::PrivateDirectory` (theme,
 zoom, reduced motion, rendering toggles, layout widths, and optional default model
 overrides; never credentials and never session-only permission policies; skipped in
-`--showcase` and `--screenshot` runs).
+`--showcase` and `--screenshot` runs) and persists desktop conversations (with
+unique hex `TurnId` session IDs), timeline messages, routines, per-agent overrides,
+coding threads, and token/cost usage events in `<state_dir>/personal.db` alongside
+`personal_reminders` via `DesktopStore` (gracefully drained on shutdown; skipped
+in `--showcase`).
 
 `AgentSessionOptions` carries the session ID, agent key, approval identity and
 memory scope. Reusing a session ID and agent key resumes the stored conversation.

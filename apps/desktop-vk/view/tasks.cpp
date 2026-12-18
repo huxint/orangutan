@@ -596,16 +596,35 @@ void render_tasks_view(UiCtx& ctx,
       float dy = right_pane.y + 20.0F + detail_dy;
 
       // Top Header Row: quiet #36 label + right-aligned compact actions
+      const bool can_run = (sel.status == CodingThreadStatus::waiting_on_you) && !snap.busy;
       const bool can_settle = (sel.status != CodingThreadStatus::settled);
+      const bool can_reopen = (sel.status == CodingThreadStatus::settled);
       const bool can_open_chat = !sel.conversation_id.empty();
+      const bool can_delete = (sel.status != CodingThreadStatus::running);
       constexpr float kActH = 28.0F;
+      constexpr float kDelW = 28.0F;
+      const float run_w =
+          std::max(78.0F, std::ceil(ctx.atlas.measure_text("Run", type::label, FontStyle::semibold) + 44.0F));
       const float settle_w =
-          std::max(114.0F, std::ceil(ctx.atlas.measure_text("Mark Settled", type::label, FontStyle::semibold) + 40.0F));
+          std::max(90.0F, std::ceil(ctx.atlas.measure_text("Settle", type::label, FontStyle::semibold) + 44.0F));
+      const float reopen_w =
+          std::max(96.0F, std::ceil(ctx.atlas.measure_text("Reopen", type::label, FontStyle::medium) + 44.0F));
       const float chat_w =
-          std::max(102.0F, std::ceil(ctx.atlas.measure_text("Open Chat", type::label, FontStyle::medium) + 40.0F));
-      const float total_act_w = (can_settle ? settle_w : 0.0F) + (can_open_chat ? chat_w : 0.0F) +
-                                (can_settle && can_open_chat ? 8.0F : 0.0F);
-      const bool inline_actions = dw >= total_act_w + 80.0F;
+          std::max(112.0F, std::ceil(ctx.atlas.measure_text("Open Chat", type::label, FontStyle::medium) + 46.0F));
+
+      float total_act_w = 0.0F;
+      auto add_act_w = [&](float w) {
+        if (total_act_w > 0.0F) {
+          total_act_w += 8.0F;
+        }
+        total_act_w += w;
+      };
+      if (can_run) add_act_w(run_w);
+      if (can_settle) add_act_w(settle_w);
+      if (can_reopen) add_act_w(reopen_w);
+      if (can_open_chat) add_act_w(chat_w);
+      if (can_delete) add_act_w(kDelW);
+      const bool inline_actions = dw >= total_act_w + 72.0F;
 
       const std::string_view pr_eyebrow = sel.pr_tag.empty() ? std::string_view{sel.id} : std::string_view{sel.pr_tag};
       ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -619,41 +638,99 @@ void render_tasks_view(UiCtx& ctx,
                                      inline_actions ? std::max(40.0F, dw - total_act_w - 12.0F) : dw,
                                      true);
 
-      auto draw_detail_actions =
-          [&ctx, &bridge, &sel, &on_open_conversation, can_open_chat, can_settle, chat_w, settle_w](float ax_right,
-                                                                                                    float ay) {
-            float rx = ax_right;
-            if (can_open_chat) {
-              rx -= chat_w;
-              draw_button(
-                  ctx,
-                  Rect{rx, ay, chat_w, kActH},
-                  "Open Chat",
-                  ButtonVariant::secondary,
-                  [cb = on_open_conversation, cid = sel.conversation_id]() {
-                    if (cb) {
-                      cb(cid);
-                    }
-                  },
-                  IconKind::chat);
-              rx -= 8.0F;
-            }
-            if (can_settle) {
-              rx -= settle_w;
-              draw_button(
-                  ctx,
-                  Rect{rx, ay, settle_w, kActH},
-                  "Mark Settled",
-                  ButtonVariant::primary,
-                  [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
-                    bridge.settle_coding_thread(tid);
-                    if (toast_fn) {
-                      toast_fn("Marked settled");
-                    }
-                  },
-                  IconKind::check);
-            }
-          };
+      auto draw_detail_actions = [&](float ax_right, float ay) {
+        float rx = ax_right;
+        if (can_delete) {
+          rx -= kDelW;
+          draw_icon_button(
+              ctx,
+              Rect{rx, ay, kDelW, kActH},
+              IconKind::trash,
+              [&bridge, &state, tid = sel.id, toast_fn = ctx.on_show_toast]() {
+                bridge.delete_coding_thread(tid);
+                if (state.selected_thread_id == tid) {
+                  state.selected_thread_id.clear();
+                }
+                if (toast_fn) {
+                  toast_fn("Thread deleted");
+                }
+              },
+              "Delete thread",
+              false,
+              13.5F,
+              7.0F,
+              widget_id("tasks.detail.del"));
+          rx -= 8.0F;
+        }
+        if (can_open_chat) {
+          rx -= chat_w;
+          draw_button(
+              ctx,
+              Rect{rx, ay, chat_w, kActH},
+              "Open Chat",
+              ButtonVariant::secondary,
+              [cb = on_open_conversation, cid = sel.conversation_id]() {
+                if (cb) {
+                  cb(cid);
+                }
+              },
+              IconKind::chat);
+          rx -= 8.0F;
+        }
+        if (can_reopen) {
+          rx -= reopen_w;
+          draw_button(
+              ctx,
+              Rect{rx, ay, reopen_w, kActH},
+              "Reopen",
+              ButtonVariant::secondary,
+              [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
+                bridge.reopen_coding_thread(tid);
+                if (toast_fn) {
+                  toast_fn("Thread reopened");
+                }
+              },
+              IconKind::rotate_ccw);
+          rx -= 8.0F;
+        }
+        if (can_settle) {
+          rx -= settle_w;
+          draw_button(
+              ctx,
+              Rect{rx, ay, settle_w, kActH},
+              "Settle",
+              can_run ? ButtonVariant::secondary : ButtonVariant::primary,
+              [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
+                bridge.settle_coding_thread(tid);
+                if (toast_fn) {
+                  toast_fn("Marked settled");
+                }
+              },
+              IconKind::check);
+          rx -= 8.0F;
+        }
+        if (can_run) {
+          rx -= run_w;
+          draw_button(
+              ctx,
+              Rect{rx, ay, run_w, kActH},
+              "Run",
+              ButtonVariant::primary,
+              [&bridge, tid = sel.id, cid = sel.conversation_id, cb = on_open_conversation, toast_fn = ctx.on_show_toast]() {
+                if (bridge.run_coding_thread(tid)) {
+                  if (toast_fn) {
+                    toast_fn("Running coding thread…");
+                  }
+                  if (cb) {
+                    cb(cid);
+                  }
+                } else if (toast_fn) {
+                  toast_fn("Wait for the active turn to finish");
+                }
+              },
+              IconKind::play);
+        }
+      };
 
       if (inline_actions) {
         draw_detail_actions(dx + dw, dy);

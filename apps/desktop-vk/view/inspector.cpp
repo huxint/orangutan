@@ -917,9 +917,9 @@ void draw_context_tab(UiCtx& ctx,
                                    std::max(40.0F, row1_right - (sess_card.x + 12.0F)),
                                    true);
 
-    // Row 2: Thin 4px progress bar
+    // Row 2: Thin 4px progress bar (contrasting tonal fill track on panel card)
     const Rect track{sess_card.x + 12.0F, sess_card.y + 38.0F, std::max(40.0F, sess_card.w - 24.0F), 4.0F};
-    ctx.dl.pill(track, th.panel);
+    ctx.dl.pill(track, th.fill(1.8F));
     const float fill_w = ratio > 0.005F ? std::max(4.0F, track.w * ratio) : 0.0F;
     if (fill_w > 0.0F) {
       ctx.dl.pill(Rect{track.x, track.y, fill_w, track.h}, bar_col);
@@ -997,8 +997,16 @@ void draw_context_tab(UiCtx& ctx,
       const std::string payload = std::format("{}\n\n{}", note.title, note.body);
       ctx.add_hit(
           inner,
-          [copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, payload]() {
-            trigger_copy(copy_cb, toast_cb, payload, "Copied note");
+          [open_note = cbs.on_open_memory_note,
+           copy_cb = ctx.on_copy_text,
+           toast_cb = ctx.on_show_toast,
+           note_id = note.id,
+           payload]() {
+            if (open_note) {
+              open_note(note_id);
+            } else {
+              trigger_copy(copy_cb, toast_cb, payload, "Copied note");
+            }
           },
           CursorKind::pointer);
 

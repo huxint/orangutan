@@ -630,6 +630,7 @@ struct PendingHoverBar {
   float header_right_x{0.0F};
   float alpha{1.0F};
   std::uint64_t msg_hash{0ULL};
+  bool can_regenerate{false};
 };
 
 [[nodiscard]] std::uint32_t count_layout_codepoints_in_range(const md::DocLayout& layout,
@@ -799,10 +800,12 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
     MessageRender& cached =
         resolve_message_render(state, atlas, md_cache, user_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec);
     item.cached_md = &cached;
-    const float inner_w = std::max(cached.layout.width, item.quote.width);
+    const float attach_h = msg.attachments.empty() ? 0.0F : 26.0F;
+    const float inner_w = std::max({cached.layout.width, item.quote.width, msg.attachments.empty() ? 0.0F : 180.0F});
     item.bubble_w = std::clamp(inner_w + kPadX * 2.0F, 72.0F, max_bubble_w);
     const float body_h = std::max(cached.layout.height, 18.0F);
-    item.bubble_h = kPadTop + kPadBottom + (item.quote.height > 0.0F ? item.quote.height + 8.0F : 0.0F) + body_h;
+    item.bubble_h =
+        kPadTop + kPadBottom + attach_h + (item.quote.height > 0.0F ? item.quote.height + 8.0F : 0.0F) + body_h;
     const float reply_h = msg.reply_count > 0U ? 20.0F : 0.0F;
     item.content_h = item.bubble_h + reply_h + 14.0F;
     return item;
@@ -869,7 +872,9 @@ void draw_floating_hover_bar(UiCtx& ctx,
   constexpr float kPadX = 6.0F;
   constexpr float kDividerW = 9.0F;
   constexpr float kBarH = 28.0F;
-  const float bar_w = kPadX * 2.0F + kBtn * 5.0F + kGap * 3.0F + kDividerW;
+  const int action_count = bar.can_regenerate ? 4 : 3;
+  const float bar_w =
+      kPadX * 2.0F + kBtn * static_cast<float>(3 + action_count) + kGap * static_cast<float>(1 + action_count) + kDividerW;
   const float max_bx = std::max(bar.bubble.x + 8.0F, bar.bubble.x + bar.bubble.w - bar_w - 8.0F);
   const float preferred_bx = std::max(bar.bubble.x + 8.0F, bar.header_right_x + 10.0F);
   const float bx = std::clamp(preferred_bx, bar.bubble.x + 8.0F, max_bx);
@@ -953,6 +958,56 @@ void draw_floating_hover_bar(UiCtx& ctx,
     ctx.dl.icon(IconKind::reply, reply_r.center_x(), reply_r.center_y(), 13.0F, th.subtext);
   }
   x += kBtn + kGap;
+
+  // Save to long-term Memory
+  const Rect mem_r{x, y, kBtn, kBtn};
+  const bool already_saved = state.saved_memory_msgs.contains(msg.id);
+  if (interactive) {
+    draw_icon_button(
+        ctx,
+        mem_r,
+        IconKind::bookmark,
+        [&bridge, &state, msg_id = msg.id, sender_name, snippet, text = msg.text, toast_cb = ctx.on_show_toast]() {
+          const std::string title =
+              snippet.empty() ? std::format("Note from {}", sender_name) : collapse_preview_line(snippet, 48U);
+          bridge.add_memory_note(title, text, "personal");
+          state.saved_memory_msgs.insert(msg_id);
+          if (toast_cb) {
+            toast_cb("Saved to Memory");
+          }
+        },
+        already_saved ? "Saved to Memory" : "Save to Memory",
+        already_saved,
+        12.5F,
+        12.0F,
+        widget_id("chat.hbar.mem", bar.msg_hash));
+  } else {
+    ctx.dl.icon(IconKind::bookmark, mem_r.center_x(), mem_r.center_y(), 12.5F, already_saved ? th.accent : th.subtext, 0.0F, already_saved);
+  }
+  x += kBtn + kGap;
+
+  if (bar.can_regenerate) {
+    const Rect regen_r{x, y, kBtn, kBtn};
+    if (interactive) {
+      draw_icon_button(
+          ctx,
+          regen_r,
+          IconKind::rotate_ccw,
+          [&bridge, toast_cb = ctx.on_show_toast]() {
+            if (bridge.regenerate_last_response() && toast_cb) {
+              toast_cb("Regenerating response…");
+            }
+          },
+          "Regenerate response",
+          false,
+          12.5F,
+          12.0F,
+          widget_id("chat.hbar.regen", bar.msg_hash));
+    } else {
+      ctx.dl.icon(IconKind::rotate_ccw, regen_r.center_x(), regen_r.center_y(), 12.5F, th.subtext);
+    }
+    x += kBtn + kGap;
+  }
 
   // Copy full markdown
   const Rect copy_r{x, y, kBtn, kBtn};
@@ -1080,15 +1135,17 @@ bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
   if (trimmed.empty()) {
     return false;
   }
-  const bool sent = !state.replying_to_text.empty()
-                        ? bridge.send_message_with_reply(trimmed, state.replying_to_sender, state.replying_to_text)
-                        : bridge.send_message(trimmed);
+  const bool sent = bridge.send_message_with_context(trimmed,
+                                                     state.replying_to_sender,
+                                                     state.replying_to_text,
+                                                     state.attached_files);
   if (!sent) {
     return false;
   }
   state.composer.clear();
   state.replying_to_sender.clear();
   state.replying_to_text.clear();
+  state.attached_files.clear();
   state.quick_prompt_menu_open = false;
   state.model_menu_open = false;
   state.scroll.scroll_to_bottom(false);
@@ -1344,6 +1401,36 @@ void render_chat_view(UiCtx& ctx,
         ctx.dl.rect_radii(bubble, 16.0F, 16.0F, 5.0F, 16.0F, th.bubble_user);
 
         float body_y = bubble.y + 11.0F;
+        if (!msg.attachments.empty()) {
+          float ax = bubble.x + 16.0F;
+          const float max_ax = bubble.x + bubble.w - 16.0F;
+          const Color att_bg = th.dark ? hex(0xFFFFFF, 0.08F) : hex(0x141822, 0.06F);
+          for (const auto& rel : msg.attachments) {
+            const std::size_t slash = rel.find_last_of('/');
+            const std::string_view base =
+                (slash == std::string::npos) ? std::string_view{rel} : std::string_view{rel}.substr(slash + 1U);
+            const float bw = std::min(148.0F, ctx.atlas.measure_text(base, type::meta, FontStyle::medium));
+            const float pw = 20.0F + bw + 8.0F;
+            if (ax + pw > max_ax && ax > bubble.x + 17.0F) {
+              break;
+            }
+            const Rect pill{ax, body_y, std::min(pw, max_ax - ax), 20.0F};
+            ctx.dl.pill(pill, att_bg);
+            ctx.dl.icon(IconKind::file_code, pill.x + 10.0F, pill.center_y(), 10.5F, th.accent);
+            ctx.atlas.draw_text_centered_y(ctx.dl,
+                                           pill.x + 19.0F,
+                                           pill.y,
+                                           pill.h,
+                                           base,
+                                           type::meta,
+                                           th.subtext,
+                                           FontStyle::medium,
+                                           std::max(16.0F, pill.w - 24.0F),
+                                           true);
+            ax += pill.w + 6.0F;
+          }
+          body_y += 26.0F;
+        }
         if (item.quote.height > 0.0F) {
           const Rect qr{bubble.x + 16.0F, body_y, bubble.w - 32.0F, item.quote.height};
           const Color q_bg = th.dark ? hex(0xFFFFFF, 0.055F) : hex(0x141822, 0.045F);
@@ -1517,12 +1604,22 @@ void render_chat_view(UiCtx& ctx,
         const float bar_alpha =
             ctx.smooth(widget_id("chat.hover_bar", msg_hash), ctx.is_hovered(hover_zone) ? 1.0F : 0.0F, 18.0F);
         if (bar_alpha > 0.01F) {
+          bool is_latest_assistant = false;
+          if (!snap.busy && !msg.streaming) {
+            for (const auto& m_tail : std::views::reverse(snap.messages)) {
+              if (m_tail.kind == ChatItemKind::message && !m_tail.is_user) {
+                is_latest_assistant = (m_tail.id == msg.id);
+                break;
+              }
+            }
+          }
           pending_hover_bars.push_back(PendingHoverBar{
               .msg = &msg,
               .bubble = body_rect,
               .header_right_x = hx,
               .alpha = bar_alpha,
               .msg_hash = msg_hash,
+              .can_regenerate = is_latest_assistant,
           });
 
           // Bottom-right subtle copy button

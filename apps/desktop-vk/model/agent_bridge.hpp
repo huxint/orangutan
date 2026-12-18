@@ -42,20 +42,33 @@ public:
   void set_lead_companion(CompanionId id);
   void set_permission_policy(std::string policy);
 
-  void new_conversation();
+  std::string new_conversation();
   void select_conversation(std::string id);
+  void rename_conversation(std::string id, std::string title);
+  void toggle_pin_conversation(std::string id);
+  void delete_conversation(std::string id);
   std::string create_channel(std::string title, std::vector<CompanionId> members);
   void select_agent_dm(CompanionId companion);
   void mark_conversation_read(std::string id);
 
   bool send_message(std::string text);
   bool send_message_with_reply(std::string text, std::string quoted_sender, std::string quoted_text);
+  bool send_message_with_context(std::string text,
+                                 std::string quoted_sender,
+                                 std::string quoted_text,
+                                 std::vector<std::string> attached_files);
+  bool regenerate_last_response();
   void toggle_reaction(std::string msg_id, std::string reaction_key);
   void stop_active_turn();
   void resolve_approval(std::string approval_id, bool approve);
   void resolve_approval(bool approve);
 
   void add_memory_note(std::string title, std::string body, std::string scope = "personal");
+  void update_memory_note(std::string id,
+                          std::string title,
+                          std::string body,
+                          std::string scope = "personal",
+                          std::string old_scope = {});
   void delete_memory_note(std::string id, std::string scope = "personal");
 
   void add_reminder(std::string title, std::int64_t due_at_ms);
@@ -67,9 +80,13 @@ public:
                    std::string trigger_desc,
                    std::string schedule_label = {},
                    RoutineIconKind icon_kind = RoutineIconKind::git_branch);
+  bool run_routine_now(std::string routine_id);
   void delete_routine(std::string routine_id);
 
   void settle_coding_thread(std::string thread_id);
+  void reopen_coding_thread(std::string thread_id);
+  bool run_coding_thread(std::string thread_id);
+  void delete_coding_thread(std::string thread_id);
   void add_coding_thread(std::string title, CompanionId assignee, std::string summary = {}, std::string pr_tag = {});
 
   void update_agent_config(CompanionId id, std::string model, ReasoningEffort effort, std::string handbook);
@@ -94,6 +111,13 @@ public:
   void apply_showcase_stream_cut(float fraction);
 
 private:
+  bool launch_turn(std::string text,
+                   std::string quoted_sender,
+                   std::string quoted_text,
+                   std::vector<std::string> attached_files,
+                   std::string linked_thread_id,
+                   bool append_user_message);
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

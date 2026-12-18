@@ -156,7 +156,8 @@ void render_agents_view(UiCtx& ctx,
                         AgentsViewState& state,
                         std::function<void(CompanionId)> on_open_agent_dm,
                         std::function<void(std::uint64_t)> on_set_focus,
-                        std::function<void()> on_open_model_defaults) {
+                        std::function<void()> on_open_model_defaults,
+                        std::function<void(const std::string&)> on_open_thread) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -749,9 +750,11 @@ void render_agents_view(UiCtx& ctx,
 
           ctx.add_hit(
               trow,
-              [cb = on_open_agent_dm, cid = sel.id]() {
-                if (cb) {
-                  cb(cid);
+              [open_thread = on_open_thread, open_dm = on_open_agent_dm, tid = t.id, cid = sel.id]() {
+                if (open_thread) {
+                  open_thread(tid);
+                } else if (open_dm) {
+                  open_dm(cid);
                 }
               },
               CursorKind::pointer);

@@ -118,7 +118,8 @@ void render_routines_view(UiCtx& ctx,
                           const AgentSnapshot& snap,
                           Rect area,
                           RoutinesViewState& state,
-                          std::function<void(std::uint64_t)> on_set_focus) {
+                          std::function<void(std::uint64_t)> on_set_focus,
+                          std::function<void()> on_after_run) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -253,7 +254,7 @@ void render_routines_view(UiCtx& ctx,
   } else {
     constexpr float kRowH = 66.0F;
     constexpr float kIconWell = 30.0F;
-    constexpr float kRightCtrlW = 82.0F;
+    constexpr float kRightCtrlW = 114.0F;
 
     for (std::size_t i = 0U; i < snap.routines.size(); ++i) {
       const RoutineView& r = snap.routines[i];
@@ -288,8 +289,30 @@ void render_routines_view(UiCtx& ctx,
           ctx.atlas.draw_text_ellipsis(ctx.dl, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
         }
 
-        const float switch_cx = left_x + left_w - 48.0F;
         const float switch_cy = row.center_y();
+        draw_icon_button(
+            ctx,
+            Rect{left_x + left_w - 104.0F, switch_cy - 12.0F, 24.0F, 24.0F},
+            IconKind::play,
+            [&bridge, id = r.id, title = r.title, on_run = on_after_run, toast_fn = ctx.on_show_toast]() {
+              if (bridge.run_routine_now(id)) {
+                if (toast_fn) {
+                  toast_fn(std::format("Running {}", title));
+                }
+                if (on_run) {
+                  on_run();
+                }
+              } else if (toast_fn) {
+                toast_fn("Wait for the active turn to finish");
+              }
+            },
+            "Run now in Chat",
+            false,
+            11.0F,
+            7.0F,
+            widget_id("routines.run", i));
+
+        const float switch_cx = left_x + left_w - 50.0F;
         draw_toggle_row_switch(ctx,
                                switch_cx,
                                switch_cy,

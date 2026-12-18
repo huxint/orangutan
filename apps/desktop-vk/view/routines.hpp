@@ -28,7 +28,8 @@ void render_routines_view(UiCtx& ctx,
                           const AgentSnapshot& snap,
                           Rect area,
                           RoutinesViewState& state,
-                          std::function<void(std::uint64_t)> on_set_focus);
+                          std::function<void(std::uint64_t)> on_set_focus,
+                          std::function<void()> on_after_run = {});
 
 /// Return the active TextEditor matching focus_id in the Routines view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(RoutinesViewState& state, std::uint64_t focus_id);

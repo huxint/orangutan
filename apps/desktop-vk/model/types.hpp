@@ -188,6 +188,7 @@ struct ChatMessage {
   std::uint32_t turns_count{0};
   std::string status{};  // "running" | "done" | "waiting" | "error"
   std::optional<ParallelRunView> parallel_run{};
+  std::vector<std::string> attachments{};
 };
 
 /// Parallel teammate sub-task progress card.
@@ -202,6 +203,7 @@ struct SubTaskCard {
 /// Sidebar entry for a pinned room, employee DM, or topic channel.
 struct ConversationSummary {
   std::string id{};
+  std::string session_id{};
   std::string title{};
 
   ConversationKind kind{ConversationKind::employee_dm};
@@ -463,6 +465,8 @@ struct AgentSnapshot {
   ComputerTelemetry computer{};
   DesktopSettingsView settings{};
   std::string waiting_agent_banner{};
+  std::uint64_t due_reminder_seq{0U};
+  std::string due_reminder_notice{};
 };
 
 }  // namespace orangutan::vkui

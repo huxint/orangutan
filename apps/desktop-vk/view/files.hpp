@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "doc/markdown_ast.hpp"
@@ -24,6 +25,7 @@ struct FilesViewState {
   std::string cached_content{};
   bool cached_truncated{false};
   std::vector<md::CodeLine> cached_code_lines{};
+  std::unordered_set<std::string> collapsed_dirs{};
   float tree_width{264.0F};
   md::DocInteractionState md_state{};
 };
@@ -35,7 +37,8 @@ void render_files_view(UiCtx& ctx,
                        Rect area,
                        FilesViewState& state,
                        md::MarkdownCache& md_cache,
-                       std::function<void(std::uint64_t)> on_set_focus);
+                       std::function<void(std::uint64_t)> on_set_focus,
+                       std::function<void(const std::string&)> on_ask_in_chat = {});
 
 /// Return the active TextEditor matching focus_id in the Files view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id);

@@ -112,7 +112,8 @@ void render_files_view(UiCtx& ctx,
                        Rect area,
                        FilesViewState& state,
                        md::MarkdownCache& md_cache,
-                       std::function<void(std::uint64_t)> on_set_focus) {
+                       std::function<void(std::uint64_t)> on_set_focus,
+                       std::function<void(const std::string&)> on_ask_in_chat) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -211,6 +212,20 @@ void render_files_view(UiCtx& ctx,
   const std::string_view filter_q = state.filter_editor.text();
   const bool filtering = !filter_q.empty();
 
+  auto has_collapsed_ancestor = [&state](std::string_view rel_path) -> bool {
+    if (state.collapsed_dirs.empty()) {
+      return false;
+    }
+    std::size_t pos = rel_path.find('/');
+    while (pos != std::string_view::npos) {
+      if (state.collapsed_dirs.contains(std::string{rel_path.substr(0U, pos)})) {
+        return true;
+      }
+      pos = rel_path.find('/', pos + 1U);
+    }
+    return false;
+  };
+
   std::vector<const WorkspaceFileEntry*> visible_entries;
   visible_entries.reserve(snap.workspace_files.size());
   for (const auto& entry : snap.workspace_files) {
@@ -218,6 +233,8 @@ void render_files_view(UiCtx& ctx,
       if (entry.is_dir || !contains_icase(entry.rel_path, filter_q)) {
         continue;
       }
+    } else if (has_collapsed_ancestor(entry.rel_path)) {
+      continue;
     }
     visible_entries.push_back(&entry);
   }
@@ -241,7 +258,8 @@ void render_files_view(UiCtx& ctx,
       if (ty + kRowH >= tree_vp.y - 4.0F && ty <= tree_vp.y + tree_vp.h + 4.0F) {
         const Rect row_r{tree_vp.x + 6.0F, ty, std::max(20.0F, tree_vp.w - 16.0F), kRowH - 2.0F};
         const bool selected = (!entry.is_dir && entry.rel_path == state.selected_path);
-        const bool hovered = !entry.is_dir && ctx.is_hovered(row_r);
+        const bool collapsed = entry.is_dir && state.collapsed_dirs.contains(entry.rel_path);
+        const bool hovered = ctx.is_hovered(row_r);
 
         if (selected) {
           ctx.dl.rect(row_r, 7.0F, th.selected);
@@ -250,7 +268,15 @@ void render_files_view(UiCtx& ctx,
         }
 
         const float indent = filtering ? 0.0F : std::min(static_cast<float>(entry.depth) * 14.0F, 56.0F);
-        const float ix = row_r.x + 10.0F + indent;
+        float ix = row_r.x + 10.0F + indent;
+        if (!filtering && entry.is_dir) {
+          ctx.dl.icon(collapsed ? IconKind::chevron_right : IconKind::chevron_down,
+                      ix + 2.0F,
+                      row_r.center_y(),
+                      9.0F,
+                      th.muted);
+          ix += 11.0F;
+        }
         const bool is_md = to_lower_ascii(entry.extension) == ".md" || to_lower_ascii(entry.extension) == "md";
         const IconKind ik = entry.is_dir ? IconKind::folder : (is_md ? IconKind::book : IconKind::file_code);
         const Color icon_col = entry.is_dir ? th.amber : (selected ? th.accent : th.muted);
@@ -278,7 +304,18 @@ void render_files_view(UiCtx& ctx,
                                        std::max(24.0F, row_r.x + row_r.w - (ix + 18.0F) - size_w - 6.0F),
                                        true);
 
-        if (!entry.is_dir) {
+        if (entry.is_dir) {
+          ctx.add_hit(
+              row_r,
+              [&state, path = entry.rel_path]() {
+                if (state.collapsed_dirs.contains(path)) {
+                  state.collapsed_dirs.erase(path);
+                } else {
+                  state.collapsed_dirs.insert(path);
+                }
+              },
+              CursorKind::pointer);
+        } else {
           ctx.atlas
               .draw_text_centered_y(ctx.dl, row_r.x + row_r.w - size_w, row_r.y, row_r.h, size_str, type::meta, th.muted);
           ctx.add_hit(
@@ -322,9 +359,13 @@ void render_files_view(UiCtx& ctx,
     } else {
       const Rect phead{preview_pane.x, preview_pane.y, preview_pane.w, kSubBarHeight};
 
-      constexpr float kCopyBtnW = 72.0F;
+      constexpr float kCopyBtnW = 76.0F;
+      const float ask_btn_w =
+          std::max(114.0F, std::ceil(ctx.atlas.measure_text("Ask in Chat", type::label, FontStyle::medium) + 46.0F));
+      const bool show_ask_btn = static_cast<bool>(on_ask_in_chat) && phead.w >= 360.0F;
+      const float ask_reserve = show_ask_btn ? (ask_btn_w + 8.0F) : 0.0F;
       const float trunc_w = state.cached_truncated ? 92.0F : 0.0F;
-      const float right_reserve = kCopyBtnW + trunc_w + 26.0F;
+      const float right_reserve = kCopyBtnW + ask_reserve + trunc_w + 26.0F;
 
       ctx.dl.icon(lang.is_markdown ? IconKind::book : IconKind::file_code,
                   phead.x + 20.0F,
@@ -342,10 +383,11 @@ void render_files_view(UiCtx& ctx,
                                      std::max(40.0F, phead.w - 34.0F - right_reserve),
                                      true);
 
-      const float copy_x = phead.x + phead.w - 14.0F - kCopyBtnW;
+      float rx = phead.x + phead.w - 14.0F;
+      rx -= kCopyBtnW;
       draw_button(
           ctx,
-          Rect{copy_x, phead.y + (kSubBarHeight - 26.0F) * 0.5F, kCopyBtnW, 26.0F},
+          Rect{rx, phead.y + (kSubBarHeight - 26.0F) * 0.5F, kCopyBtnW, 26.0F},
           "Copy",
           ButtonVariant::secondary,
           [copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast, content = state.cached_content]() {
@@ -358,8 +400,23 @@ void render_files_view(UiCtx& ctx,
           },
           IconKind::copy);
 
-      if (state.cached_truncated && phead.w > 360.0F) {
-        draw_badge(ctx, copy_x - 86.0F, phead.center_y() - 9.0F, "32 KB cap", th.amber_soft, th.amber, type::meta);
+      if (show_ask_btn) {
+        rx -= 8.0F + ask_btn_w;
+        draw_button(
+            ctx,
+            Rect{rx, phead.y + (kSubBarHeight - 26.0F) * 0.5F, ask_btn_w, 26.0F},
+            "Ask in Chat",
+            ButtonVariant::secondary,
+            [ask_cb = on_ask_in_chat, path = state.selected_path]() {
+              if (ask_cb) {
+                ask_cb(path);
+              }
+            },
+            IconKind::chat);
+      }
+
+      if (state.cached_truncated && phead.w > 440.0F) {
+        draw_badge(ctx, rx - 86.0F, phead.center_y() - 9.0F, "32 KB cap", th.amber_soft, th.amber, type::meta);
       }
 
       const Rect pvp{preview_pane.x,

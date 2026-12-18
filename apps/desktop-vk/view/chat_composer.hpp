@@ -54,6 +54,8 @@ struct ChatBottomLayout {
   std::size_t clamped_lines{1U};
   bool has_quote_reply{false};
   float quote_bar_h{0.0F};
+  bool has_attachments{false};
+  float attachments_bar_h{0.0F};
 };
 
 /// Measure the bottom-pinned composer, quote-reply bar, and pending approval gate before timeline layout.

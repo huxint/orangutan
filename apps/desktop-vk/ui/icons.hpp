@@ -75,6 +75,12 @@ enum class IconKind : std::uint8_t {
   window_max,
   window_restore,
   command,
+
+  // Compose, organization, memory & retry icons
+  new_chat,
+  pin,
+  bookmark,
+  rotate_ccw,
 };
 
 }  // namespace orangutan::vkui

@@ -53,9 +53,11 @@ struct CommandPaletteCallbacks {
   std::function<void()> on_toggle_theme{};
   std::function<void()> on_toggle_inspector{};
   std::function<void()> on_toggle_sidebar{};
+  std::function<void()> on_new_chat{};
   std::function<void(const std::string&)> on_select_conversation{};
   std::function<void(const std::string&)> on_select_thread{};
   std::function<void(const std::string&)> on_open_file{};
+  std::function<void(const std::string&)> on_open_memory_note{};
 };
 
 /// Build ranked Command Palette entries across views, actions, conversations, threads, files, and settings.
