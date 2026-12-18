@@ -177,12 +177,6 @@ struct ReactionVisual {
   return false;
 }
 
-void trigger_toast(const std::function<void(std::string)>& toast_cb, std::string text) {
-  if (toast_cb) {
-    toast_cb(std::move(text));
-  }
-}
-
 void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
                   const std::function<void(std::string)>& toast_cb,
                   const std::string& text,
@@ -190,7 +184,9 @@ void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
   if (copy_cb) {
     copy_cb(text);
   }
-  trigger_toast(toast_cb, std::move(toast_msg));
+  if (toast_cb) {
+    toast_cb(std::move(toast_msg));
+  }
 }
 
 struct QuoteLayout {
@@ -856,7 +852,7 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
 }
 
 void draw_floating_hover_bar(UiCtx& ctx,
-                             AgentBridge& bridge,
+                             IntentQueue& intents,
                              ChatViewState& state,
                              const ChatCallbacks& cbs,
                              const PendingHoverBar& bar,
@@ -925,7 +921,9 @@ void draw_floating_hover_bar(UiCtx& ctx,
     if (interactive) {
       ctx.add_hit(
           r,
-          [&bridge, id = msg.id, k = std::string{key}]() { bridge.toggle_reaction(id, k); },
+          [&intents, id = msg.id, k = std::string{key}]() {
+            intents.push(ToggleReactionIntent{.message_id = id, .reaction_key = k});
+          },
           CursorKind::pointer);
     }
     x += kBtn + kGap;
@@ -967,14 +965,16 @@ void draw_floating_hover_bar(UiCtx& ctx,
         ctx,
         mem_r,
         IconKind::bookmark,
-        [&bridge, &state, msg_id = msg.id, sender_name, snippet, text = msg.text, toast_cb = ctx.on_show_toast]() {
+        [&intents, &state, msg_id = msg.id, sender_name, snippet, text = msg.text]() {
           const std::string title =
               snippet.empty() ? std::format("Note from {}", sender_name) : collapse_preview_line(snippet, 48U);
-          bridge.add_memory_note(title, text, "personal");
+          intents.push(AddMemoryNoteIntent{
+              .title = title,
+              .body = text,
+              .scope = "personal",
+              .toast_message = "Saved to Memory",
+          });
           state.saved_memory_msgs.insert(msg_id);
-          if (toast_cb) {
-            toast_cb("Saved to Memory");
-          }
         },
         already_saved ? "Saved to Memory" : "Save to Memory",
         already_saved,
@@ -993,11 +993,7 @@ void draw_floating_hover_bar(UiCtx& ctx,
           ctx,
           regen_r,
           IconKind::rotate_ccw,
-          [&bridge, toast_cb = ctx.on_show_toast]() {
-            if (bridge.regenerate_last_response() && toast_cb) {
-              toast_cb("Regenerating response…");
-            }
-          },
+          [&intents]() { intents.push(RegenerateResponseIntent{}); },
           "Regenerate response",
           false,
           12.5F,
@@ -1130,18 +1126,20 @@ TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept
   return nullptr;
 }
 
-bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
+std::optional<SendMessageIntent> take_chat_composer_submission(ChatViewState& state, bool busy) {
+  if (busy) {
+    return std::nullopt;
+  }
   const std::string trimmed = trim_copy(state.composer.text());
   if (trimmed.empty()) {
-    return false;
+    return std::nullopt;
   }
-  const bool sent = bridge.send_message_with_context(trimmed,
-                                                     state.replying_to_sender,
-                                                     state.replying_to_text,
-                                                     state.attached_files);
-  if (!sent) {
-    return false;
-  }
+  SendMessageIntent intent{
+      .text = trimmed,
+      .quoted_sender = state.replying_to_sender,
+      .quoted_text = state.replying_to_text,
+      .attached_files = state.attached_files,
+  };
   state.composer.clear();
   state.replying_to_sender.clear();
   state.replying_to_text.clear();
@@ -1149,11 +1147,11 @@ bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state) {
   state.quick_prompt_menu_open = false;
   state.model_menu_open = false;
   state.scroll.scroll_to_bottom(false);
-  return true;
+  return intent;
 }
 
 void render_chat_view(UiCtx& ctx,
-                      AgentBridge& bridge,
+                      IntentQueue& intents,
                       const AgentSnapshot& snap,
                       Rect area,
                       ChatViewState& state,
@@ -1701,7 +1699,9 @@ void render_chat_view(UiCtx& ctx,
                 ctx.dl, chip.x + 10.0F + kRxIcon + 5.5F, chip.y, chip.h, cnt, type::meta, cnt_col, FontStyle::medium);
             ctx.add_hit(
                 chip,
-                [&bridge, id = msg.id, k = rx.key]() { bridge.toggle_reaction(id, k); },
+                [&intents, id = msg.id, k = rx.key]() {
+                  intents.push(ToggleReactionIntent{.message_id = id, .reaction_key = k});
+                },
                 CursorKind::pointer);
             rx_x += chip_w + 6.0F;
           }
@@ -1731,7 +1731,7 @@ void render_chat_view(UiCtx& ctx,
       if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
         auto& ui = state.parallel_runs[msg.id];
         const Rect card{col_x + (col_max_w - item.card_w) * 0.5F, screen_y, item.card_w, item.card_h};
-        render_parallel_run_card(ctx, bridge, *msg.parallel_run, ui, card, cbs.animate_companions);
+        render_parallel_run_card(ctx, intents, *msg.parallel_run, ui, card, cbs.animate_companions);
         continue;
       }
 
@@ -1747,7 +1747,7 @@ void render_chat_view(UiCtx& ctx,
 
     // Draw deferred floating hover action bars above all bubbles & top scrim within the timeline clip.
     for (const auto& bar : pending_hover_bars) {
-      draw_floating_hover_bar(ctx, bridge, state, cbs, bar, min_hover_bar_y);
+      draw_floating_hover_bar(ctx, intents, state, cbs, bar, min_hover_bar_y);
     }
   }
 
@@ -1950,7 +1950,7 @@ void render_chat_view(UiCtx& ctx,
         7.0F);
   }
 
-  render_chat_bottom_chrome(ctx, bridge, snap, state, cbs, area, col_x, col_max_w, active_title, bottom_layout);
+  render_chat_bottom_chrome(ctx, intents, snap, state, cbs, area, col_x, col_max_w, active_title, bottom_layout);
 }
 
 }  // namespace orangutan::vkui

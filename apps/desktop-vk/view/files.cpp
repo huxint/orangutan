@@ -107,7 +107,7 @@ TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id) {
 }
 
 void render_files_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       const std::function<std::string(std::string_view)>& read_file,
                        const AgentSnapshot& snap,
                        Rect area,
                        FilesViewState& state,
@@ -147,7 +147,7 @@ void render_files_view(UiCtx& ctx,
 
   const FileLangInfo lang = detect_file_language(state.selected_path);
   if (!state.selected_path.empty() && state.cached_path != state.selected_path) {
-    state.cached_content = bridge.read_workspace_file(state.selected_path);
+    state.cached_content = read_file ? read_file(state.selected_path) : std::string{};
     state.cached_path = state.selected_path;
     state.cached_truncated = state.cached_content.contains("[truncated at 32 KB");
     if (!lang.is_markdown) {

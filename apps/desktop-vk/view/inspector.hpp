@@ -4,7 +4,7 @@
 #include <string>
 
 #include "doc/markdown_render.hpp"
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/primitives.hpp"
 #include "ui/widgets.hpp"
@@ -35,7 +35,7 @@ struct InspectorCallbacks {
 
 /// Render the collapsible 3-tab contextual right inspector (Threads, Context, Team).
 void render_inspector_view(UiCtx& ctx,
-                           AgentBridge& bridge,
+                           IntentQueue& intents,
                            const AgentSnapshot& snap,
                            Rect area,
                            InspectorViewState& state,

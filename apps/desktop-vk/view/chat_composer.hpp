@@ -68,7 +68,7 @@ struct ChatBottomLayout {
 
 /// Render the floating status pill, scroll-to-bottom FAB, approval gate, borderless composer, and its popovers.
 void render_chat_bottom_chrome(UiCtx& ctx,
-                               AgentBridge& bridge,
+                               IntentQueue& intents,
                                const AgentSnapshot& snap,
                                ChatViewState& state,
                                const ChatCallbacks& cbs,

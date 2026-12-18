@@ -817,9 +817,9 @@ void render_page_providers(UiCtx& ctx,
 }
 
 void render_page_models(UiCtx& ctx,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         SettingsSheetState& state,
-                        const SettingsSheetCallbacks& cbs,
                         float x,
                         float& y,
                         float w,
@@ -859,20 +859,20 @@ void render_page_models(UiCtx& ctx,
       "Reasoning effort",
       "Extended thinking budget tier for supported reasoning models",
       252.0F,
-      [&ctx, &s, cb = cbs.on_set_model_and_effort, toast = ctx.on_show_toast](Rect r) {
+      [&ctx, &intents, &s](Rect r) {
         draw_segmented_control(
             ctx,
             Rect{r.x, r.center_y() - 14.0F, r.w, 28.0F},
             kEffortLabels,
             effort_to_index(s.reasoning_effort),
-            [cb, toast, model = s.model_name](int idx) {
+            [&intents, model = s.model_name](int idx) {
               const ReasoningEffort eff = index_to_effort(idx);
-              if (cb) {
-                cb(model, eff);
-              }
-              if (toast) {
-                toast(std::format("Reasoning effort: {}", kEffortLabels[static_cast<std::size_t>(std::clamp(idx, 0, 3))]));
-              }
+              intents.push(SetModelAndEffortIntent{
+                  .model = model,
+                  .effort = eff,
+                  .toast_message = std::format("Reasoning effort: {}",
+                                               kEffortLabels[static_cast<std::size_t>(std::clamp(idx, 0, 3))]),
+              });
             },
             type::label,
             widget_id("settings.models.effort"));
@@ -907,11 +907,7 @@ void render_page_models(UiCtx& ctx,
       kCtxSliderId,
       kContextStops,
       s.context_budget,
-      [cb = cbs.on_set_context_budget](std::uint64_t next_budget) {
-        if (cb) {
-          cb(next_budget);
-        }
-      });
+      [&intents](std::uint64_t next_budget) { intents.push(SetContextBudgetIntent{.tokens = next_budget}); });
 
   // Stop labels under slider (start / mid / end)
   ctx.atlas.draw_text(ctx.dl, x, y + 81.0F, "16K", type::meta, th.muted, FontStyle::mono);
@@ -923,7 +919,7 @@ void render_page_models(UiCtx& ctx,
 }
 
 void render_page_permissions(UiCtx& ctx,
-                             AgentBridge& bridge,
+                             IntentQueue& intents,
                              const AgentSnapshot& snap,
                              const SettingsSheetState& state,
                              float x,
@@ -942,18 +938,16 @@ void render_page_permissions(UiCtx& ctx,
       "Session permission policy",
       "Applies to external tool calls in this session only (never saved to disk)",
       198.0F,
-      [&ctx, &bridge, &snap, toast = ctx.on_show_toast](Rect r) {
+      [&ctx, &intents, &snap](Rect r) {
         draw_segmented_control(
             ctx,
             Rect{r.x, r.center_y() - 14.0F, r.w, 28.0F},
             kPolicyLabels,
             policy_to_index(snap.permission_policy),
-            [&bridge, toast](int idx) {
+            [&intents](int idx) {
               const std::string p = index_to_policy(idx);
-              bridge.set_permission_policy(p);
-              if (toast) {
-                toast(std::format("Session policy: {}", p));
-              }
+              intents.push(SetPermissionPolicyIntent{.policy = p});
+              intents.push(ShowToastIntent{.text = std::format("Session policy: {}", p)});
             },
             type::label,
             widget_id("settings.permissions.policy"));
@@ -1036,7 +1030,7 @@ void render_page_permissions(UiCtx& ctx,
 }
 
 void render_page_memory(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         SettingsSheetState& state,
                         const SettingsSheetCallbacks& cbs,
@@ -1116,13 +1110,13 @@ void render_page_memory(UiCtx& ctx,
       "Backup memory database",
       backup_desc,
       132.0F,
-      [&ctx, &bridge, &s](Rect r) {
+      [&ctx, &intents, &s](Rect r) {
         draw_button(
             ctx,
             Rect{r.x + r.w - 126.0F, r.center_y() - 15.0F, 126.0F, 30.0F},
             s.memory_backup_in_progress ? "Backing up…" : "Back up now",
             ButtonVariant::primary,
-            [&bridge]() { bridge.backup_memory(); },
+            [&intents]() { intents.push(BackupMemoryIntent{}); },
             IconKind::memory,
             !s.memory_backup_in_progress);
       },
@@ -1144,7 +1138,7 @@ void render_page_memory(UiCtx& ctx,
 }
 
 void render_page_storage(UiCtx& ctx,
-                         AgentBridge& bridge,
+                         IntentQueue& intents,
                          const AgentSnapshot& snap,
                          const SettingsSheetState& state,
                          float x,
@@ -1287,18 +1281,16 @@ void render_page_storage(UiCtx& ctx,
       "Reindex workspace",
       "Rescan workspace files, local DB sizes, and usage telemetry",
       126.0F,
-      [&ctx, &bridge, toast = ctx.on_show_toast](Rect r) {
+      [&ctx, &intents](Rect r) {
         draw_button(
             ctx,
             Rect{r.x + r.w - 118.0F, r.center_y() - 15.0F, 118.0F, 30.0F},
             "Reindex",
             ButtonVariant::secondary,
-            [&bridge, toast]() {
-              bridge.refresh_workspace_files();
-              bridge.refresh_usage();
-              if (toast) {
-                toast("Workspace reindexed");
-              }
+            [&intents]() {
+              intents.push(RefreshWorkspaceFilesIntent{});
+              intents.push(RefreshUsageIntent{});
+              intents.push(ShowToastIntent{.text = "Workspace reindexed"});
             },
             IconKind::refresh);
       },
@@ -1556,7 +1548,7 @@ TextEditor* active_editor(SettingsSheetState& state, std::uint64_t focus_id) noe
 }
 
 void render_settings_sheet(UiCtx& ctx,
-                           AgentBridge& bridge,
+                           IntentQueue& intents,
                            const AgentSnapshot& snap,
                            SettingsSheetState& state,
                            md::MarkdownCache& md_cache,
@@ -1833,16 +1825,16 @@ void render_settings_sheet(UiCtx& ctx,
         render_page_providers(ctx, snap, state, col_x, y, col_w);
         break;
       case SettingsPage::models:
-        render_page_models(ctx, snap, state, cbs, col_x, y, col_w, model_anchor);
+        render_page_models(ctx, intents, snap, state, col_x, y, col_w, model_anchor);
         break;
       case SettingsPage::permissions:
-        render_page_permissions(ctx, bridge, snap, state, col_x, y, col_w);
+        render_page_permissions(ctx, intents, snap, state, col_x, y, col_w);
         break;
       case SettingsPage::memory:
-        render_page_memory(ctx, bridge, snap, state, cbs, col_x, y, col_w);
+        render_page_memory(ctx, intents, snap, state, cbs, col_x, y, col_w);
         break;
       case SettingsPage::storage:
-        render_page_storage(ctx, bridge, snap, state, col_x, y, col_w);
+        render_page_storage(ctx, intents, snap, state, col_x, y, col_w);
         break;
       case SettingsPage::shortcuts:
         render_page_shortcuts(ctx, state, col_x, y, col_w);
@@ -1879,13 +1871,12 @@ void render_settings_sheet(UiCtx& ctx,
         model_anchor,
         models,
         snap.settings.model_name,
-        [cb = cbs.on_set_model_and_effort, eff = snap.settings.reasoning_effort, toast = ctx.on_show_toast](std::string picked) {
-          if (cb) {
-            cb(picked, eff);
-          }
-          if (toast) {
-            toast(std::format("Model: {}", picked));
-          }
+        [&intents, eff = snap.settings.reasoning_effort](std::string picked) {
+          intents.push(SetModelAndEffortIntent{
+              .model = picked,
+              .effort = eff,
+              .toast_message = std::format("Model: {}", picked),
+          });
         },
         [&state]() { state.model_dropdown_open = false; },
         kModelSelectId);

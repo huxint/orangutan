@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <functional>
 
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -24,12 +24,11 @@ struct RoutinesViewState {
 
 /// Render the 2-column Automation Routines & Scheduled Reminders full-page view.
 void render_routines_view(UiCtx& ctx,
-                          AgentBridge& bridge,
+                          IntentQueue& intents,
                           const AgentSnapshot& snap,
                           Rect area,
                           RoutinesViewState& state,
-                          std::function<void(std::uint64_t)> on_set_focus,
-                          std::function<void()> on_after_run = {});
+                          std::function<void(std::uint64_t)> on_set_focus);
 
 /// Return the active TextEditor matching focus_id in the Routines view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(RoutinesViewState& state, std::uint64_t focus_id);

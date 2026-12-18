@@ -80,7 +80,7 @@ TextEditor* active_editor(ChatSidebarState& state, std::uint64_t focus_id) noexc
 }
 
 void render_chat_sidebar(UiCtx& ctx,
-                         AgentBridge& bridge,
+                         IntentQueue& intents,
                          const AgentSnapshot& snap,
                          Rect area,
                          ChatSidebarState& state,
@@ -139,11 +139,9 @@ void render_chat_sidebar(UiCtx& ctx,
       ctx,
       new_chat_btn,
       IconKind::new_chat,
-      [&bridge, &state, on_new = cbs.on_new_chat, on_after = cbs.on_after_select, toast = ctx.on_show_toast, busy = snap.busy]() {
+      [&intents, &state, on_new = cbs.on_new_chat, on_after = cbs.on_after_select, busy = snap.busy]() {
         if (busy) {
-          if (toast) {
-            toast("Finish or stop the current turn first");
-          }
+          intents.push(ShowToastIntent{.text = "Finish or stop the current turn first"});
           return;
         }
         state.creating_channel = false;
@@ -151,7 +149,7 @@ void render_chat_sidebar(UiCtx& ctx,
         if (on_new) {
           on_new();
         } else {
-          static_cast<void>(bridge.new_conversation());
+          intents.push(NewConversationIntent{});
           if (on_after) {
             on_after();
           }
@@ -305,7 +303,7 @@ void render_chat_sidebar(UiCtx& ctx,
   constexpr float kTitleTimeGap = 6.0F;
   const Color selected_bg = lerp_color(sidebar_bg, th.dark ? th.panel : th.surface, th.dark ? 0.92F : 0.85F);
 
-  auto draw_conv_row = [&ctx, &bridge, &snap, &th, &state, &cbs, &list_vp, sidebar_bg, selected_bg](
+  auto draw_conv_row = [&ctx, &intents, &snap, &th, &state, &cbs, &list_vp, sidebar_bg, selected_bg](
                            const ConversationSummary& conv,
                            float ry) {
     if (ry + kRowH < list_vp.y - 8.0F || ry > list_vp.y + list_vp.h + 8.0F) {
@@ -378,10 +376,14 @@ void render_chat_sidebar(UiCtx& ctx,
     if (!is_renaming) {
       ctx.add_hit(
           row,
-          [&bridge, &state, after = cbs.on_after_select, cid = conv.id, avatar = conv.avatar_companion, kind = conv.kind]() {
+          [&intents,
+           &state,
+           after = cbs.on_after_select,
+           cid = conv.id,
+           avatar = conv.avatar_companion,
+           kind = conv.kind]() {
             state.renaming_conv_id.clear();
-            bridge.select_conversation(cid);
-            bridge.mark_conversation_read(cid);
+            intents.push(SelectConversationIntent{.conversation_id = cid, .mark_read = true});
             if (kind == ConversationKind::employee_dm && avatar.has_value()) {
               state.pet_bounces[companion_slot(*avatar)] = 0.75F;
             }
@@ -413,11 +415,14 @@ void render_chat_sidebar(UiCtx& ctx,
           ctx,
           Rect{right_edge - 20.0F, row.y + 6.0F, 20.0F, 20.0F},
           IconKind::check,
-          [&bridge, &state, commit = cbs.on_commit_rename]() {
+          [&intents, &state, commit = cbs.on_commit_rename]() {
             if (commit) {
               commit();
             } else {
-              bridge.rename_conversation(state.renaming_conv_id, trim_copy(state.rename_editor.text()));
+              intents.push(RenameConversationIntent{
+                  .conversation_id = state.renaming_conv_id,
+                  .title = trim_copy(state.rename_editor.text()),
+              });
               state.renaming_conv_id.clear();
             }
           },
@@ -474,12 +479,7 @@ void render_chat_sidebar(UiCtx& ctx,
               ctx,
               Rect{ax, ay, kActBtn, kActBtn},
               IconKind::pin,
-              [&bridge, cid = conv.id, pinned_now = conv.pinned, toast = ctx.on_show_toast]() {
-                bridge.toggle_pin_conversation(cid);
-                if (toast) {
-                  toast(pinned_now ? "Unpinned chat" : "Pinned chat");
-                }
-              },
+              [&intents, cid = conv.id]() { intents.push(TogglePinConversationIntent{.conversation_id = cid}); },
               conv.pinned ? "Unpin" : "Pin to top",
               conv.pinned,
               11.0F,
@@ -510,11 +510,8 @@ void render_chat_sidebar(UiCtx& ctx,
                 ctx,
                 Rect{ax, ay, kActBtn, kActBtn},
                 IconKind::trash,
-                [&bridge, cid = conv.id, title = conv.title, toast = ctx.on_show_toast]() {
-                  bridge.delete_conversation(cid);
-                  if (toast) {
-                    toast(std::format("Deleted {}", title));
-                  }
+                [&intents, cid = conv.id, title = conv.title]() {
+                  intents.push(DeleteConversationIntent{.conversation_id = cid, .title = title});
                 },
                 "Delete",
                 false,

@@ -409,7 +409,7 @@ void draw_bucket_popover(UiCtx& ctx,
 }  // namespace
 
 void render_usage_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       IntentQueue& intents,
                        const AgentSnapshot& snap,
                        Rect area,
                        UsageViewState& state,
@@ -499,12 +499,7 @@ void render_usage_view(UiCtx& ctx,
         ctx,
         Rect{refresh_x, ctrl_y, refresh_w, kCtrlH},
         IconKind::refresh,
-        [&bridge, toast_fn = ctx.on_show_toast]() {
-          bridge.refresh_usage();
-          if (toast_fn) {
-            toast_fn("Usage refreshed");
-          }
-        },
+        [&intents]() { intents.push(RefreshUsageIntent{.announce = true}); },
         "Refresh usage",
         false,
         14.0F,
@@ -517,12 +512,7 @@ void render_usage_view(UiCtx& ctx,
         Rect{refresh_x, ctrl_y, refresh_w, kCtrlH},
         "Refresh",
         ButtonVariant::secondary,
-        [&bridge, toast_fn = ctx.on_show_toast]() {
-          bridge.refresh_usage();
-          if (toast_fn) {
-            toast_fn("Usage refreshed");
-          }
-        },
+        [&intents]() { intents.push(RefreshUsageIntent{.announce = true}); },
         IconKind::refresh);
   }
 

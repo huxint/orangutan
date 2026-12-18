@@ -862,7 +862,7 @@ float measure_parallel_run_card(FontAtlas& atlas,
 }
 
 float render_parallel_run_card(UiCtx& ctx,
-                               AgentBridge& bridge,
+                               IntentQueue& intents,
                                const ParallelRunView& run,
                                ParallelRunUiState& ui_state,
                                Rect area,
@@ -1176,12 +1176,9 @@ float render_parallel_run_card(UiCtx& ctx,
                   "Deny",
                   false,
                   widget_id("prun.deny", appr_seed),
-                  [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
+                  [&intents, &ui_state, id = appr.id, target = appr.target]() {
                     ui_state.replay_active = false;
-                    bridge.resolve_approval(id, false);
-                    if (toast_cb) {
-                      toast_cb(target.empty() ? std::string{"Action denied"} : std::format("Denied {}", target));
-                    }
+                    intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false, .target = target});
                   },
                   steps_interactive);
 
@@ -1191,12 +1188,9 @@ float render_parallel_run_card(UiCtx& ctx,
                   "Approve",
                   true,
                   widget_id("prun.approve", appr_seed),
-                  [&bridge, &ui_state, id = appr.id, target = appr.target, toast_cb = ctx.on_show_toast]() {
+                  [&intents, &ui_state, id = appr.id, target = appr.target]() {
                     ui_state.replay_active = false;
-                    bridge.resolve_approval(id, true);
-                    if (toast_cb) {
-                      toast_cb(target.empty() ? std::string{"Action approved"} : std::format("Approved {}", target));
-                    }
+                    intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true, .target = target});
                   },
                   steps_interactive);
             } else {

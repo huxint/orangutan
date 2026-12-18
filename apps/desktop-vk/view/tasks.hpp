@@ -6,7 +6,7 @@
 #include <unordered_map>
 
 #include "doc/markdown_render.hpp"
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -29,7 +29,7 @@ struct TasksViewState {
 
 /// Render the split-pane Multi-Agent Tasks & Coding Threads board with approval guard and Markdown detail.
 void render_tasks_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       IntentQueue& intents,
                        const AgentSnapshot& snap,
                        Rect area,
                        TasksViewState& state,

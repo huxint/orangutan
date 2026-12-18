@@ -11,6 +11,7 @@
 #include "doc/markdown_render.hpp"
 #include "gfx/vk_renderer.hpp"
 #include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/prefs.hpp"
 #include "model/types.hpp"
 #include "text/font_atlas.hpp"
@@ -203,6 +204,8 @@ private:
   void submit_new_channel();
   void copy_latest_assistant_message();
   void scroll_active_view_page(float pages);
+  void dispatch(const DesktopIntent& intent);
+  void drain_intents();
 
   void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
@@ -212,6 +215,7 @@ private:
   void sync_effective_theme() noexcept;
 
   AgentBridge& bridge_;
+  IntentQueue intent_queue_{};
   Theme light_{light_theme()};
   Theme dark_{dark_theme()};
   Theme active_theme_{light_theme()};

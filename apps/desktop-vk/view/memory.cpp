@@ -70,7 +70,7 @@ TextEditor* active_editor(MemoryViewState& state, std::uint64_t focus_id) {
 }
 
 void render_memory_view(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         Rect area,
                         MemoryViewState& state,
@@ -345,7 +345,7 @@ void render_memory_view(UiCtx& ctx,
           Rect{doc_x + doc_w - 92.0F, ry, 92.0F, 30.0F},
           "Save",
           ButtonVariant::primary,
-          [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+          [&intents, &state]() {
             const std::string title = trim_copy(state.title_editor.text());
             const std::string body = trim_copy(state.body_editor.text());
             if (title.empty()) {
@@ -353,18 +353,26 @@ void render_memory_view(UiCtx& ctx,
             }
             const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
             if (!state.editing_note_id.empty()) {
-              bridge.update_memory_note(state.editing_note_id, title, body, scope, state.editing_original_scope);
+              intents.push(UpdateMemoryNoteIntent{
+                  .id = state.editing_note_id,
+                  .title = title,
+                  .body = body,
+                  .scope = scope,
+                  .old_scope = state.editing_original_scope,
+              });
             } else {
-              bridge.add_memory_note(title, body, scope);
+              intents.push(AddMemoryNoteIntent{
+                  .title = title,
+                  .body = body,
+                  .scope = scope,
+                  .toast_message = "Note saved",
+              });
             }
             state.title_editor.clear();
             state.body_editor.clear();
             state.editing_note_id.clear();
             state.editing_original_scope.clear();
             state.creating_note = false;
-            if (toast_fn) {
-              toast_fn("Note saved");
-            }
           },
           IconKind::check,
           can_save);
@@ -411,13 +419,10 @@ void render_memory_view(UiCtx& ctx,
           ctx,
           Rect{col_right - 26.0F, act_y, 26.0F, 26.0F},
           IconKind::trash,
-          [&bridge, &state, id = note.id, scope = note.scope, toast_fn = ctx.on_show_toast]() {
-            bridge.delete_memory_note(id, scope);
+          [&intents, &state, id = note.id, scope = note.scope]() {
+            intents.push(DeleteMemoryNoteIntent{.id = id, .scope = scope});
             if (state.selected_note_id == id) {
               state.selected_note_id.clear();
-            }
-            if (toast_fn) {
-              toast_fn("Note deleted");
             }
           },
           "Delete",

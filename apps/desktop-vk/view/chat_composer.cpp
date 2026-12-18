@@ -83,12 +83,6 @@ constexpr float kComposerSingleLineH = 44.0F;
   }
 }
 
-void trigger_toast(const std::function<void(std::string)>& toast_cb, std::string text) {
-  if (toast_cb) {
-    toast_cb(std::move(text));
-  }
-}
-
 struct ActiveModelSpec {
   std::string model{};
   ReasoningEffort effort{ReasoningEffort::high};
@@ -141,7 +135,7 @@ struct ActiveModelSpec {
 }
 
 void draw_approval_banner(UiCtx& ctx,
-                          AgentBridge& bridge,
+                          IntentQueue& intents,
                           const PendingApprovalView& appr,
                           ChatViewState& state,
                           const ChatCallbacks& cbs,
@@ -230,26 +224,19 @@ void draw_approval_banner(UiCtx& ctx,
     }
   }
 
-  draw_button(ctx,
-              Rect{deny_x, btn_y, kDenyW, kBtnH},
-              "Deny",
-              ButtonVariant::secondary,
-              [&bridge, id = appr.id, toast_cb = ctx.on_show_toast]() {
-                bridge.resolve_approval(id, false);
-                trigger_toast(toast_cb, "Action denied");
-              });
+  draw_button(ctx, Rect{deny_x, btn_y, kDenyW, kBtnH}, "Deny", ButtonVariant::secondary, [&intents, id = appr.id]() {
+    intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false});
+  });
 
   draw_button(ctx,
               Rect{approve_x, btn_y, kApproveW, kBtnH},
               "Approve",
               ButtonVariant::primary,
-              [&bridge, id = appr.id, toast_cb = ctx.on_show_toast]() {
-                bridge.resolve_approval(id, true);
-                trigger_toast(toast_cb, "Action approved");
-              });
+              [&intents, id = appr.id]() { intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true}); });
 }
 
 void draw_quick_prompt_popover(UiCtx& ctx,
+                               IntentQueue& intents,
                                const AgentSnapshot& snap,
                                ChatViewState& state,
                                const ChatCallbacks& cbs,
@@ -393,11 +380,11 @@ void draw_quick_prompt_popover(UiCtx& ctx,
       if (interactive) {
         ctx.add_hit(
             row,
-            [&state, rel = entry.rel_path, toast = ctx.on_show_toast]() {
+            [&intents, &state, rel = entry.rel_path]() {
               if (const auto it = std::ranges::find(state.attached_files, rel); it != state.attached_files.end()) {
                 state.attached_files.erase(it);
               } else if (state.attached_files.size() >= 4U) {
-                trigger_toast(toast, "Up to 4 files can be attached per turn");
+                intents.push(ShowToastIntent{.text = "Up to 4 files can be attached per turn"});
               } else {
                 state.attached_files.push_back(rel);
               }
@@ -412,7 +399,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
 }
 
 void draw_composer_model_popover(UiCtx& ctx,
-                                 AgentBridge& bridge,
+                                 IntentQueue& intents,
                                  const AgentSnapshot& snap,
                                  ChatViewState& state,
                                  const ChatCallbacks& cbs,
@@ -468,17 +455,24 @@ void draw_composer_model_popover(UiCtx& ctx,
   ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, model_hdr, type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
-  const auto apply_model_effort = [&bridge, dm = active_spec.dm_companion, cb = cbs.on_set_model_and_effort](
-                                      std::string model,
-                                      ReasoningEffort eff) {
-    if (dm.has_value()) {
-      bridge.update_agent_config(*dm, std::move(model), eff, {});
-    } else if (cb) {
-      cb(std::move(model), eff);
-    } else {
-      bridge.set_model_and_effort(std::move(model), eff);
-    }
-  };
+  const auto apply_model_effort =
+      [&intents, dm = active_spec.dm_companion](std::string model, ReasoningEffort eff, std::string toast_msg) {
+        if (dm.has_value()) {
+          intents.push(UpdateAgentConfigIntent{
+              .companion = *dm,
+              .model = std::move(model),
+              .effort = eff,
+              .handbook = {},
+              .toast_message = std::move(toast_msg),
+          });
+        } else {
+          intents.push(SetModelAndEffortIntent{
+              .model = std::move(model),
+              .effort = eff,
+              .toast_message = std::move(toast_msg),
+          });
+        }
+      };
 
   const float row_r = concentric_radius(kPopR, 6.0F);
   for (std::size_t i = 0U; i < models.size() && y + kRowH <= box.y + 27.0F + list_h + 1.0F; ++i) {
@@ -508,10 +502,9 @@ void draw_composer_model_popover(UiCtx& ctx,
     if (interactive) {
       ctx.add_hit(
           row,
-          [apply_model_effort, &state, m, eff = active_spec.effort, toast = ctx.on_show_toast]() {
-            apply_model_effort(m, eff);
+          [apply_model_effort, &state, m, eff = active_spec.effort]() {
+            apply_model_effort(m, eff, std::format("Model: {}", m));
             state.model_menu_open = false;
-            trigger_toast(toast, std::format("Model: {}", m));
           },
           CursorKind::pointer);
     }
@@ -528,10 +521,9 @@ void draw_composer_model_popover(UiCtx& ctx,
       Rect{box.x + 10.0F, y, box.w - 20.0F, 26.0F},
       kEffortLabels,
       effort_to_idx(active_spec.effort),
-      [apply_model_effort, model = active_spec.model, toast = ctx.on_show_toast](int idx) {
+      [apply_model_effort, model = active_spec.model](int idx) {
         const ReasoningEffort eff = idx_to_effort(idx);
-        apply_model_effort(model, eff);
-        trigger_toast(toast, std::format("Effort: {}", effort_short_label(eff)));
+        apply_model_effort(model, eff, std::format("Effort: {}", effort_short_label(eff)));
       },
       type::meta,
       widget_id("chat.composer.effort"));
@@ -623,7 +615,7 @@ ChatBottomLayout measure_chat_bottom_stack(UiCtx& ctx,
 }
 
 void render_chat_bottom_chrome(UiCtx& ctx,
-                               AgentBridge& bridge,
+                               IntentQueue& intents,
                                const AgentSnapshot& snap,
                                ChatViewState& state,
                                const ChatCallbacks& cbs,
@@ -711,7 +703,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
 
   // 2. Interactive Permission Approval Banner (when pending)
   if (layout.approval_rect.has_value() && snap.pending_approval.has_value()) {
-    draw_approval_banner(ctx, bridge, *snap.pending_approval, state, cbs, *layout.approval_rect);
+    draw_approval_banner(ctx, intents, *snap.pending_approval, state, cbs, *layout.approval_rect);
   }
 
   // 3. Borderless Tonal Composer Capsule (focus ring appears only when focused)
@@ -946,10 +938,9 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     }
     ctx.add_hit(
         send_btn,
-        [&bridge, &state, toast_cb = ctx.on_show_toast]() {
+        [&intents, &state]() {
           converge_chat_reveals(state);
-          bridge.stop_active_turn();
-          trigger_toast(toast_cb, "Stopping active turn…");
+          intents.push(StopActiveTurnIntent{});
         },
         CursorKind::pointer);
   } else {
@@ -972,9 +963,11 @@ void render_chat_bottom_chrome(UiCtx& ctx,
       }
       ctx.add_hit(
           send_btn,
-          [&bridge, &state, show_toast = ctx.on_show_toast]() {
-            if (!submit_chat_composer(bridge, state) && show_toast) {
-              show_toast("Wait for the current response to finish");
+          [&intents, &state, busy = snap.busy]() {
+            if (auto intent = take_chat_composer_submission(state, busy)) {
+              intents.push(std::move(*intent));
+            } else if (busy) {
+              intents.push(ShowToastIntent{.text = "Wait for the current response to finish"});
             }
           },
           CursorKind::pointer);
@@ -985,13 +978,13 @@ void render_chat_bottom_chrome(UiCtx& ctx,
   const float qp_open_t =
       std::clamp(ctx.spring(kQuickPromptOpenId, state.quick_prompt_menu_open ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
   if (state.quick_prompt_menu_open || qp_open_t > 0.005F) {
-    draw_quick_prompt_popover(ctx, snap, state, cbs, plus_btn, area, qp_open_t);
+    draw_quick_prompt_popover(ctx, intents, snap, state, cbs, plus_btn, area, qp_open_t);
   }
   const bool model_menu_active = state.model_menu_open && model_chip_rect.w > 0.0F;
   const float mm_open_t =
       std::clamp(ctx.spring(kModelMenuOpenId, model_menu_active ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
   if ((model_menu_active || mm_open_t > 0.005F) && model_chip_rect.w > 0.0F) {
-    draw_composer_model_popover(ctx, bridge, snap, state, cbs, model_chip_rect, area, mm_open_t);
+    draw_composer_model_popover(ctx, intents, snap, state, cbs, model_chip_rect, area, mm_open_t);
   }
 }
 

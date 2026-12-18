@@ -3,12 +3,12 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
 #include "doc/markdown_ast.hpp"
 #include "doc/markdown_render.hpp"
-#include "model/agent_bridge.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -32,7 +32,7 @@ struct FilesViewState {
 
 /// Render the 2-pane Workspace Files Explorer with live Markdown and syntax-highlighted code preview.
 void render_files_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       const std::function<std::string(std::string_view)>& read_file,
                        const AgentSnapshot& snap,
                        Rect area,
                        FilesViewState& state,

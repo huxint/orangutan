@@ -8,7 +8,7 @@
 
 #include "doc/markdown_render.hpp"
 #include "gfx/vk_renderer.hpp"
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/prefs.hpp"
 #include "model/settings_registry.hpp"
 #include "model/types.hpp"
@@ -45,8 +45,6 @@ struct SettingsSheetCallbacks {
   std::function<void(bool)> on_set_code_line_numbers{};
   std::function<void(bool)> on_set_collapse_long_code{};
   std::function<void(MessageDetails)> on_set_message_details{};
-  std::function<void(std::string, ReasoningEffort)> on_set_model_and_effort{};
-  std::function<void(std::uint64_t)> on_set_context_budget{};
   std::function<void()> on_open_memory_view{};
 
   DesktopPreferences prefs{};
@@ -57,7 +55,7 @@ struct SettingsSheetCallbacks {
 
 /// Render the spring-animated modal Settings overlay sheet (3 groups × 9 pages + cross-page search).
 void render_settings_sheet(UiCtx& ctx,
-                           AgentBridge& bridge,
+                           IntentQueue& intents,
                            const AgentSnapshot& snap,
                            SettingsSheetState& state,
                            md::MarkdownCache& md_cache,

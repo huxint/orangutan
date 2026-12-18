@@ -4,7 +4,7 @@
 #include <functional>
 #include <optional>
 
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -26,7 +26,7 @@ struct AgentsViewState {
 
 /// Render the full-page Agents Team Studio (animated 2D mascots, status, inline configuration).
 void render_agents_view(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         Rect area,
                         AgentsViewState& state,

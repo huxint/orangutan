@@ -5,7 +5,7 @@
 #include <string>
 
 #include "doc/markdown_render.hpp"
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -31,7 +31,7 @@ struct MemoryViewState {
 
 /// Render the full-page SQLite FTS5 Memory & Handbook notes view.
 void render_memory_view(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         Rect area,
                         MemoryViewState& state,

@@ -4,7 +4,7 @@
 #include <string>
 #include <unordered_map>
 
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "text/font_atlas.hpp"
 #include "ui/primitives.hpp"
@@ -32,7 +32,7 @@ void step_parallel_run_ui(ParallelRunUiState& state, const ParallelRunView& run,
 
 /// Renders the nested dual-layer parallel run execution tree card and returns its rendered height.
 float render_parallel_run_card(UiCtx& ctx,
-                               AgentBridge& bridge,
+                               IntentQueue& intents,
                                const ParallelRunView& run,
                                ParallelRunUiState& ui_state,
                                Rect area,

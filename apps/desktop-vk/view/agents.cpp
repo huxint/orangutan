@@ -150,7 +150,7 @@ TextEditor* active_editor(AgentsViewState& state, std::uint64_t focus_id) {
 }
 
 void render_agents_view(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         Rect area,
                         AgentsViewState& state,
@@ -478,16 +478,12 @@ void render_agents_view(UiCtx& ctx,
             },
             IconKind::chat);
         if (!is_lead) {
-          draw_button(ctx,
-                      Rect{msg_x - 8.0F - kLeadBtnW, act_y, kLeadBtnW, kActBtnH},
-                      "Set lead",
-                      ButtonVariant::ghost,
-                      [&bridge, cid = sel.id, name = display_name, toast_fn = ctx.on_show_toast]() {
-                        bridge.set_lead_companion(cid);
-                        if (toast_fn) {
-                          toast_fn(std::format("{} is now lead", name));
-                        }
-                      });
+          draw_button(
+              ctx,
+              Rect{msg_x - 8.0F - kLeadBtnW, act_y, kLeadBtnW, kActBtnH},
+              "Set lead",
+              ButtonVariant::ghost,
+              [&intents, cid = sel.id]() { intents.push(SetLeadCompanionIntent{.companion = cid, .announce = true}); });
         }
       }
 
@@ -533,16 +529,12 @@ void render_agents_view(UiCtx& ctx,
             },
             IconKind::chat);
         if (!is_lead) {
-          draw_button(ctx,
-                      Rect{ix + kMsgBtnW + 8.0F, iy, kLeadBtnW, kActBtnH},
-                      "Set lead",
-                      ButtonVariant::ghost,
-                      [&bridge, cid = sel.id, name = display_name, toast_fn = ctx.on_show_toast]() {
-                        bridge.set_lead_companion(cid);
-                        if (toast_fn) {
-                          toast_fn(std::format("{} is now lead", name));
-                        }
-                      });
+          draw_button(
+              ctx,
+              Rect{ix + kMsgBtnW + 8.0F, iy, kLeadBtnW, kActBtnH},
+              "Set lead",
+              ButtonVariant::ghost,
+              [&intents, cid = sel.id]() { intents.push(SetLeadCompanionIntent{.companion = cid, .announce = true}); });
         }
         iy += kActBtnH;
       }
@@ -655,15 +647,15 @@ void render_agents_view(UiCtx& ctx,
           Rect{ix + content_w - save_w, iy, save_w, kSaveH},
           "Save",
           ButtonVariant::primary,
-          [&bridge, &state, cid = sel.id, chosen_model, name = display_name, toast_fn = ctx.on_show_toast]() {
-            bridge.update_agent_config(cid,
-                                       chosen_model,
-                                       state.editing_effort,
-                                       trim_copy(state.handbook_editor.text()));
+          [&intents, &state, cid = sel.id, chosen_model, name = display_name]() {
+            intents.push(UpdateAgentConfigIntent{
+                .companion = cid,
+                .model = chosen_model,
+                .effort = state.editing_effort,
+                .handbook = trim_copy(state.handbook_editor.text()),
+                .toast_message = std::format("Saved {}", name),
+            });
             state.editing_agent = cid;
-            if (toast_fn) {
-              toast_fn(std::format("Saved {}", name));
-            }
           },
           IconKind::check);
       if (is_dirty) {

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "app/dispatcher.hpp"
 #include "ui/widgets.hpp"
 #include "view/draw.hpp"
 
@@ -424,8 +425,7 @@ CommandPaletteCallbacks DesktopApp::make_palette_callbacks() {
       .on_new_chat = [this]() { start_new_chat(); },
       .on_select_conversation =
           [this](const std::string& cid) {
-            bridge_.select_conversation(cid);
-            bridge_.mark_conversation_read(cid);
+            dispatch(SelectConversationIntent{.conversation_id = cid, .mark_read = true});
             set_view(NavView::chat);
             active_focus_id_ = kChatComposerFocusId;
           },
@@ -565,20 +565,33 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
   return nullptr;
 }
 
-void DesktopApp::start_new_chat() {
-  if (bridge_.snapshot()->busy) {
-    show_toast("Finish or stop the current turn first");
-    return;
+void DesktopApp::dispatch(const DesktopIntent& intent) {
+  DispatchContext dctx{
+      .bridge = bridge_,
+      .prefs = prefs_,
+      .mark_prefs_dirty = [this]() { mark_prefs_dirty(); },
+      .show_toast = [this](std::string msg) { show_toast(std::move(msg)); },
+      .set_view = [this](NavView v) { set_view(v); },
+      .set_focus = [this](std::uint64_t fid) { set_focus(fid); },
+      .converge_chat_reveals = [this]() { converge_chat_reveals(chat_state_); },
+  };
+  dispatch_intent(intent, dctx);
+}
+
+void DesktopApp::drain_intents() {
+  const auto pending = intent_queue_.take();
+  for (const auto& intent : pending) {
+    dispatch(intent);
   }
+  if (!pending.empty()) {
+    last_frame_demand_ = FrameDemand::active;
+  }
+}
+
+void DesktopApp::start_new_chat() {
   sidebar_state_.creating_channel = false;
   sidebar_state_.renaming_conv_id.clear();
-  const std::string id = bridge_.new_conversation();
-  if (id.empty()) {
-    return;
-  }
-  set_view(NavView::chat);
-  active_focus_id_ = kChatComposerFocusId;
-  show_toast("New chat");
+  dispatch(NewConversationIntent{});
 }
 
 void DesktopApp::commit_sidebar_rename() {
@@ -587,8 +600,7 @@ void DesktopApp::commit_sidebar_rename() {
   }
   const std::string next_title = trim_copy(sidebar_state_.rename_editor.text());
   if (!next_title.empty()) {
-    bridge_.rename_conversation(sidebar_state_.renaming_conv_id, next_title);
-    show_toast("Renamed chat");
+    dispatch(RenameConversationIntent{.conversation_id = sidebar_state_.renaming_conv_id, .title = next_title});
   }
   sidebar_state_.renaming_conv_id.clear();
   sidebar_state_.rename_editor.clear();
@@ -620,15 +632,9 @@ void DesktopApp::submit_new_channel() {
   if (members.empty()) {
     members = {CompanionId::oran, CompanionId::scout, CompanionId::fern};
   }
-  const std::string created_id = bridge_.create_channel(title, std::move(members));
-  if (!created_id.empty()) {
-    bridge_.select_conversation(created_id);
-    bridge_.mark_conversation_read(created_id);
-  }
+  dispatch(CreateChannelIntent{.title = std::move(title), .members = std::move(members)});
   sidebar_state_.new_channel_editor.clear();
   sidebar_state_.creating_channel = false;
-  active_focus_id_ = kChatComposerFocusId;
-  show_toast(std::format("Created channel {}", title));
 }
 
 void DesktopApp::copy_latest_assistant_message() {
@@ -998,9 +1004,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         return;
       }
       if (bridge_.snapshot()->busy) {
-        converge_chat_reveals(chat_state_);
-        bridge_.stop_active_turn();
-        show_toast("Stopping active turn…");
+        dispatch(StopActiveTurnIntent{});
       }
       return;
     }
@@ -1138,8 +1142,13 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         const bool should_send = (prefs_.send_key == SendKey::ctrl_enter) ? ev.ctrl : !ev.shift;
         if (!should_send) {
           ed->insert_newline();
-        } else if (!submit_chat_composer(bridge_, chat_state_) && bridge_.snapshot()->busy) {
-          show_toast("Wait for the current response to finish");
+        } else {
+          const bool busy = bridge_.snapshot()->busy;
+          if (auto intent = take_chat_composer_submission(chat_state_, busy)) {
+            dispatch(*intent);
+          } else if (busy && !trim_copy(chat_state_.composer.text()).empty()) {
+            show_toast("Wait for the current response to finish");
+          }
         }
       } else if (active_focus_id_ == kSidebarNewChannelFocusId) {
         submit_new_channel();
@@ -1298,7 +1307,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
     if (gliding) {
       ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * sidebar_open_t));
     }
-    render_chat_sidebar(ctx, bridge_, snap, full_sidebar, sidebar_state_, sidebar_cbs);
+    render_chat_sidebar(ctx, intent_queue_, snap, full_sidebar, sidebar_state_, sidebar_cbs);
     if (gliding) {
       ctx.dl.set_opacity(prev_op);
     }
@@ -1316,18 +1325,12 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .on_toggle_inspector = [this]() { toggle_inspector(); },
         .on_open_agent =
             [this](CompanionId cid) {
-              bridge_.select_agent_dm(cid);
+              dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = false});
               active_focus_id_ = kChatComposerFocusId;
             },
         .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
-        .on_set_model_and_effort =
-            [this](std::string model, ReasoningEffort eff) {
-              bridge_.set_model_and_effort(model, eff);
-              prefs_.default_model = std::move(model);
-              prefs_.reasoning_effort = effort_to_string(eff);
-              mark_prefs_dirty();
-            },
-        .on_open_model_settings = [this](std::string_view highlight_id) { open_settings(SettingsPage::models, highlight_id); },
+        .on_open_model_settings =
+            [this](std::string_view highlight_id) { open_settings(SettingsPage::models, highlight_id); },
         .show_sidebar_toggle = !docked_sidebar_target,
         .sidebar_open = eff_sidebar_open,
         .inspector_open = eff_inspector_open,
@@ -1339,7 +1342,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         .message_details = prefs_.message_details,
         .stable_chat_w = target_w.chat_w,
     };
-    render_chat_view(ctx, bridge_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
+    render_chat_view(ctx, intent_queue_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }
 
   auto make_inspector_callbacks = [this](bool is_drawer) -> InspectorCallbacks {
@@ -1357,7 +1360,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
             },
         .on_select_agent_dm =
             [this, is_drawer](CompanionId cid) {
-              bridge_.select_agent_dm(cid);
+              dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = false});
               if (is_drawer) {
                 active_drawer_ = OverlayDrawer::none;
               }
@@ -1396,7 +1399,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
       ctx.dl.set_opacity(prev_op * (0.45F + 0.55F * inspector_open_t));
     }
     draw_sheet(ctx, full_inspector, kSheetRadius);
-    render_inspector_view(ctx, bridge_, snap, full_inspector, inspector_state_, md_cache_, insp_cbs);
+    render_inspector_view(ctx, intent_queue_, snap, full_inspector, inspector_state_, md_cache_, insp_cbs);
     if (gliding) {
       ctx.dl.set_opacity(prev_op);
     }
@@ -1435,7 +1438,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
         ctx.add_hit(drawer_rect, {}, CursorKind::arrow);
       }
       ctx.push_clip(drawer_rect);
-      render_chat_sidebar(ctx, bridge_, snap, drawer_rect, sidebar_state_, sidebar_cbs);
+      render_chat_sidebar(ctx, intent_queue_, snap, drawer_rect, sidebar_state_, sidebar_cbs);
       ctx.pop_clip();
     } else if (rendered_drawer_ == OverlayDrawer::inspector) {
       const float dw = std::round(std::clamp(inspector_width_, 264.0F, std::max(264.0F, std::min(340.0F, canvas.w - 56.0F))));
@@ -1447,7 +1450,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
       }
       const InspectorCallbacks insp_cbs = make_inspector_callbacks(true);
       ctx.push_clip(drawer_rect);
-      render_inspector_view(ctx, bridge_, snap, drawer_rect, inspector_state_, md_cache_, insp_cbs);
+      render_inspector_view(ctx, intent_queue_, snap, drawer_rect, inspector_state_, md_cache_, insp_cbs);
       ctx.pop_clip();
     }
     ctx.pop_clip();
@@ -1569,29 +1572,20 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
   }
   if (on_routines) {
-    render_routines_view(
-        ctx,
-        bridge_,
-        snap,
-        body,
-        routines_state_,
-        [this](std::uint64_t fid) { set_focus(fid); },
-        [this]() {
-          set_view(NavView::chat);
-          active_focus_id_ = kChatComposerFocusId;
-        });
+    render_routines_view(ctx, intent_queue_, snap, body, routines_state_, [this](std::uint64_t fid) {
+      set_focus(fid);
+    });
   } else {
     render_tasks_view(
         ctx,
-        bridge_,
+        intent_queue_,
         snap,
         body,
         tasks_state_,
         md_cache_,
         [this](const std::string& conv_id) {
           if (!conv_id.empty()) {
-            bridge_.select_conversation(conv_id);
-            bridge_.mark_conversation_read(conv_id);
+            dispatch(SelectConversationIntent{.conversation_id = conv_id, .mark_read = true});
           }
           set_view(NavView::chat);
         },
@@ -1682,9 +1676,8 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
           refresh_btn,
           IconKind::refresh,
           [this]() {
-            bridge_.refresh_workspace_files();
+            intent_queue_.push(RefreshWorkspaceFilesIntent{.toast_message = "Workspace refreshed"});
             files_state_.cached_path.clear();
-            show_toast("Workspace refreshed");
           },
           "Refresh workspace",
           false,
@@ -1699,9 +1692,8 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
           "Refresh",
           ButtonVariant::secondary,
           [this]() {
-            bridge_.refresh_workspace_files();
+            intent_queue_.push(RefreshWorkspaceFilesIntent{.toast_message = "Workspace refreshed"});
             files_state_.cached_path.clear();
-            show_toast("Workspace refreshed");
           },
           IconKind::refresh);
     }
@@ -1734,13 +1726,13 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
   }
   if (on_memory) {
-    render_memory_view(ctx, bridge_, snap, body, memory_state_, md_cache_, [this](std::uint64_t fid) {
+    render_memory_view(ctx, intent_queue_, snap, body, memory_state_, md_cache_, [this](std::uint64_t fid) {
       set_focus(fid);
     });
   } else {
     render_files_view(
         ctx,
-        bridge_,
+        [this](std::string_view rel_path) { return bridge_.read_workspace_file(rel_path); },
         snap,
         body,
         files_state_,
@@ -1955,14 +1947,11 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       draw_sheet(ctx, page_sheet, kSheetRadius);
       render_agents_view(
           ctx,
-          bridge_,
+          intent_queue_,
           snap,
           page_sheet,
           agents_state_,
-          [this](CompanionId cid) {
-            bridge_.select_agent_dm(cid);
-            set_view(NavView::chat);
-          },
+          [this](CompanionId cid) { dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true}); },
           [this](std::uint64_t fid) { set_focus(fid); },
           [this]() { open_settings(SettingsPage::models, "default_model"); },
           [this](const std::string& tid) {
@@ -1972,9 +1961,8 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       break;
     case NavView::usage:
       draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_usage_view(ctx, bridge_, snap, page_sheet, usage_state_, [this](CompanionId cid) {
-        bridge_.select_agent_dm(cid);
-        set_view(NavView::chat);
+      render_usage_view(ctx, intent_queue_, snap, page_sheet, usage_state_, [this](CompanionId cid) {
+        dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true});
       });
       break;
     case NavView::tasks:
@@ -2054,19 +2042,6 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
               prefs_.message_details = mdm;
               mark_prefs_dirty();
             },
-        .on_set_model_and_effort =
-            [this](std::string model, ReasoningEffort eff) {
-              bridge_.set_model_and_effort(model, eff);
-              prefs_.default_model = std::move(model);
-              prefs_.reasoning_effort = effort_to_string(eff);
-              mark_prefs_dirty();
-            },
-        .on_set_context_budget =
-            [this](std::uint64_t budget) {
-              bridge_.set_context_budget(budget);
-              prefs_.context_budget = budget;
-              mark_prefs_dirty();
-            },
         .on_open_memory_view =
             [this]() {
               close_settings();
@@ -2077,7 +2052,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
         .renderer_info = renderer_info_,
         .recent_frame_times_ms = ft_samples,
     };
-    render_settings_sheet(ctx, bridge_, snap, settings_state_, md_cache_, settings_open_, settings_t, scbs);
+    render_settings_sheet(ctx, intent_queue_, snap, settings_state_, md_cache_, settings_open_, settings_t, scbs);
   }
 
   // Modal layer 2: Command Palette (Ctrl+K)
@@ -2124,7 +2099,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     text_selection_.clear();
   }
 
-  // Dispatch click on mouse release when not consumed by drag
+  // Dispatch click on mouse release when not consumed by drag, then drain emitted UI intents
   if (pending_mouse_released_) {
     text_selection_.press_tracking = false;
     if (!drag_started_during_press_ && active_drag_id_ == 0ULL) {
@@ -2134,6 +2109,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     drag_started_during_press_ = false;
     pending_mouse_released_ = false;
   }
+  drain_intents();
 
   pending_mouse_pressed_ = false;
   pending_double_click_ = false;

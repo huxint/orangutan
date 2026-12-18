@@ -240,12 +240,6 @@ struct AgentStatusInfo {
   return s;
 }
 
-void trigger_toast(const std::function<void(std::string)>& toast_cb, std::string msg) {
-  if (toast_cb) {
-    toast_cb(std::move(msg));
-  }
-}
-
 void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
                   const std::function<void(std::string)>& toast_cb,
                   const std::string& text,
@@ -253,7 +247,9 @@ void trigger_copy(const std::function<void(std::string_view)>& copy_cb,
   if (copy_cb) {
     copy_cb(text);
   }
-  trigger_toast(toast_cb, std::move(msg));
+  if (toast_cb) {
+    toast_cb(std::move(msg));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -474,7 +470,7 @@ constexpr float kCardFooterBtnH = 32.0F;
 }
 
 void draw_thread_card_row(UiCtx& ctx,
-                          AgentBridge& bridge,
+                          IntentQueue& intents,
                           const CodingThreadView& t,
                           InspectorViewState& state,
                           md::MarkdownCache& md_cache,
@@ -615,12 +611,11 @@ void draw_thread_card_row(UiCtx& ctx,
           settle_btn,
           "Mark settled",
           ButtonVariant::secondary,
-          [&bridge, &state, id = t.id, toast_cb = ctx.on_show_toast]() {
-            bridge.settle_coding_thread(id);
+          [&intents, &state, id = t.id]() {
+            intents.push(SettleCodingThreadIntent{.thread_id = id, .toast_message = "Thread marked settled"});
             if (state.selected_thread_id == id) {
               state.selected_thread_id.clear();
             }
-            trigger_toast(toast_cb, "Thread marked settled");
           },
           IconKind::check);
     }
@@ -628,7 +623,7 @@ void draw_thread_card_row(UiCtx& ctx,
 }
 
 void draw_threads_tab(UiCtx& ctx,
-                      AgentBridge& bridge,
+                      IntentQueue& intents,
                       const AgentSnapshot& snap,
                       const ThreadsLayout& layout,
                       InspectorViewState& state,
@@ -664,8 +659,16 @@ void draw_threads_tab(UiCtx& ctx,
       float ry = card.y + 4.0F;
       for (std::size_t i = 0U; i < layout.active.size(); ++i) {
         const float rh = layout.active_heights[i];
-        draw_thread_card_row(
-            ctx, bridge, *layout.active[i], state, md_cache, md_style, cbs, Rect{card.x, ry, card.w, rh}, true, i > 0U);
+        draw_thread_card_row(ctx,
+                             intents,
+                             *layout.active[i],
+                             state,
+                             md_cache,
+                             md_style,
+                             cbs,
+                             Rect{card.x, ry, card.w, rh},
+                             true,
+                             i > 0U);
         ry += rh;
       }
     }
@@ -783,8 +786,16 @@ void draw_threads_tab(UiCtx& ctx,
       float ry = card.y + 4.0F;
       for (std::size_t i = 0U; i < layout.visible_settled; ++i) {
         const float rh = layout.settled_heights[i];
-        draw_thread_card_row(
-            ctx, bridge, *layout.settled[i], state, md_cache, md_style, cbs, Rect{card.x, ry, card.w, rh}, false, i > 0U);
+        draw_thread_card_row(ctx,
+                             intents,
+                             *layout.settled[i],
+                             state,
+                             md_cache,
+                             md_style,
+                             cbs,
+                             Rect{card.x, ry, card.w, rh},
+                             false,
+                             i > 0U);
         ry += rh;
       }
       if (layout.settled.size() > kCollapsedSettledLimit) {
@@ -863,7 +874,7 @@ constexpr float kFileCardRowH = 33.0F;
 }
 
 void draw_context_tab(UiCtx& ctx,
-                      AgentBridge& bridge,
+                      IntentQueue& intents,
                       const AgentSnapshot& snap,
                       const ContextLayout& layout,
                       const InspectorCallbacks& cbs,
@@ -1099,10 +1110,7 @@ void draw_context_tab(UiCtx& ctx,
       ctx,
       Rect{x + content_w - 20.0F, cy, 20.0F, 20.0F},
       IconKind::refresh,
-      [&bridge, toast_cb = ctx.on_show_toast]() {
-        bridge.refresh_workspace_files();
-        trigger_toast(toast_cb, "Files refreshed");
-      },
+      [&intents]() { intents.push(RefreshWorkspaceFilesIntent{.toast_message = "Files refreshed"}); },
       "Refresh files",
       false,
       11.5F,
@@ -1248,7 +1256,7 @@ constexpr float kTeamCardRowH = 52.0F;
 }
 
 void draw_team_card_row(UiCtx& ctx,
-                        AgentBridge& bridge,
+                        IntentQueue& intents,
                         const AgentSnapshot& snap,
                         const AgentMemberState& a,
                         const InspectorCallbacks& cbs,
@@ -1301,10 +1309,7 @@ void draw_team_card_row(UiCtx& ctx,
                                    FontStyle::semibold);
     ctx.add_hit(
         set_lead_r,
-        [&bridge, id = a.id, name = a.name, toast_cb = ctx.on_show_toast]() {
-          bridge.set_lead_companion(id);
-          trigger_toast(toast_cb, std::format("{} is now lead", name));
-        },
+        [&intents, id = a.id]() { intents.push(SetLeadCompanionIntent{.companion = id, .announce = true}); },
         CursorKind::pointer);
     right_limit = set_lead_r.x - 6.0F;
   } else {
@@ -1356,7 +1361,7 @@ void draw_team_card_row(UiCtx& ctx,
 }
 
 void draw_team_tab(UiCtx& ctx,
-                   AgentBridge& bridge,
+                   IntentQueue& intents,
                    const AgentSnapshot& snap,
                    const TeamPartition& part,
                    const InspectorCallbacks& cbs,
@@ -1388,7 +1393,13 @@ void draw_team_tab(UiCtx& ctx,
   } else {
     float ry = room_card.y + 4.0F;
     for (std::size_t i = 0U; i < part.in_room.size(); ++i) {
-      draw_team_card_row(ctx, bridge, snap, *part.in_room[i], cbs, Rect{room_card.x, ry, room_card.w, kTeamCardRowH}, i > 0U);
+      draw_team_card_row(ctx,
+                         intents,
+                         snap,
+                         *part.in_room[i],
+                         cbs,
+                         Rect{room_card.x, ry, room_card.w, kTeamCardRowH},
+                         i > 0U);
       ry += kTeamCardRowH;
     }
   }
@@ -1404,7 +1415,13 @@ void draw_team_tab(UiCtx& ctx,
     draw_inspector_card(ctx, other_card);
     float ry = other_card.y + 4.0F;
     for (std::size_t i = 0U; i < part.others.size(); ++i) {
-      draw_team_card_row(ctx, bridge, snap, *part.others[i], cbs, Rect{other_card.x, ry, other_card.w, kTeamCardRowH}, i > 0U);
+      draw_team_card_row(ctx,
+                         intents,
+                         snap,
+                         *part.others[i],
+                         cbs,
+                         Rect{other_card.x, ry, other_card.w, kTeamCardRowH},
+                         i > 0U);
       ry += kTeamCardRowH;
     }
   }
@@ -1413,7 +1430,7 @@ void draw_team_tab(UiCtx& ctx,
 }  // namespace
 
 void render_inspector_view(UiCtx& ctx,
-                           AgentBridge& bridge,
+                           IntentQueue& intents,
                            const AgentSnapshot& snap,
                            Rect area,
                            InspectorViewState& state,
@@ -1532,11 +1549,11 @@ void render_inspector_view(UiCtx& ctx,
   const float start_y = body_rect.y + kPadTop + tab_dy - state.scroll.scroll_y;
 
   if (tab_idx == 0) {
-    draw_threads_tab(ctx, bridge, snap, threads_layout, state, md_cache, md_style, cbs, content_x, start_y, content_w);
+    draw_threads_tab(ctx, intents, snap, threads_layout, state, md_cache, md_style, cbs, content_x, start_y, content_w);
   } else if (tab_idx == 1) {
-    draw_context_tab(ctx, bridge, snap, context_layout, cbs, body_rect, content_x, start_y, content_w);
+    draw_context_tab(ctx, intents, snap, context_layout, cbs, body_rect, content_x, start_y, content_w);
   } else {
-    draw_team_tab(ctx, bridge, snap, team_layout, cbs, content_x, start_y, content_w);
+    draw_team_tab(ctx, intents, snap, team_layout, cbs, content_x, start_y, content_w);
   }
 
   ctx.dl.set_opacity(prev_tab_op);

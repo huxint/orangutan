@@ -3,12 +3,13 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "doc/markdown_render.hpp"
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/prefs.hpp"
 #include "model/types.hpp"
 #include "ui/primitives.hpp"
@@ -77,7 +78,6 @@ struct ChatCallbacks {
   std::function<void()> on_toggle_inspector{};
   std::function<void(CompanionId)> on_open_agent{};
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
-  std::function<void(std::string, ReasoningEffort)> on_set_model_and_effort{};
   std::function<void(std::string_view highlight_id)> on_open_model_settings{};
   bool show_sidebar_toggle{false};
   bool sidebar_open{true};
@@ -99,7 +99,7 @@ void detach_chat_reveals(ChatViewState& state) noexcept;
 
 /// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.
 void render_chat_view(UiCtx& ctx,
-                      AgentBridge& bridge,
+                      IntentQueue& intents,
                       const AgentSnapshot& snap,
                       Rect area,
                       ChatViewState& state,
@@ -109,7 +109,7 @@ void render_chat_view(UiCtx& ctx,
 /// Return the active TextEditor owned by ChatViewState matching focus_id, or nullptr.
 [[nodiscard]] TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept;
 
-/// Submit the current composer text (with optional quote-reply) and reset input state.
-bool submit_chat_composer(AgentBridge& bridge, ChatViewState& state);
+/// Build a `SendMessageIntent` from the current composer draft and clear input state, or `std::nullopt` if empty/busy.
+[[nodiscard]] std::optional<SendMessageIntent> take_chat_composer_submission(ChatViewState& state, bool busy);
 
 }  // namespace orangutan::vkui

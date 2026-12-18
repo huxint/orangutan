@@ -92,6 +92,8 @@ inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
 void populate_config_settings(const config::Config& cfg,
                               const provider::Route& active_route,
                               DesktopSettingsView& dst);
+[[nodiscard]] provider::Route
+resolve_route_for_model(const config::Config& cfg, provider::Route base, std::string_view model);
 
 }  // namespace bridge_detail
 
@@ -140,6 +142,18 @@ struct AgentBridge::Impl {
   std::string active_turn_thread_id;
   std::int64_t active_turn_start_ms{0};
   std::string showcase_stream_full_text;
+
+  struct InflightTool {
+    core::Time started_at{core::Time::epoch()};
+    std::string tool_name{};
+    std::string agent_key{};
+    std::string tool_entry_id{};
+    std::string trace_msg_id{};
+    std::string conv_id{};
+    std::string thread_id{};
+    std::size_t thread_step_index{std::string::npos};
+  };
+  std::vector<InflightTool> inflight_tools;
 
   struct ApprovalGate {
     std::shared_ptr<asio::steady_timer> timer;
@@ -522,10 +536,11 @@ struct AgentBridge::Impl {
                   const auto ts_label = bridge_detail::format_clock_12h(now);
                   StateWrite lock{*this};
                   const auto who = bridge_detail::companion_from_agent_key(tb->who.agent_key, state.lead_companion);
+                  const auto tool_entry_id = bridge_detail::make_id();
                   ++state.computer.total_tool_calls;
                   state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
                                                      ToolExecutionEntry{
-                                                         .id = bridge_detail::make_id(),
+                                                         .id = tool_entry_id,
                                                          .tool_name = tb->tool_name,
                                                          .target = target,
                                                          .status = "running",
@@ -543,13 +558,15 @@ struct AgentBridge::Impl {
                       a.current_task = std::format("{} · {}", tb->tool_name, target);
                     }
                   }
+                  std::string trace_msg_id;
                   if (!active_turn_conv_id.empty() && !active_turn_msg_id.empty()) {
+                    trace_msg_id = bridge_detail::make_id();
                     auto& msgs = conv_messages[active_turn_conv_id];
                     auto insert_pos =
                         std::ranges::find_if(msgs, [&](const ChatMessage& m) { return m.id == active_turn_msg_id; });
                     msgs.insert(insert_pos,
                                 ChatMessage{
-                                    .id = bridge_detail::make_id(),
+                                    .id = trace_msg_id,
                                     .is_user = false,
                                     .speaker = who,
                                     .text = {},
@@ -564,11 +581,13 @@ struct AgentBridge::Impl {
                       state.messages = msgs;
                     }
                   }
+                  std::size_t thread_step_index = std::string::npos;
                   if (!active_turn_thread_id.empty()) {
                     const float start_sec =
                         static_cast<float>(std::max<std::int64_t>(0, now - active_turn_start_ms)) / 1000.0F;
                     for (auto& th : state.coding_threads) {
                       if (th.id == active_turn_thread_id) {
+                        thread_step_index = th.trace_steps.size();
                         th.trace_steps.push_back(ParallelRunStep{
                             .label = std::format("{} · {}", tb->tool_name, target),
                             .status = RunStepStatus::running,
@@ -585,6 +604,16 @@ struct AgentBridge::Impl {
                       }
                     }
                   }
+                  inflight_tools.push_back(InflightTool{
+                      .started_at = tb->started_at,
+                      .tool_name = tb->tool_name,
+                      .agent_key = tb->who.agent_key,
+                      .tool_entry_id = tool_entry_id,
+                      .trace_msg_id = std::move(trace_msg_id),
+                      .conv_id = active_turn_conv_id,
+                      .thread_id = active_turn_thread_id,
+                      .thread_step_index = thread_step_index,
+                  });
                 }
                 co_return;
               }
@@ -602,9 +631,34 @@ struct AgentBridge::Impl {
                     const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, state.lead_companion);
                     const std::string status_str =
                         ta->succeeded ? "done" : (ta->error_kind == "permission_denied" ? "denied" : "error");
-                    auto it = std::ranges::find_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
-                      return e.tool_name == ta->tool_name && e.status == "running";
-                    });
+
+                    // Correlate with tool_before via (started_at, tool_name, agent_key) so concurrent
+                    // invocations of the same tool never misattribute durations or outputs.
+                    std::optional<InflightTool> matched;
+                    auto match_it = inflight_tools.end();
+                    if (ta->started_at != core::Time::epoch()) {
+                      match_it = std::ranges::find_if(inflight_tools, [&](const InflightTool& t) {
+                        return t.started_at == ta->started_at && t.tool_name == ta->tool_name &&
+                               t.agent_key == ta->who.agent_key;
+                      });
+                    }
+                    if (match_it == inflight_tools.end()) {
+                      match_it = std::ranges::find_if(inflight_tools, [&](const InflightTool& t) {
+                        return t.tool_name == ta->tool_name && t.agent_key == ta->who.agent_key;
+                      });
+                    }
+                    if (match_it != inflight_tools.end()) {
+                      matched = std::move(*match_it);
+                      inflight_tools.erase(match_it);
+                    }
+
+                    auto it = matched.has_value()
+                                  ? std::ranges::find_if(
+                                        state.computer.recent_tools,
+                                        [&](const ToolExecutionEntry& e) { return e.id == matched->tool_entry_id; })
+                                  : std::ranges::find_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
+                                      return e.tool_name == ta->tool_name && e.status == "running";
+                                    });
                     if (it != state.computer.recent_tools.end()) {
                       it->status = status_str;
                       it->duration_ms = dur_ms;
@@ -626,39 +680,61 @@ struct AgentBridge::Impl {
                       }
                     }
 
-                    if (!active_turn_conv_id.empty()) {
-                      auto& msgs = conv_messages[active_turn_conv_id];
-                      for (auto& m : std::views::reverse(msgs)) {
-                        if (m.kind == ChatItemKind::tool_trace && m.tool_name == ta->tool_name && m.status == "running") {
-                          m.status = status_str;
-                          m.streaming = false;
-                          m.latency_ms = dur_ms;
-                          m.tool_output = excerpt;
-                          break;
+                    const std::string& trace_conv =
+                        (matched && !matched->conv_id.empty()) ? matched->conv_id : active_turn_conv_id;
+                    if (!trace_conv.empty()) {
+                      auto& msgs = conv_messages[trace_conv];
+                      if (matched && !matched->trace_msg_id.empty()) {
+                        for (auto& m : std::views::reverse(msgs)) {
+                          if (m.id == matched->trace_msg_id) {
+                            m.status = status_str;
+                            m.streaming = false;
+                            m.latency_ms = dur_ms;
+                            m.tool_output = excerpt;
+                            break;
+                          }
+                        }
+                      } else {
+                        for (auto& m : std::views::reverse(msgs)) {
+                          if (m.kind == ChatItemKind::tool_trace && m.tool_name == ta->tool_name &&
+                              m.status == "running") {
+                            m.status = status_str;
+                            m.streaming = false;
+                            m.latency_ms = dur_ms;
+                            m.tool_output = excerpt;
+                            break;
+                          }
                         }
                       }
-                      if (state.active_conversation_id == active_turn_conv_id) {
+                      if (state.active_conversation_id == trace_conv) {
                         state.messages = msgs;
                       }
                     }
 
-                    if (!active_turn_thread_id.empty()) {
+                    const std::string& step_thread =
+                        (matched && !matched->thread_id.empty()) ? matched->thread_id : active_turn_thread_id;
+                    if (!step_thread.empty()) {
                       const float done_sec =
                           static_cast<float>(std::max<std::int64_t>(0, now - active_turn_start_ms)) / 1000.0F;
                       for (auto& th : state.coding_threads) {
-                        if (th.id == active_turn_thread_id) {
-                          for (auto& st : std::views::reverse(th.trace_steps)) {
-                            if (st.status == RunStepStatus::running) {
-                              st.status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed;
-                              st.done_offset_sec = std::max(st.start_offset_sec + 0.05F, done_sec);
-                              break;
+                        if (th.id == step_thread) {
+                          if (matched && matched->thread_step_index < th.trace_steps.size()) {
+                            auto& st = th.trace_steps[matched->thread_step_index];
+                            st.status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed;
+                            st.done_offset_sec = std::max(st.start_offset_sec + 0.05F, done_sec);
+                          } else {
+                            for (auto& st : std::views::reverse(th.trace_steps)) {
+                              if (st.status == RunStepStatus::running) {
+                                st.status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed;
+                                st.done_offset_sec = std::max(st.start_offset_sec + 0.05F, done_sec);
+                                break;
+                              }
                             }
                           }
                           break;
                         }
                       }
                     }
-
                   }
                 }
                 co_return;

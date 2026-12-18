@@ -107,7 +107,7 @@ TextEditor* active_editor(TasksViewState& state, std::uint64_t focus_id) {
 }
 
 void render_tasks_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       IntentQueue& intents,
                        const AgentSnapshot& snap,
                        Rect area,
                        TasksViewState& state,
@@ -275,17 +275,14 @@ void render_tasks_view(UiCtx& ctx,
           Rect{fx + form_inner_w - 82.0F, fy, 82.0F, 28.0F},
           "Create",
           ButtonVariant::primary,
-          [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+          [&intents, &state]() {
             const std::string title = trim_copy(state.new_task_title.text());
             if (title.empty()) {
               return;
             }
-            bridge.add_coding_thread(title, state.new_task_assignee);
+            intents.push(AddCodingThreadIntent{.title = title, .assignee = state.new_task_assignee});
             state.new_task_title.clear();
             state.creating_task = false;
-            if (toast_fn) {
-              toast_fn("Thread created");
-            }
           },
           IconKind::plus,
           can_create);
@@ -380,26 +377,18 @@ void render_tasks_view(UiCtx& ctx,
                                          FontStyle::medium,
                                          text_max_w,
                                          true);
-          draw_button(ctx,
-                      Rect{deny_x, btn_y, deny_w, kBtnH},
-                      "Deny",
-                      ButtonVariant::ghost,
-                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                        bridge.resolve_approval(id, false);
-                        if (toast_fn) {
-                          toast_fn("Denied");
-                        }
-                      });
-          draw_button(ctx,
-                      Rect{approve_x, btn_y, approve_w, kBtnH},
-                      "Approve",
-                      ButtonVariant::primary,
-                      [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                        bridge.resolve_approval(id, true);
-                        if (toast_fn) {
-                          toast_fn("Approved");
-                        }
-                      });
+          draw_button(
+              ctx,
+              Rect{deny_x, btn_y, deny_w, kBtnH},
+              "Deny",
+              ButtonVariant::ghost,
+              [&intents, id = appr.id]() { intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false}); });
+          draw_button(
+              ctx,
+              Rect{approve_x, btn_y, approve_w, kBtnH},
+              "Approve",
+              ButtonVariant::primary,
+              [&intents, id = appr.id]() { intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true}); });
         } else {
           ctx.dl.circle(ax + 4.0F, appr_row.y + 18.0F, 3.2F, th.amber);
           ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -420,43 +409,27 @@ void render_tasks_view(UiCtx& ctx,
                         Rect{deny_x, btn_y, deny_w, kBtnH},
                         "Deny",
                         ButtonVariant::ghost,
-                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                          bridge.resolve_approval(id, false);
-                          if (toast_fn) {
-                            toast_fn("Denied");
-                          }
+                        [&intents, id = appr.id]() {
+                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false});
                         });
             draw_button(ctx,
                         Rect{approve_x, btn_y, approve_w, kBtnH},
                         "Approve",
                         ButtonVariant::primary,
-                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                          bridge.resolve_approval(id, true);
-                          if (toast_fn) {
-                            toast_fn("Approved");
-                          }
+                        [&intents, id = appr.id]() {
+                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true});
                         });
           } else {
             const float half_w = std::max(54.0F, (right_edge - ax - 6.0F) * 0.5F);
-            draw_button(ctx,
-                        Rect{ax, btn_y, half_w, kBtnH},
-                        "Deny",
-                        ButtonVariant::ghost,
-                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                          bridge.resolve_approval(id, false);
-                          if (toast_fn) {
-                            toast_fn("Denied");
-                          }
-                        });
+            draw_button(ctx, Rect{ax, btn_y, half_w, kBtnH}, "Deny", ButtonVariant::ghost, [&intents, id = appr.id]() {
+              intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false});
+            });
             draw_button(ctx,
                         Rect{ax + half_w + 6.0F, btn_y, half_w, kBtnH},
                         "Approve",
                         ButtonVariant::primary,
-                        [&bridge, id = appr.id, toast_fn = ctx.on_show_toast]() {
-                          bridge.resolve_approval(id, true);
-                          if (toast_fn) {
-                            toast_fn("Approved");
-                          }
+                        [&intents, id = appr.id]() {
+                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true});
                         });
           }
         }
@@ -649,13 +622,10 @@ void render_tasks_view(UiCtx& ctx,
               ctx,
               Rect{rx, ay, kDelW, kActH},
               IconKind::trash,
-              [&bridge, &state, tid = sel.id, toast_fn = ctx.on_show_toast]() {
-                bridge.delete_coding_thread(tid);
+              [&intents, &state, tid = sel.id]() {
+                intents.push(DeleteCodingThreadIntent{.thread_id = tid});
                 if (state.selected_thread_id == tid) {
                   state.selected_thread_id.clear();
-                }
-                if (toast_fn) {
-                  toast_fn("Thread deleted");
                 }
               },
               "Delete thread",
@@ -687,12 +657,7 @@ void render_tasks_view(UiCtx& ctx,
               Rect{rx, ay, reopen_w, kActH},
               "Reopen",
               ButtonVariant::secondary,
-              [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
-                bridge.reopen_coding_thread(tid);
-                if (toast_fn) {
-                  toast_fn("Thread reopened");
-                }
-              },
+              [&intents, tid = sel.id]() { intents.push(ReopenCodingThreadIntent{.thread_id = tid}); },
               IconKind::rotate_ccw);
           rx -= 8.0F;
         }
@@ -703,11 +668,8 @@ void render_tasks_view(UiCtx& ctx,
               Rect{rx, ay, settle_w, kActH},
               "Settle",
               can_run ? ButtonVariant::secondary : ButtonVariant::primary,
-              [&bridge, tid = sel.id, toast_fn = ctx.on_show_toast]() {
-                bridge.settle_coding_thread(tid);
-                if (toast_fn) {
-                  toast_fn("Marked settled");
-                }
+              [&intents, tid = sel.id]() {
+                intents.push(SettleCodingThreadIntent{.thread_id = tid, .toast_message = "Marked settled"});
               },
               IconKind::check);
           rx -= 8.0F;
@@ -719,17 +681,8 @@ void render_tasks_view(UiCtx& ctx,
               Rect{rx, ay, run_w, kActH},
               "Run",
               ButtonVariant::primary,
-              [&bridge, tid = sel.id, cid = sel.conversation_id, cb = on_open_conversation, toast_fn = ctx.on_show_toast]() {
-                if (bridge.run_coding_thread(tid)) {
-                  if (toast_fn) {
-                    toast_fn("Running coding thread…");
-                  }
-                  if (cb) {
-                    cb(cid);
-                  }
-                } else if (toast_fn) {
-                  toast_fn("Wait for the active turn to finish");
-                }
+              [&intents, tid = sel.id, cid = sel.conversation_id]() {
+                intents.push(RunCodingThreadIntent{.thread_id = tid, .conversation_id = cid});
               },
               IconKind::play);
         }

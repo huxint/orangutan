@@ -23,6 +23,7 @@
 #include "doc/mermaid_ast.hpp"
 #include "doc/mermaid_layout.hpp"
 #include "model/companion.hpp"
+#include "model/intents.hpp"
 #include "model/parallel_run_ops.hpp"
 #include "model/prefs.hpp"
 #include "model/settings_registry.hpp"
@@ -3990,4 +3991,43 @@ TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy o
     REQUIRE(t_end.count == 0U);
     REQUIRE(sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 0.0F, 14.0F, 0.08F).count == 0U);
   }
+}
+
+TEST_CASE("IntentQueue preserves FIFO order and empties atomically on take()", "[unit][desktop-core][intents]") {
+  using namespace orangutan::vkui;
+
+  IntentQueue queue;
+  REQUIRE(queue.empty());
+  REQUIRE(queue.size() == 0U);
+
+  queue.push(SelectConversationIntent{.conversation_id = "conv-1", .mark_read = true});
+  queue.emplace(ResolveApprovalIntent{.approval_id = "appr-7", .approve = true, .target = "README.md"});
+  queue.push(ShowToastIntent{.text = "Saved"});
+
+  REQUIRE_FALSE(queue.empty());
+  REQUIRE(queue.size() == 3U);
+
+  const auto drained = queue.take();
+  REQUIRE(queue.empty());
+  REQUIRE(queue.size() == 0U);
+  REQUIRE(drained.size() == 3U);
+
+  const auto* sel = std::get_if<SelectConversationIntent>(&drained[0]);
+  REQUIRE(sel != nullptr);
+  REQUIRE(sel->conversation_id == "conv-1");
+  REQUIRE(sel->mark_read);
+
+  const auto* appr = std::get_if<ResolveApprovalIntent>(&drained[1]);
+  REQUIRE(appr != nullptr);
+  REQUIRE(appr->approval_id == "appr-7");
+  REQUIRE(appr->approve);
+  REQUIRE(appr->target == "README.md");
+
+  const auto* toast = std::get_if<ShowToastIntent>(&drained[2]);
+  REQUIRE(toast != nullptr);
+  REQUIRE(toast->text == "Saved");
+
+  queue.push(RefreshUsageIntent{.announce = true});
+  queue.clear();
+  REQUIRE(queue.empty());
 }

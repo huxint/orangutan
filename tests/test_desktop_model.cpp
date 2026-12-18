@@ -25,6 +25,7 @@
 #include <oran/storage/pool.hpp>
 
 #include "model/agent_bridge.hpp"
+#include "model/agent_bridge_internal.hpp"
 #include "model/desktop_store.hpp"
 #include "reminders.hpp"
 
@@ -469,4 +470,63 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
 
     bridge.stop();
   }
+}
+
+TEST_CASE("resolve_route_for_model updates both primary profile and model across configured providers",
+          "[unit][desktop-model][routing]") {
+  constexpr std::string_view kConfigJson = R"({
+    "profiles": {
+      "anthropic-primary": {
+        "provider": "anthropic",
+        "protocol": "anthropic_messages",
+        "model": "claude-opus-4-6",
+        "base_url": "https://api.anthropic.com",
+        "api_key_env": "ANTHROPIC_API_KEY"
+      },
+      "openai-fallback": {
+        "provider": "openai",
+        "protocol": "openai_responses",
+        "model": "gpt-5.4",
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY"
+      }
+    },
+    "routes": {
+      "default": {
+        "primary": "anthropic-primary",
+        "fallbacks": ["openai-fallback"]
+      }
+    }
+  })";
+
+  auto cfg_res = config::Config::parse(kConfigJson);
+  REQUIRE(cfg_res.has_value());
+
+  provider::Route base{};
+  base.primary.profile = "anthropic-primary";
+  base.primary.model = "claude-opus-4-6";
+  provider::ModelTarget fb{};
+  fb.profile = "openai-fallback";
+  fb.model = "gpt-5.4";
+  base.fallbacks.push_back(std::move(fb));
+
+  // Switching to another profile's model promotes that profile to primary and demotes the old primary to fallback.
+  const provider::Route switched = bridge_detail::resolve_route_for_model(*cfg_res, base, "gpt-5.4");
+  REQUIRE(switched.primary.profile == "openai-fallback");
+  REQUIRE(switched.primary.model == "gpt-5.4");
+  REQUIRE(switched.fallbacks.size() == 1U);
+  REQUIRE(switched.fallbacks[0].profile == "anthropic-primary");
+  REQUIRE(switched.fallbacks[0].model == "claude-opus-4-6");
+
+  // Switching back restores anthropic-primary as primary with openai-fallback intact.
+  const provider::Route restored = bridge_detail::resolve_route_for_model(*cfg_res, switched, "claude-opus-4-6");
+  REQUIRE(restored.primary.profile == "anthropic-primary");
+  REQUIRE(restored.primary.model == "claude-opus-4-6");
+  REQUIRE(restored.fallbacks.size() == 1U);
+  REQUIRE(restored.fallbacks[0].profile == "openai-fallback");
+
+  // Unlisted custom model keeps the active primary profile.
+  const provider::Route custom = bridge_detail::resolve_route_for_model(*cfg_res, base, "claude-custom-preview");
+  REQUIRE(custom.primary.profile == "anthropic-primary");
+  REQUIRE(custom.primary.model == "claude-custom-preview");
 }

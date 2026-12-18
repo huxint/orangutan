@@ -114,12 +114,11 @@ TextEditor* active_editor(RoutinesViewState& state, std::uint64_t focus_id) {
 }
 
 void render_routines_view(UiCtx& ctx,
-                          AgentBridge& bridge,
+                          IntentQueue& intents,
                           const AgentSnapshot& snap,
                           Rect area,
                           RoutinesViewState& state,
-                          std::function<void(std::uint64_t)> on_set_focus,
-                          std::function<void()> on_after_run) {
+                          std::function<void(std::uint64_t)> on_set_focus) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -222,7 +221,7 @@ void render_routines_view(UiCtx& ctx,
         Rect{fx + fw - 84.0F, fy, 84.0F, 28.0F},
         "Add",
         ButtonVariant::primary,
-        [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+        [&intents, &state]() {
           const std::string title = trim_copy(state.routine_title.text());
           if (title.empty()) {
             return;
@@ -231,13 +230,15 @@ void render_routines_view(UiCtx& ctx,
           if (trig.empty()) {
             trig = "Manual trigger";
           }
-          bridge.add_routine(title, trig, "Custom", RoutineIconKind::git_branch);
+          intents.push(AddRoutineIntent{
+              .title = title,
+              .trigger_desc = trig,
+              .schedule_label = "Custom",
+              .icon_kind = RoutineIconKind::git_branch,
+          });
           state.routine_title.clear();
           state.routine_trigger.clear();
           state.creating_routine = false;
-          if (toast_fn) {
-            toast_fn("Trigger added");
-          }
         },
         IconKind::plus,
         can_add);
@@ -294,17 +295,8 @@ void render_routines_view(UiCtx& ctx,
             ctx,
             Rect{left_x + left_w - 104.0F, switch_cy - 12.0F, 24.0F, 24.0F},
             IconKind::play,
-            [&bridge, id = r.id, title = r.title, on_run = on_after_run, toast_fn = ctx.on_show_toast]() {
-              if (bridge.run_routine_now(id)) {
-                if (toast_fn) {
-                  toast_fn(std::format("Running {}", title));
-                }
-                if (on_run) {
-                  on_run();
-                }
-              } else if (toast_fn) {
-                toast_fn("Wait for the active turn to finish");
-              }
+            [&intents, id = r.id, title = r.title]() {
+              intents.push(RunRoutineNowIntent{.routine_id = id, .title = title});
             },
             "Run now in Chat",
             false,
@@ -313,27 +305,18 @@ void render_routines_view(UiCtx& ctx,
             widget_id("routines.run", i));
 
         const float switch_cx = left_x + left_w - 50.0F;
-        draw_toggle_row_switch(ctx,
-                               switch_cx,
-                               switch_cy,
-                               r.enabled,
-                               [&bridge, id = r.id, title = r.title, toast_fn = ctx.on_show_toast](bool next) {
-                                 bridge.toggle_routine(id, next);
-                                 if (toast_fn) {
-                                   toast_fn(std::format("{} {}", next ? "Enabled" : "Paused", title));
-                                 }
-                               });
+        draw_toggle_row_switch(ctx, switch_cx, switch_cy, r.enabled, [&intents, id = r.id, title = r.title](bool next) {
+          intents.push(ToggleRoutineIntent{.routine_id = id, .enabled = next});
+          intents.push(ShowToastIntent{
+              .text = std::format("{} {}", next ? "Enabled" : "Paused", title),
+          });
+        });
 
         draw_icon_button(
             ctx,
             Rect{left_x + left_w - 22.0F, switch_cy - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
-            [&bridge, id = r.id, toast_fn = ctx.on_show_toast]() {
-              bridge.delete_routine(id);
-              if (toast_fn) {
-                toast_fn("Trigger deleted");
-              }
-            },
+            [&intents, id = r.id]() { intents.push(DeleteRoutineIntent{.routine_id = id}); },
             "Delete",
             false,
             13.0F);
@@ -410,7 +393,7 @@ void render_routines_view(UiCtx& ctx,
       Rect{qa_x + qa_w - kAddBtnW, qy, kAddBtnW, 28.0F},
       "Add",
       ButtonVariant::primary,
-      [&bridge, &state, toast_fn = ctx.on_show_toast]() {
+      [&intents, &state]() {
         const std::string title = trim_copy(state.reminder_title.text());
         if (title.empty()) {
           return;
@@ -421,11 +404,8 @@ void render_routines_view(UiCtx& ctx,
         } else if (state.reminder_delay_idx == 2) {
           offset_ms = 24LL * 60LL * 60LL * 1000LL;
         }
-        bridge.add_reminder(title, current_epoch_ms() + offset_ms);
+        intents.push(AddReminderIntent{.title = title, .due_at_ms = current_epoch_ms() + offset_ms});
         state.reminder_title.clear();
-        if (toast_fn) {
-          toast_fn("Reminder added");
-        }
       },
       std::nullopt,
       can_add_rem);
@@ -467,7 +447,9 @@ void render_routines_view(UiCtx& ctx,
 
         ctx.add_hit(
             Rect{row.x, row.y, std::max(40.0F, (qa_x + qa_w - 28.0F) - row.x), row.h},
-            [&bridge, id = rem.id, next = !rem.completed]() { bridge.toggle_reminder(id, next); },
+            [&intents, id = rem.id, next = !rem.completed]() {
+              intents.push(ToggleReminderIntent{.reminder_id = id, .completed = next});
+            },
             CursorKind::pointer);
 
         const float text_x = cb_rect.x + cb_rect.w + 10.0F;
@@ -492,12 +474,7 @@ void render_routines_view(UiCtx& ctx,
             ctx,
             Rect{qa_x + qa_w - 22.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
-            [&bridge, id = rem.id, toast_fn = ctx.on_show_toast]() {
-              bridge.delete_reminder(id);
-              if (toast_fn) {
-                toast_fn("Reminder deleted");
-              }
-            },
+            [&intents, id = rem.id]() { intents.push(DeleteReminderIntent{.reminder_id = id}); },
             "Delete",
             false,
             13.0F);

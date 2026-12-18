@@ -2,7 +2,7 @@
 
 #include <functional>
 
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/primitives.hpp"
 #include "ui/widgets.hpp"
@@ -19,7 +19,7 @@ struct UsageViewState {
 
 /// Render the full-page Token Usage & Cost Analytics view (stacked hatched chart + shared-scale agent sparklines).
 void render_usage_view(UiCtx& ctx,
-                       AgentBridge& bridge,
+                       IntentQueue& intents,
                        const AgentSnapshot& snap,
                        Rect area,
                        UsageViewState& state,

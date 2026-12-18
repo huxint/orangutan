@@ -438,6 +438,35 @@ build_usage_series(UsageRange range, std::int64_t now_epoch_ms, const std::vecto
                      tm_buf.tm_sec);
 }
 
+[[nodiscard]] provider::Route
+resolve_route_for_model(const config::Config& cfg, provider::Route base, std::string_view model) {
+  if (model.empty()) {
+    return base;
+  }
+  const config::ProfileConfig* matched = nullptr;
+  for (const auto& p : cfg.profiles()) {
+    if (p.model == model) {
+      matched = &p;
+      if (p.name == base.primary.profile) {
+        break;
+      }
+    }
+  }
+  if (matched != nullptr) {
+    const provider::ModelTarget previous_primary = base.primary;
+    base.primary.profile = matched->name;
+    base.primary.model = matched->model;
+    std::erase_if(base.fallbacks, [&](const provider::ModelTarget& fb) { return fb.profile == matched->name; });
+    if (!previous_primary.profile.empty() && previous_primary.profile != matched->name &&
+        !std::ranges::any_of(base.fallbacks,
+                             [&](const provider::ModelTarget& fb) { return fb.profile == previous_primary.profile; })) {
+      base.fallbacks.insert(base.fallbacks.begin(), previous_primary);
+    }
+  } else {
+    base.primary.model = std::string{model};
+  }
+  return base;
+}
 
 }  // namespace bridge_detail
 
@@ -1072,6 +1101,7 @@ bool AgentBridge::launch_turn(std::string text,
     impl.active_turn_thread_id = linked_thread_id;
     impl.active_turn_start_ms = turn_start_ms;
     impl.active_cancel = cancel;
+    impl.inflight_tools.clear();
 
     for (auto& c : impl.state.conversations) {
       if (c.id == conv_id) {
@@ -1214,7 +1244,7 @@ bool AgentBridge::launch_turn(std::string text,
               if (is_dm_conv || !linked_thread_id.empty()) {
                 effort = a.reasoning_effort;
                 if (!impl.state.demo_mode && !a.assigned_model.empty()) {
-                  active_route.primary.model = a.assigned_model;
+                  active_route = resolve_route_for_model(impl.cfg, std::move(active_route), a.assigned_model);
                 }
               }
               break;
@@ -1353,6 +1383,7 @@ bool AgentBridge::launch_turn(std::string text,
           impl.active_turn_conv_id.clear();
           impl.active_turn_msg_id.clear();
           impl.active_turn_thread_id.clear();
+          impl.inflight_tools.clear();
         }
 
         if (final_conv.has_value()) {
@@ -2130,7 +2161,20 @@ void AgentBridge::set_model_and_effort(std::string model, ReasoningEffort effort
     impl_->state.model_name = model;
     impl_->state.settings.model_name = model;
     if (!impl_->state.demo_mode) {
-      impl_->route.primary.model = model;
+      impl_->route = resolve_route_for_model(impl_->cfg, std::move(impl_->route), model);
+      if (!impl_->route.primary.profile.empty()) {
+        impl_->state.settings.provider_name = impl_->route.primary.profile;
+        impl_->state.computer.active_provider = impl_->route.primary.profile;
+      }
+      impl_->state.settings.route_chain.clear();
+      if (!impl_->route.primary.profile.empty()) {
+        impl_->state.settings.route_chain.push_back(impl_->route.primary.profile);
+      }
+      for (const auto& fb : impl_->route.fallbacks) {
+        if (!fb.profile.empty()) {
+          impl_->state.settings.route_chain.push_back(fb.profile);
+        }
+      }
     }
   }
   impl_->state.settings.reasoning_effort = effort;

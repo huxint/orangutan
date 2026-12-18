@@ -5,7 +5,7 @@
 #include <functional>
 #include <string>
 
-#include "model/agent_bridge.hpp"
+#include "model/intents.hpp"
 #include "model/types.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/ui_ctx.hpp"
@@ -46,7 +46,7 @@ struct ChatSidebarCallbacks {
 
 /// Render the borderless Chats sidebar directly on outer chrome (`theme.bg`, zero header/row dividers).
 void render_chat_sidebar(UiCtx& ctx,
-                         AgentBridge& bridge,
+                         IntentQueue& intents,
                          const AgentSnapshot& snap,
                          Rect area,
                          ChatSidebarState& state,
