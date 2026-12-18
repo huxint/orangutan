@@ -61,7 +61,8 @@ struct StatusVisual {
 
 [[nodiscard]] StatusVisual agent_status_visual(const Theme& th, AgentOnlineStatus status) noexcept {
   switch (status) {
-    case AgentOnlineStatus::online: return {"Online", th.green_soft, th.green};
+    case AgentOnlineStatus::online:
+      return {"Ready", th.panel, th.subtext};
     case AgentOnlineStatus::working: return {"Working", th.accent_soft, th.accent};
     case AgentOnlineStatus::waiting: return {"Waiting", th.amber_soft, th.amber};
     case AgentOnlineStatus::idle: return {"Idle", th.panel, th.muted};
@@ -169,35 +170,8 @@ void render_agents_view(UiCtx& ctx,
   }
 
   const Theme& th = ctx.theme;
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
-
-  // Borderless 48px Top Bar
-  const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
-
-  const float title_x = header_rect.x + 22.0F;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                       title_x,
-                                                       header_rect.y,
-                                                       header_rect.h,
-                                                       "Agents",
-                                                       type::title,
-                                                       th.text,
-                                                       FontStyle::semibold);
-  const std::string count_str = std::to_string(snap.agents.size());
-  const float count_tw = ctx.atlas.measure_text(count_str, type::meta, FontStyle::medium);
-  const float pill_w = std::max(22.0F, std::ceil(count_tw + 12.0F));
-  const Rect count_pill{title_x + title_w + 8.0F, header_rect.center_y() - 10.0F, pill_w, 20.0F};
-  ctx.dl.pill(count_pill, th.fill(1.1F));
-  ctx.atlas.draw_text_centered_y(ctx.dl,
-                                 count_pill.x + (pill_w - count_tw) * 0.5F,
-                                 count_pill.y,
-                                 count_pill.h,
-                                 count_str,
-                                 type::meta,
-                                 th.muted,
-                                 FontStyle::medium);
-
-  const Rect body_rect{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
+  // Drawn inside the Agents hub sheet (the shell provides the unified 48px Team | Usage header).
+  const Rect body_rect = area;
   if (body_rect.h <= 16.0F) {
     return;
   }

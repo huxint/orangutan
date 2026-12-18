@@ -52,12 +52,11 @@ constexpr float kMinChatWidth = 340.0F;
     case NavView::routines:
       return 1;
     case NavView::agents:
-      return 2;
     case NavView::usage:
-      return 3;
+      return 2;
     case NavView::files:
     case NavView::memory:
-      return 4;
+      return 3;
   }
   return 0;
 }
@@ -902,10 +901,10 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
             set_view(NavView::agents);
             return;
           case '4':
-            set_view(NavView::usage);
+            set_view(NavView::files);
             return;
           case '5':
-            set_view(NavView::files);
+            set_view(NavView::memory);
             return;
           case 'n':
             start_new_chat();
@@ -1384,6 +1383,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Re
               files_state_.preview_scroll.scroll_to(0.0F, true);
               set_view(NavView::files);
             },
+        .on_open_agents_view = [this]() { set_view(NavView::agents); },
         .animate_companions = animate_companions_,
     };
   };
@@ -1597,6 +1597,91 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   }
 }
 
+void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet) {
+  if (sheet.w <= 40.0F || sheet.h <= kHeaderBarHeight) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const bool on_usage = (view_ == NavView::usage);
+
+  const Rect header{sheet.x, sheet.y, sheet.w, kHeaderBarHeight};
+  const float pad_x = sheet.w >= 680.0F ? 22.0F : 16.0F;
+  constexpr float kCtrlH = 28.0F;
+  const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
+
+  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                       header.x + pad_x,
+                                                       header.y,
+                                                       header.h,
+                                                       "Agents",
+                                                       type::title,
+                                                       th.text,
+                                                       FontStyle::semibold);
+
+  constexpr std::array<std::string_view, 2> kModeLabels{"Team", "Usage"};
+  constexpr float kSegW = 148.0F;
+  const float seg_x = header.x + pad_x + title_w + (sheet.w >= 680.0F ? 16.0F : 12.0F);
+  if (seg_x + kSegW + 40.0F < header.x + header.w) {
+    draw_segmented_control(
+        ctx,
+        Rect{seg_x, ctrl_y, kSegW, kCtrlH},
+        kModeLabels,
+        on_usage ? 1 : 0,
+        [this](int idx) { set_view(idx == 0 ? NavView::agents : NavView::usage); },
+        type::label);
+  }
+
+  if (!on_usage) {
+    const std::string count_text =
+        std::format("{} {}", snap.agents.size(), snap.agents.size() == 1U ? "companion" : "companions");
+    const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
+    if (header.x + header.w - pad_x - count_w > seg_x + kSegW + 14.0F) {
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     header.x + header.w - pad_x - count_w,
+                                     header.y,
+                                     header.h,
+                                     count_text,
+                                     type::label,
+                                     th.muted,
+                                     FontStyle::regular);
+    }
+  }
+
+  const float body_enter_t = std::clamp(motion_.spring(kHubBodyEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float body_dy = (1.0F - body_enter_t) * 6.0F;
+  const Rect body_clip{sheet.x, sheet.y + kHeaderBarHeight, sheet.w, std::max(0.0F, sheet.h - kHeaderBarHeight)};
+  const Rect body = body_dy > 0.05F ? body_clip.translated(0.0F, body_dy) : body_clip;
+  const float prev_op = ctx.dl.opacity();
+  const bool animating_body = body_enter_t < 0.999F;
+  if (animating_body) {
+    ctx.push_clip(body_clip);
+    ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
+  }
+  if (on_usage) {
+    render_usage_view(ctx, intent_queue_, snap, body, usage_state_, [this](CompanionId cid) {
+      dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true});
+    });
+  } else {
+    render_agents_view(
+        ctx,
+        intent_queue_,
+        snap,
+        body,
+        agents_state_,
+        [this](CompanionId cid) { dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true}); },
+        [this](std::uint64_t fid) { set_focus(fid); },
+        [this]() { open_settings(SettingsPage::models, "default_model"); },
+        [this](const std::string& tid) {
+          tasks_state_.selected_thread_id = tid;
+          set_view(NavView::tasks);
+        });
+  }
+  if (animating_body) {
+    ctx.dl.set_opacity(prev_op);
+    ctx.pop_clip();
+  }
+}
+
 void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet) {
   if (sheet.w <= 40.0F || sheet.h <= kHeaderBarHeight) {
     return;
@@ -1613,7 +1698,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
                                                        header.x + pad_x,
                                                        header.y,
                                                        header.h,
-                                                       "Files",
+                                                       "Library",
                                                        type::title,
                                                        th.text,
                                                        FontStyle::semibold);
@@ -1944,26 +2029,9 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       render_chat_workspace(ctx, snap, canvas);
       break;
     case NavView::agents:
-      draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_agents_view(
-          ctx,
-          intent_queue_,
-          snap,
-          page_sheet,
-          agents_state_,
-          [this](CompanionId cid) { dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true}); },
-          [this](std::uint64_t fid) { set_focus(fid); },
-          [this]() { open_settings(SettingsPage::models, "default_model"); },
-          [this](const std::string& tid) {
-            tasks_state_.selected_thread_id = tid;
-            set_view(NavView::tasks);
-          });
-      break;
     case NavView::usage:
       draw_sheet(ctx, page_sheet, kSheetRadius);
-      render_usage_view(ctx, intent_queue_, snap, page_sheet, usage_state_, [this](CompanionId cid) {
-        dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = true});
-      });
+      render_agents_hub(ctx, snap, page_sheet);
       break;
     case NavView::tasks:
     case NavView::routines:

@@ -1314,12 +1314,7 @@ void render_page_shortcuts(UiCtx& ctx, const SettingsSheetState& state, float x,
         y += 14.0F;
       }
       cur_group = sc.group;
-      std::string upper_group;
-      upper_group.reserve(cur_group.size());
-      for (const char ch : cur_group) {
-        upper_group.push_back((ch >= 'a' && ch <= 'z') ? static_cast<char>(ch - 'a' + 'A') : ch);
-      }
-      draw_section_label(ctx, x, y, upper_group);
+      draw_section_label(ctx, x, y, cur_group);
     }
 
     ctx.atlas.draw_text_centered_y(ctx.dl,

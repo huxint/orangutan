@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_set>
 
 #include "doc/markdown_render.hpp"
 #include "model/intents.hpp"
@@ -11,15 +12,12 @@
 
 namespace orangutan::vkui {
 
-/// Persistent state for the collapsible 3-tab contextual right inspector.
+/// Persistent state for the collapsible 3-tab conversation-scoped right inspector.
 struct InspectorViewState {
   InspectorTab active_tab{InspectorTab::coding};
   ScrollState scroll{};
-  bool waiting_expanded{true};
-  bool settled_expanded{true};
-  bool show_all_settled{false};
-  std::string selected_thread_id{};
-  md::DocInteractionState detail_md_state{};
+  std::unordered_set<std::string> expanded_tools{};
+  std::unordered_set<std::string> expanded_files{};
 };
 
 /// Host shell callbacks wired into the right context inspector.
@@ -30,10 +28,11 @@ struct InspectorCallbacks {
   std::function<void(const std::string&)> on_open_memory_note{};
   std::function<void()> on_open_files_view{};
   std::function<void(const std::string&)> on_open_file{};
+  std::function<void()> on_open_agents_view{};
   bool animate_companions{true};
 };
 
-/// Render the collapsible 3-tab contextual right inspector (Threads, Context, Team).
+/// Render the collapsible 3-tab conversation-scoped right inspector (Activity, Context, Members).
 void render_inspector_view(UiCtx& ctx,
                            IntentQueue& intents,
                            const AgentSnapshot& snap,

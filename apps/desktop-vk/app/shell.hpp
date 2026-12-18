@@ -209,6 +209,7 @@ private:
 
   void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
   void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
+  void render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
   void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
 
   void mark_prefs_dirty() noexcept;

@@ -93,6 +93,12 @@ void render_chat_sidebar(UiCtx& ctx,
   const Color sidebar_bg = th.bg;
   ctx.dl.rect(area, 0.0F, sidebar_bg);
 
+  for (float& bounce : state.pet_bounces) {
+    if (bounce > 0.0F) {
+      bounce = std::max(0.0F, bounce - ctx.dt_sec * 2.6F);
+    }
+  }
+
   // Clean borderless 44px section header (Chats + Filter + New Chat)
   const Rect header{area.x, area.y, area.w, 44.0F};
   ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -162,6 +168,88 @@ void render_chat_sidebar(UiCtx& ctx,
       widget_id("sidebar.hdr.new_chat"));
 
   float top_y = header.y + header.h;
+
+  // Compact Forest Companions quick-jump & live-mood strip (replaces 6 permanent DM rows)
+  {
+    constexpr float kStripH = 42.0F;
+    const Rect strip{area.x + 8.0F, top_y + 2.0F, std::max(40.0F, area.w - 16.0F), kStripH};
+    const float slot_w = std::min(36.0F, strip.w / static_cast<float>(kSidebarCompanions.size()));
+    const float start_x = strip.x + (strip.w - slot_w * static_cast<float>(kSidebarCompanions.size())) * 0.5F;
+
+    std::optional<CompanionId> active_dm_companion;
+    for (const auto& conv : snap.conversations) {
+      if (conv.id == snap.active_conversation_id && conv.kind == ConversationKind::employee_dm) {
+        active_dm_companion = conv.avatar_companion;
+        break;
+      }
+    }
+
+    for (std::size_t ci = 0U; ci < kSidebarCompanions.size(); ++ci) {
+      const CompanionId cid = kSidebarCompanions[ci];
+      const AgentOnlineStatus st = status_for_companion(snap, cid);
+      const bool active_dm = (active_dm_companion == cid);
+      const bool busy_or_waiting = (st == AgentOnlineStatus::working || st == AgentOnlineStatus::waiting);
+      const Rect hit{start_x + static_cast<float>(ci) * slot_w, strip.y + 4.0F, slot_w, 34.0F};
+      const bool hov = ctx.is_hovered(hit);
+      const float hov_t = ctx.smooth(widget_id("sidebar.strip.hov", ci), (!active_dm && hov) ? 1.0F : 0.0F, 20.0F);
+      const Color halo_bg = active_dm ? th.selected : lerp_color(sidebar_bg, th.sidebar_hover, hov_t);
+      if (active_dm || hov_t > 0.005F) {
+        ctx.dl.circle(hit.center_x(), hit.center_y(), 16.0F, halo_bg);
+      }
+      if (busy_or_waiting) {
+        ctx.request_frame(FrameDemand::ambient);
+      }
+      draw_avatar_companion(ctx,
+                            hit.center_x(),
+                            hit.center_y(),
+                            26.0F,
+                            cid,
+                            mood_for_status(st),
+                            cbs.animate_companions || busy_or_waiting,
+                            state.pet_bounces[companion_slot(cid)],
+                            busy_or_waiting,
+                            st,
+                            halo_bg);
+
+      std::uint32_t dm_unread = 0U;
+      for (const auto& conv : snap.conversations) {
+        if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion == cid) {
+          dm_unread = conv.unread_count;
+          break;
+        }
+      }
+      if (dm_unread > 0U && !busy_or_waiting) {
+        const float px = hit.center_x() + 9.5F;
+        const float py = hit.center_y() - 9.5F;
+        ctx.dl.circle(px, py, 4.0F, halo_bg);
+        ctx.dl.circle(px, py, 2.7F, th.accent);
+      }
+
+      if (hov) {
+        const auto& prof = companion_profile(cid);
+        std::string tip = std::format("{} · {}", prof.name, prof.role_title);
+        for (const auto& a : snap.agents) {
+          if (a.id == cid && !a.current_task.empty() && busy_or_waiting) {
+            tip = std::format("{} — {}", prof.name, a.current_task);
+            break;
+          }
+        }
+        ctx.set_tooltip(hit, std::move(tip));
+      }
+      ctx.add_hit(
+          hit,
+          [&intents, &state, cid, after = cbs.on_after_select]() {
+            state.renaming_conv_id.clear();
+            state.pet_bounces[companion_slot(cid)] = 0.75F;
+            intents.push(SelectAgentDmIntent{.companion = cid, .open_chat = false});
+            if (after) {
+              after();
+            }
+          },
+          CursorKind::pointer);
+    }
+    top_y += kStripH + 4.0F;
+  }
 
   // Optional inline borderless search input
   if (state.search_open) {
@@ -257,34 +345,57 @@ void render_chat_sidebar(UiCtx& ctx,
     top_y += form.h + 12.0F;
   }
 
-  // Partition conversations into Direct/Pinned Chats, Companions (DMs), and Channels
+  // Partition conversations by attention priority: Needs you -> Pinned -> Recent.
+  // Dormant companion DMs stay accessible in one click via the companion strip above instead of
+  // permanently occupying 6 sidebar rows.
   const std::string filter_q = state.search_open ? trim_copy(state.search_editor.text()) : std::string{};
+  auto conv_needs_you = [&snap](const ConversationSummary& conv) -> bool {
+    if (snap.pending_approval.has_value()) {
+      if (!snap.pending_approval->conversation_id.empty() && snap.pending_approval->conversation_id == conv.id) {
+        return true;
+      }
+      if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion == snap.pending_approval->requester) {
+        return true;
+      }
+    }
+    if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value() &&
+        status_for_companion(snap, *conv.avatar_companion) == AgentOnlineStatus::waiting) {
+      return true;
+    }
+    return false;
+  };
+
+  std::vector<const ConversationSummary*> needs_you;
   std::vector<const ConversationSummary*> pinned;
-  std::vector<const ConversationSummary*> companions;
-  std::vector<const ConversationSummary*> channels;
+  std::vector<const ConversationSummary*> recent;
+  needs_you.reserve(snap.conversations.size());
   pinned.reserve(snap.conversations.size());
-  companions.reserve(snap.conversations.size());
-  channels.reserve(snap.conversations.size());
+  recent.reserve(snap.conversations.size());
 
   for (const auto& conv : snap.conversations) {
     if (!filter_q.empty() && !icontains(conv.title, filter_q) && !icontains(conv.subtitle, filter_q) &&
         !icontains(conv.preview_text, filter_q)) {
       continue;
     }
-    switch (conv.kind) {
-      case ConversationKind::pinned:
-        pinned.push_back(&conv);
-        break;
-      case ConversationKind::employee_dm:
-        companions.push_back(&conv);
-        break;
-      case ConversationKind::channel:
-        channels.push_back(&conv);
-        break;
+    if (conv_needs_you(conv)) {
+      needs_you.push_back(&conv);
+      continue;
+    }
+    if (conv.kind == ConversationKind::employee_dm) {
+      const bool active_or_unread =
+          (conv.id == snap.active_conversation_id) || conv.unread_count > 0U || !filter_q.empty();
+      if (active_or_unread) {
+        recent.push_back(&conv);
+      }
+      continue;
+    }
+    if (conv.pinned) {
+      pinned.push_back(&conv);
+    } else {
+      recent.push_back(&conv);
     }
   }
   sort_pinned_first(pinned);
-  sort_pinned_first(channels);
 
   const Rect list_vp{area.x, top_y, area.w, std::max(0.0F, area.y + area.h - top_y - kShellGap)};
   if (list_vp.h <= 12.0F) {
@@ -303,7 +414,7 @@ void render_chat_sidebar(UiCtx& ctx,
   constexpr float kTitleTimeGap = 6.0F;
   const Color selected_bg = lerp_color(sidebar_bg, th.dark ? th.panel : th.surface, th.dark ? 0.92F : 0.85F);
 
-  auto draw_conv_row = [&ctx, &intents, &snap, &th, &state, &cbs, &list_vp, sidebar_bg, selected_bg](
+  auto draw_conv_row = [&ctx, &intents, &snap, &th, &state, &cbs, &list_vp, &conv_needs_you, sidebar_bg, selected_bg](
                            const ConversationSummary& conv,
                            float ry) {
     if (ry + kRowH < list_vp.y - 8.0F || ry > list_vp.y + list_vp.h + 8.0F) {
@@ -337,6 +448,7 @@ void render_chat_sidebar(UiCtx& ctx,
     if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value()) {
       const CompanionId cid = *conv.avatar_companion;
       const AgentOnlineStatus st = conv_streaming ? AgentOnlineStatus::working : status_for_companion(snap, cid);
+      const bool show_dot = (st == AgentOnlineStatus::working || st == AgentOnlineStatus::waiting);
       draw_avatar_companion(ctx,
                             av_cx,
                             av_cy,
@@ -345,7 +457,7 @@ void render_chat_sidebar(UiCtx& ctx,
                             mood_for_status(st),
                             cbs.animate_companions || conv_streaming,
                             state.pet_bounces[companion_slot(cid)],
-                            true,
+                            show_dot,
                             st,
                             row_bg);
     } else if (conv.kind == ConversationKind::pinned && conv.avatar_companion.has_value()) {
@@ -437,14 +549,19 @@ void render_chat_sidebar(UiCtx& ctx,
       const float line1_baseline = row.y + 7.0F + title_fm.baseline_offset_for_center(18.0F);
 
       float right_reserve = 0.0F;
-      const bool show_pin_badge = (conv.kind != ConversationKind::employee_dm && conv.pinned);
+      const bool row_waiting = conv_needs_you(conv);
       if (action_t < 0.98F) {
         const float prev_op = ctx.dl.opacity();
         ctx.dl.set_opacity(prev_op * (1.0F - action_t));
         float rx = right_edge;
+        if (row_waiting) {
+          ctx.dl.circle(rx - 4.0F, row.y + 16.0F, 3.4F, th.amber);
+          rx -= 12.0F;
+          right_reserve += 12.0F;
+        }
         if (!conv.time_label.empty()) {
           const float time_w = ctx.atlas.measure_text(conv.time_label, type::meta, FontStyle::regular);
-          if (time_w + 34.0F < avail_w) {
+          if (time_w + 34.0F < avail_w - right_reserve) {
             ctx.atlas.draw_text_baseline(ctx.dl,
                                          rx - time_w,
                                          line1_baseline,
@@ -452,13 +569,8 @@ void render_chat_sidebar(UiCtx& ctx,
                                          type::meta,
                                          th.muted,
                                          FontStyle::regular);
-            rx -= time_w + 5.0F;
-            right_reserve = std::max(right_reserve, time_w + kTitleTimeGap);
+            right_reserve += time_w + kTitleTimeGap;
           }
-        }
-        if (show_pin_badge && rx - 14.0F > tx + 28.0F) {
-          ctx.dl.icon(IconKind::pin, rx - 5.0F, row.y + 16.0F, 9.5F, th.muted.with_alpha(0.75F), 0.0F, true);
-          right_reserve += 14.0F;
         }
         ctx.dl.set_opacity(prev_op);
       }
@@ -573,7 +685,7 @@ void render_chat_sidebar(UiCtx& ctx,
     }
   };
 
-  if (pinned.empty() && companions.empty() && channels.empty() && !filter_q.empty()) {
+  if (needs_you.empty() && pinned.empty() && recent.empty() && !filter_q.empty()) {
     draw_empty_state(ctx,
                      Rect{list_vp.x, y, list_vp.w, std::min(160.0F, list_vp.h)},
                      IconKind::search,
@@ -581,32 +693,62 @@ void render_chat_sidebar(UiCtx& ctx,
                      "Try another keyword");
     y += 140.0F;
   } else {
-    for (const ConversationSummary* cp : pinned) {
-      draw_conv_row(*cp, y);
-      y += kRowH + kRowGap;
-    }
-
-    if (!companions.empty()) {
-      if (!pinned.empty()) {
-        y += 12.0F;
-      }
-      const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 22.0F), kSectionH};
-      draw_section_header(ctx, sec_hdr, "Companions", true, state.employees_expanded, [&state]() {
-        state.employees_expanded = !state.employees_expanded;
-      });
+    bool drew_section = false;
+    if (!needs_you.empty()) {
+      const Rect sec_hdr{list_vp.x + 12.0F, y, std::max(40.0F, list_vp.w - 24.0F), kSectionH};
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     sec_hdr.x,
+                                     sec_hdr.y,
+                                     sec_hdr.h,
+                                     "Needs you",
+                                     type::label,
+                                     th.amber,
+                                     FontStyle::semibold);
+      const std::string cnt = std::to_string(needs_you.size());
+      const float cw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::semibold);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     sec_hdr.x + sec_hdr.w - cw,
+                                     sec_hdr.y,
+                                     sec_hdr.h,
+                                     cnt,
+                                     type::meta,
+                                     th.amber,
+                                     FontStyle::semibold);
       y += kSectionH + 2.0F;
-      if (state.employees_expanded || !filter_q.empty()) {
-        for (const ConversationSummary* cp : companions) {
-          draw_conv_row(*cp, y);
-          y += kRowH + kRowGap;
-        }
+      for (const ConversationSummary* cp : needs_you) {
+        draw_conv_row(*cp, y);
+        y += kRowH + kRowGap;
       }
+      drew_section = true;
     }
 
-    if (filter_q.empty() || !channels.empty()) {
-      y += 12.0F;
+    if (!pinned.empty()) {
+      if (drew_section) {
+        y += 10.0F;
+      }
+      const Rect sec_hdr{list_vp.x + 12.0F, y, std::max(40.0F, list_vp.w - 24.0F), kSectionH};
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     sec_hdr.x,
+                                     sec_hdr.y,
+                                     sec_hdr.h,
+                                     "Pinned",
+                                     type::label,
+                                     th.muted,
+                                     FontStyle::semibold);
+      y += kSectionH + 2.0F;
+      for (const ConversationSummary* cp : pinned) {
+        draw_conv_row(*cp, y);
+        y += kRowH + kRowGap;
+      }
+      drew_section = true;
+    }
+
+    if (filter_q.empty() || !recent.empty()) {
+      if (drew_section) {
+        y += 10.0F;
+      }
       const Rect sec_hdr{list_vp.x + 10.0F, y, std::max(40.0F, list_vp.w - 46.0F), kSectionH};
-      draw_section_header(ctx, sec_hdr, "Channels", true, state.channels_expanded, [&state]() {
+      draw_section_header(ctx, sec_hdr, "Conversations", true, state.channels_expanded, [&state]() {
         state.channels_expanded = !state.channels_expanded;
       });
       draw_icon_button(
@@ -634,18 +776,18 @@ void render_chat_sidebar(UiCtx& ctx,
           widget_id("sidebar.channels.add"));
       y += kSectionH + 2.0F;
       if (state.channels_expanded || !filter_q.empty()) {
-        if (channels.empty()) {
+        if (recent.empty()) {
           ctx.atlas.draw_text_centered_y(ctx.dl,
                                          list_vp.x + 16.0F,
                                          y,
                                          28.0F,
-                                         "No channels yet",
+                                         "No other conversations yet",
                                          type::label,
                                          th.muted.with_alpha(0.75F),
                                          FontStyle::regular);
           y += 28.0F;
         } else {
-          for (const ConversationSummary* cp : channels) {
+          for (const ConversationSummary* cp : recent) {
             draw_conv_row(*cp, y);
             y += kRowH + kRowGap;
           }

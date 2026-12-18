@@ -422,34 +422,29 @@ void render_usage_view(UiCtx& ctx,
   const bool is_cost = (state.metric == UsageMetric::cost);
   const UsageRangeSeries& series = snap.usage.series(state.range);
 
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
+  // Drawn inside the Agents → Usage hub sheet. Compact 42px filter strip aligned with the analytics column.
+  const float min_pad = area.w >= 680.0F ? 24.0F : 14.0F;
+  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, min_pad, 160.0F);
+  const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
+  const float target_content_x = area.x + (area.w - content_w) * 0.5F;
+  const float anim_content_x = ctx.spring_px(widget_id("usage.col_x"), target_content_x, kSpringResize, true);
+  const float content_x = std::round(
+      std::clamp(anim_content_x, area.x + min_pad, std::max(area.x + min_pad, area.x + area.w - min_pad - content_w)));
 
-  // Borderless 48px Top Bar (Usage + 24h|7d|30d + Tokens|Cost | Summary + Refresh)
-  const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
-
-  const float header_pad_x = header_rect.w >= 680.0F ? 20.0F : 14.0F;
+  constexpr float kFilterBarH = 40.0F;
+  const Rect header_rect{content_x, area.y, content_w, kFilterBarH};
   constexpr float kCtrlH = 28.0F;
-  const float ctrl_y = header_rect.y + (kHeaderBarHeight - kCtrlH) * 0.5F;
-
-  const float title_x = header_rect.x + header_pad_x;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                       title_x,
-                                                       header_rect.y,
-                                                       header_rect.h,
-                                                       "Usage",
-                                                       type::title,
-                                                       th.text,
-                                                       FontStyle::semibold);
+  const float ctrl_y = header_rect.y + (kFilterBarH - kCtrlH) * 0.5F;
 
   constexpr std::array<std::string_view, 3> kRangeLabels{"24h", "7d", "30d"};
   constexpr std::array<std::string_view, 2> kMetricLabels{"Tokens", "Cost"};
-  const bool compact_refresh = (header_rect.w < 680.0F);
+  const bool compact_refresh = (header_rect.w < 540.0F);
   const float refresh_w = compact_refresh ? 28.0F : 88.0F;
-  const float refresh_x = header_rect.x + header_rect.w - header_pad_x - refresh_w;
+  const float refresh_x = header_rect.x + header_rect.w - refresh_w;
 
-  const float range_x = title_x + title_w + (header_rect.w >= 680.0F ? 16.0F : 10.0F);
-  const float range_w = header_rect.w >= 600.0F ? 138.0F : 122.0F;
-  const float metric_w = header_rect.w >= 600.0F ? 118.0F : 106.0F;
+  const float range_x = header_rect.x;
+  const float range_w = header_rect.w >= 540.0F ? 138.0F : 120.0F;
+  const float metric_w = header_rect.w >= 540.0F ? 118.0F : 104.0F;
   const float metric_x = range_x + range_w + 8.0F;
 
   if (range_x + range_w + 8.0F <= refresh_x) {
@@ -476,7 +471,7 @@ void render_usage_view(UiCtx& ctx,
 
   // Right-aligned compact tabular summary (521.0M · $2,649) + Refresh button
   const float controls_right = metric_x + metric_w;
-  const float summary_avail = refresh_x - controls_right - 24.0F;
+  const float summary_avail = refresh_x - controls_right - 20.0F;
   if (summary_avail > 92.0F) {
     const std::string summary = std::format("{} · {}",
                                             format_tokens_row(series.grand_total_tokens),
@@ -516,19 +511,11 @@ void render_usage_view(UiCtx& ctx,
         IconKind::refresh);
   }
 
-  // Scrollable Analytics Canvas (centered max 1080px, fluid margins on narrow windows)
-  const Rect viewport{area.x, area.y + kHeaderBarHeight, area.w, std::max(0.0F, area.h - kHeaderBarHeight)};
+  // Scrollable Analytics Canvas
+  const Rect viewport{area.x, area.y + kFilterBarH, area.w, std::max(0.0F, area.h - kFilterBarH)};
   if (viewport.h <= 8.0F) {
     return;
   }
-
-  const float min_pad = area.w >= 680.0F ? 24.0F : 14.0F;
-  const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, min_pad, 160.0F);
-  const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
-  const float target_content_x = area.x + (area.w - content_w) * 0.5F;
-  const float anim_content_x = ctx.spring_px(widget_id("usage.col_x"), target_content_x, kSpringResize, true);
-  const float content_x =
-      std::round(std::clamp(anim_content_x, area.x + min_pad, std::max(area.x + min_pad, area.x + area.w - min_pad - content_w)));
 
   state.scroll.step(ctx.dt_sec);
 

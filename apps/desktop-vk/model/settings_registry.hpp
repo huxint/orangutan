@@ -108,14 +108,13 @@ struct ShortcutSpec {
   std::size_t key_count{0};
 };
 
-inline constexpr std::array<ShortcutSpec, 16> kShortcutSpecs = {{
+inline constexpr std::array<ShortcutSpec, 15> kShortcutSpecs = {{
     {"Navigation", "Command Palette", {"Ctrl", "K", ""}, 2},
     {"Navigation", "Settings", {"Ctrl", ",", ""}, 2},
     {"Navigation", "Chats", {"Ctrl", "1", ""}, 2},
     {"Navigation", "Tasks (Threads & Routines)", {"Ctrl", "2", ""}, 2},
-    {"Navigation", "Agents", {"Ctrl", "3", ""}, 2},
-    {"Navigation", "Token Usage", {"Ctrl", "4", ""}, 2},
-    {"Navigation", "Files & Memory", {"Ctrl", "5", ""}, 2},
+    {"Navigation", "Agents & Usage", {"Ctrl", "3", ""}, 2},
+    {"Navigation", "Library (Workspace & Memory)", {"Ctrl", "4", ""}, 2},
     {"Workspace", "New Chat", {"Ctrl", "N", ""}, 2},
     {"Workspace", "Toggle Sidebar", {"Ctrl", "B", ""}, 2},
     {"Workspace", "Toggle Right Inspector", {"Ctrl", "I", ""}, 2},

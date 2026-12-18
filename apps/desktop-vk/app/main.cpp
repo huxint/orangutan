@@ -33,8 +33,8 @@ void print_help() {
                "chat|tasks|routines|agents|usage|files|memory\n"
                "  --settings <page>       Open Settings overlay sheet on startup "
                "(appearance|chat|providers|models|permissions|memory|storage|shortcuts|about)\n"
-               "  --inspector-tab <tab>   Initial right inspector tab: threads|context|team (or legacy "
-               "coding|handbook|computer|members|files|routines)\n"
+               "  --inspector-tab <tab>   Initial right inspector tab: activity|context|members (or legacy "
+               "threads|team|coding|handbook|computer|files|routines)\n"
                "  --inspector             Start with the right inspector docked open\n"
                "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
                "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
@@ -88,10 +88,10 @@ template <typename T>
 }
 
 [[nodiscard]] std::optional<InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
-  if (v == "coding" || v == "threads") {
+  if (v == "activity" || v == "coding" || v == "threads") {
     return InspectorTab::coding;
   }
-  if (v == "handbook" || v == "context") {
+  if (v == "context" || v == "handbook") {
     return InspectorTab::handbook;
   }
   if (v == "computer") {

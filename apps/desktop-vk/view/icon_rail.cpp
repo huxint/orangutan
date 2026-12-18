@@ -24,17 +24,19 @@ struct RailNavSpec {
   std::string_view tooltip;
 };
 
-constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
+constexpr std::array<RailNavSpec, 4> kPrimaryRailItems{{
     {.view = NavView::chat, .icon = IconKind::rail_chats, .tooltip = "Chats (Ctrl+1)"},
     {.view = NavView::tasks, .icon = IconKind::rail_tasks, .tooltip = "Tasks (Ctrl+2)"},
-    {.view = NavView::agents, .icon = IconKind::rail_agents, .tooltip = "Agents (Ctrl+3)"},
-    {.view = NavView::usage, .icon = IconKind::rail_usage, .tooltip = "Usage (Ctrl+4)"},
-    {.view = NavView::files, .icon = IconKind::rail_files, .tooltip = "Files (Ctrl+5)"},
+    {.view = NavView::agents, .icon = IconKind::rail_agents, .tooltip = "Agents & Usage (Ctrl+3)"},
+    {.view = NavView::files, .icon = IconKind::rail_files, .tooltip = "Library (Ctrl+4)"},
 }};
 
 [[nodiscard]] bool is_rail_item_active(NavView current, NavView item) noexcept {
   if (item == NavView::tasks) {
     return current == NavView::tasks || current == NavView::routines;
+  }
+  if (item == NavView::agents) {
+    return current == NavView::agents || current == NavView::usage;
   }
   if (item == NavView::files) {
     return current == NavView::files || current == NavView::memory;
@@ -50,12 +52,11 @@ constexpr std::array<RailNavSpec, 5> kPrimaryRailItems{{
     case NavView::routines:
       return 1;
     case NavView::agents:
-      return 2;
     case NavView::usage:
-      return 3;
+      return 2;
     case NavView::files:
     case NavView::memory:
-      return 4;
+      return 3;
   }
   return 0;
 }
@@ -74,13 +75,19 @@ void render_icon_rail(UiCtx& ctx,
   for (const auto& conv : snap.conversations) {
     total_unread += conv.unread_count;
   }
+  std::uint32_t attention_count = snap.pending_approval.has_value() ? 1U : 0U;
+  for (const auto& th_item : snap.coding_threads) {
+    if (th_item.status == CodingThreadStatus::waiting_on_you) {
+      ++attention_count;
+    }
+  }
 
   constexpr float kBtnSize = 36.0F;
   constexpr float kGapY = 6.0F;
   const float btn_x = area.x + std::round((area.w - kBtnSize) * 0.5F);
   float y = area.y + 8.0F;
 
-  std::array<Rect, 5> primary_rects{};
+  std::array<Rect, 4> primary_rects{};
   for (std::size_t i = 0; i < kPrimaryRailItems.size(); ++i) {
     primary_rects[i] = Rect{btn_x, y, kBtnSize, kBtnSize};
     y += kBtnSize + kGapY;
@@ -92,7 +99,7 @@ void render_icon_rail(UiCtx& ctx,
   const float settings_y = user_y - 10.0F - kBtnSize;
   const Rect settings_btn{btn_x, settings_y, kBtnSize, kBtnSize};
 
-  const int active_slot = std::clamp(rail_slot_for_view(cbs.active_view), 0, 4);
+  const int active_slot = std::clamp(rail_slot_for_view(cbs.active_view), 0, 3);
   const float target_active_y = primary_rects[static_cast<std::size_t>(active_slot)].center_y();
   if (state.last_rail_slot == active_slot && std::abs(area.h - state.last_rail_height) > 0.5F &&
       ctx.motion != nullptr) {
@@ -104,8 +111,8 @@ void render_icon_rail(UiCtx& ctx,
   const float active_cy = ctx.spring(kRailActiveYId, target_active_y, kSpringSnappy);
 
   // Pass 1: Borderless tonal hover fills behind the gliding active pill
-  std::array<float, 5> primary_hover_ts{};
-  std::array<float, 5> primary_press_ts{};
+  std::array<float, 4> primary_hover_ts{};
+  std::array<float, 4> primary_press_ts{};
   bool active_pressed = false;
   for (std::size_t i = 0; i < kPrimaryRailItems.size(); ++i) {
     const bool active = is_rail_item_active(cbs.active_view, kPrimaryRailItems[i].view);
@@ -165,6 +172,24 @@ void render_icon_rail(UiCtx& ctx,
           lerp_color(lerp_color(th.bg, th.sidebar_hover, primary_hover_ts[i]), th.accent_soft, active_t);
       ctx.dl.circle(dot_x, dot_y, 4.4F, cutout);
       ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent);
+    } else if (spec.view == NavView::tasks && attention_count > 0U) {
+      // Unified "Needs you" attention badge (pending approval + waiting tasks).
+      const std::string cnt = attention_count > 9U ? std::string{"9+"} : std::to_string(attention_count);
+      const float tw = ctx.atlas.measure_text(cnt, 9.5F, FontStyle::semibold);
+      const float bw = std::max(14.0F, std::ceil(tw + 6.0F));
+      const Rect badge{btn.x + btn.w - bw + 2.0F, btn.y - 1.0F, bw, 14.0F};
+      const Color cutout =
+          lerp_color(lerp_color(th.bg, th.sidebar_hover, primary_hover_ts[i]), th.accent_soft, active_t);
+      ctx.dl.pill(badge.inset(-1.5F, -1.5F), cutout);
+      ctx.dl.pill(badge, th.amber);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     badge.x + (badge.w - tw) * 0.5F,
+                                     badge.y,
+                                     badge.h,
+                                     cnt,
+                                     9.5F,
+                                     th.on_accent,
+                                     FontStyle::semibold);
     }
 
     if (hovered) {
