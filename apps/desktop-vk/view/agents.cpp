@@ -258,10 +258,9 @@ void render_agents_view(UiCtx& ctx,
                         std::max(0.0F, body_rect.x + body_rect.w - (splitter_x + 1.0F)),
                         body_rect.h};
 
-  const Color left_bg = th.panel;
-  ctx.dl.rect(left_pane, 10.0F, left_bg);
+  const Color left_bg = th.surface;
 
-  // Left Roster Pane: borderless tonal inset panel with spring-gliding active selection pill
+  // Left Roster Pane: open list directly on the sheet, grouped by whitespace with a spring-gliding selection pill
   state.list_scroll.step(ctx.dt_sec);
   ctx.push_clip(left_pane);
 
@@ -330,7 +329,7 @@ void render_agents_view(UiCtx& ctx,
       const float line1_base = row.y + 10.0F + name_fm.baseline_offset_for_center(19.0F);
 
       const std::string short_model = shorten_model_label(agent.assigned_model);
-      const float model_w = ctx.atlas.measure_text(short_model, type::meta, FontStyle::mono);
+      const float model_w = ctx.atlas.measure_text(short_model, type::meta, FontStyle::regular);
       float model_reserve = 0.0F;
       if (avail_w > model_w + 46.0F) {
         model_reserve = model_w + 8.0F;
@@ -340,7 +339,7 @@ void render_agents_view(UiCtx& ctx,
                                      short_model,
                                      type::meta,
                                      th.muted,
-                                     FontStyle::mono);
+                                     FontStyle::regular);
       }
 
       const std::string display_name = agent.name.empty() ? std::string{prof.name} : agent.name;
@@ -724,7 +723,7 @@ void render_agents_view(UiCtx& ctx,
             right_cursor -= std::max(tw, 46.0F) + 12.0F;
           }
           if (!t.pr_tag.empty()) {
-            const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::mono);
+            const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::regular);
             ctx.atlas.draw_text_centered_y(ctx.dl,
                                            right_cursor - pw,
                                            trow.y,
@@ -732,7 +731,7 @@ void render_agents_view(UiCtx& ctx,
                                            t.pr_tag,
                                            type::meta,
                                            th.muted,
-                                           FontStyle::mono);
+                                           FontStyle::regular);
             right_cursor -= pw + 12.0F;
           }
 

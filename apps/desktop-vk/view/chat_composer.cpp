@@ -150,12 +150,12 @@ void draw_approval_banner(UiCtx& ctx,
   // Borderless warm tonal approval surface
   ctx.dl.rect(r, 11.0F, th.amber_soft);
 
-  const float bounce = state.pet_bounces[companion_slot(CompanionId::pebble)];
+  const float bounce = state.pet_bounces[companion_slot(appr.requester)];
   draw_avatar_companion(ctx,
                         r.x + 21.0F,
                         r.center_y(),
                         22.0F,
-                        CompanionId::pebble,
+                        appr.requester,
                         CompanionMood::guarding,
                         cbs.animate_companions,
                         bounce,
@@ -174,7 +174,7 @@ void draw_approval_banner(UiCtx& ctx,
   const float baseline_y = r.y + fm.baseline_offset_for_center(r.h);
 
   float cx = tx;
-  const std::string_view guard_name = "Pebble";
+  const std::string_view guard_name = companion_profile(appr.requester).name;
   const float guard_w = ctx.atlas.measure_text(guard_name, type::ui, FontStyle::semibold);
   if (cx < max_right_x) {
     ctx.atlas.draw_text_baseline(ctx.dl,
@@ -463,8 +463,8 @@ void draw_composer_model_popover(UiCtx& ctx,
 
   float y = box.y + 9.0F;
   const std::string model_hdr = active_spec.dm_companion.has_value()
-                                    ? std::format("MODEL · {}", companion_profile(*active_spec.dm_companion).name)
-                                    : std::string{"MODEL"};
+                                    ? std::format("Model · {}", companion_profile(*active_spec.dm_companion).name)
+                                    : std::string{"Model"};
   ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, model_hdr, type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
@@ -519,7 +519,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   }
 
   y += 12.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "REASONING EFFORT", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Reasoning effort", type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
   static constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Med", "High", "XHigh"};
@@ -578,8 +578,10 @@ ChatBottomLayout measure_chat_bottom_stack(UiCtx& ctx,
   const bool composer_focused = (ctx.active_focus_id == kChatComposerFocusId);
   const ActiveModelSpec active_spec = resolve_active_model_spec(snap);
   const std::uint64_t ctx_used = latest_ctx_used_tokens(snap);
+  const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
   out.show_model_chip = col_max_w >= 340.0F;
-  out.show_ctx_ring = col_max_w >= 390.0F && ctx_used > 0U;
+  // The context meter only earns its space once the session is at least half full.
+  out.show_ctx_ring = col_max_w >= 390.0F && ctx_used * 2U >= ctx_budget;
   out.model_chip_text = compact_model_label(active_spec.model);
   const float model_chip_w =
       out.show_model_chip

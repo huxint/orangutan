@@ -74,7 +74,7 @@ struct UiConfig {
   bool window_transparent{true};
   DesktopPreferences initial_prefs{};
   NavView initial_view{NavView::chat};
-  bool inspector_visible{true};
+  bool inspector_visible{false};
   InspectorTab initial_inspector_tab{InspectorTab::coding};
   UsageRange initial_usage_range{UsageRange::d7};
   UsageMetric initial_usage_metric{UsageMetric::tokens};
@@ -227,7 +227,7 @@ private:
 
   NavView view_{NavView::chat};
   bool sidebar_visible_{true};
-  bool inspector_visible_{true};
+  bool inspector_visible_{false};
   float sidebar_width_{kSidebarWidth};
   float inspector_width_{kInspectorWidth};
   bool window_transparent_{true};

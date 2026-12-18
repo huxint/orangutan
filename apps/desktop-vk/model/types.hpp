@@ -95,6 +95,7 @@ struct PendingApprovalView {
   std::string action_name{};
   std::string target{};
   std::string reason{};
+  CompanionId requester{CompanionId::oran};  ///< Agent whose tool call raised the approval.
 };
 
 /// Execution status for a single step or branch in a parallel run tree.
@@ -189,15 +190,6 @@ struct ChatMessage {
   std::string status{};  // "running" | "done" | "waiting" | "error"
   std::optional<ParallelRunView> parallel_run{};
   std::vector<std::string> attachments{};
-};
-
-/// Parallel teammate sub-task progress card.
-struct SubTaskCard {
-  std::string id{};
-  CompanionId assignee{CompanionId::oran};
-  std::string title{};
-  std::string status{};  // "running" | "done" | "waiting"
-  std::string detail{};
 };
 
 /// Sidebar entry for a pinned room, employee DM, or topic channel.
@@ -452,7 +444,6 @@ struct AgentSnapshot {
   std::string active_conversation_id{};
   std::vector<ConversationSummary> conversations{};
   std::vector<ChatMessage> messages{};
-  std::vector<SubTaskCard> subtasks{};
   std::vector<MemoryNoteView> notes{};
   std::vector<ReminderView> reminders{};
   std::optional<PendingApprovalView> pending_approval{};

@@ -1177,48 +1177,6 @@ TEST_CASE("resolve_parallel_run_approval updates inline approval branch cleanly 
   }
 }
 
-TEST_CASE("Demo parallel run heuristics and builder emit valid multi-branch trees",
-          "[unit][desktop-core][parallel-run]") {
-  using namespace orangutan::vkui;
-
-  REQUIRE_FALSE(should_emit_demo_parallel_run("hi"));
-  REQUIRE_FALSE(should_emit_demo_parallel_run("你好"));
-  REQUIRE_FALSE(should_emit_demo_parallel_run("thanks"));
-
-  REQUIRE(should_emit_demo_parallel_run("Verify Vulkan shaders, run all tests, and gate release write"));
-  REQUIRE(should_emit_demo_parallel_run("帮我排查构建状态并整理发布方案"));
-
-  const ParallelRunView working =
-      make_demo_parallel_run("Audit build targets and write RELEASE_CHECKLIST.md", CompanionId::oran, "pr-live", false);
-  REQUIRE(working.phase == "working");
-  REQUIRE(working.branches.size() == 3U);
-  REQUIRE(std::ranges::all_of(working.branches,
-                              [](const ParallelRunBranch& b) { return b.status == RunStepStatus::running; }));
-
-  std::string long_cjk;
-  for (int i = 0; i < 40; ++i) {
-    long_cjk.append("并行验证测试");
-  }
-  const ParallelRunView settled = make_demo_parallel_run(long_cjk, CompanionId::moss, "pr-cjk", true);
-  REQUIRE(settled.phase == "done");
-  REQUIRE(settled.branches.size() >= 2U);
-  REQUIRE(is_valid_utf8_string(settled.query));
-  REQUIRE_FALSE(settled.answer_lead.empty());
-  REQUIRE(settled.answer_points.size() >= 2U);
-  for (const auto& br : settled.branches) {
-    REQUIRE(br.status == RunStepStatus::done);
-    REQUIRE_FALSE(br.steps.empty());
-    float cursor = br.start_offset_sec;
-    for (const auto& st : br.steps) {
-      REQUIRE(st.status == RunStepStatus::done);
-      REQUIRE(st.start_offset_sec >= cursor);
-      REQUIRE(st.done_offset_sec >= st.start_offset_sec);
-      REQUIRE(st.done_offset_sec <= settled.total_elapsed_sec);
-      cursor = st.done_offset_sec;
-    }
-  }
-}
-
 TEST_CASE("CodingThreadView showcase trace_steps and elapsed_sec satisfy timing and status invariants",
           "[unit][desktop-core][parallel-run]") {
   using namespace orangutan::vkui;
@@ -2520,7 +2478,7 @@ TEST_CASE("DesktopPreferences roundtrips JSON and falls back per-field on invali
     p.ui_zoom = 1.25F;
     p.reduce_motion = true;
     p.animate_companions = false;
-    p.inspector_visible = false;
+    p.inspector_visible = true;
     p.sidebar_width = 280.0F;
     p.inspector_width = 340.0F;
     p.send_key = SendKey::ctrl_enter;

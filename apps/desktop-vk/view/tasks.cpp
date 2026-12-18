@@ -174,8 +174,6 @@ void render_tasks_view(UiCtx& ctx,
                         std::max(0.0F, body_rect.x + body_rect.w - (splitter_x + 1.0F)),
                         body_rect.h};
 
-  ctx.dl.rect(left_pane, 10.0F, th.panel);
-
   // Left Pane: 40px Compact Filter Strip + Scrollable Thread List
   const Rect filter_strip{left_pane.x, left_pane.y + 4.0F, left_pane.w, kTasksFilterBarHeight};
 
@@ -327,7 +325,6 @@ void render_tasks_view(UiCtx& ctx,
 
       // Clean quiet section header
       const Rect grp_hdr{list_x, ly, list_vp.w, 28.0F};
-      ctx.dl.rect(grp_hdr, 0.0F, th.panel.with_alpha(th.dark ? 0.50F : 0.65F));
       const float grp_title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                                list_x + 14.0F,
                                                                grp_hdr.y,
@@ -493,7 +490,7 @@ void render_tasks_view(UiCtx& ctx,
 
         float pr_reserve = 0.0F;
         if (!t.pr_tag.empty()) {
-          const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::mono);
+          const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::regular);
           pr_reserve = pw + 10.0F;
           ctx.atlas.draw_text_centered_y(ctx.dl,
                                          cx + cw - pw,
@@ -502,7 +499,7 @@ void render_tasks_view(UiCtx& ctx,
                                          t.pr_tag,
                                          type::meta,
                                          th.muted,
-                                         FontStyle::mono);
+                                         FontStyle::regular);
         }
 
         ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -553,7 +550,7 @@ void render_tasks_view(UiCtx& ctx,
       }
     }
 
-    if (!any_rendered) {
+    if (!any_rendered && !snap.coding_threads.empty()) {
       ctx.atlas.draw_text_ellipsis(ctx.dl,
                                    list_x + 16.0F,
                                    ly + 24.0F,
@@ -575,7 +572,13 @@ void render_tasks_view(UiCtx& ctx,
 
   // Right Detail Pane (fluid margins on narrow windows, optically centered max 760px on wide monitors)
   if (right_pane.w > 48.0F) {
-    if (selected_thread == nullptr) {
+    if (snap.coding_threads.empty()) {
+      draw_empty_state(ctx,
+                       right_pane,
+                       IconKind::rail_tasks,
+                       "No tasks yet",
+                       "Work you delegate to companions shows up here");
+    } else if (selected_thread == nullptr) {
       draw_empty_state(ctx, right_pane, IconKind::rail_tasks, "Select a thread", "Choose a coding thread from the list");
     } else {
       const CodingThreadView& sel = *selected_thread;
@@ -632,9 +635,9 @@ void render_tasks_view(UiCtx& ctx,
                                      dy,
                                      kActH,
                                      pr_eyebrow,
-                                     type::code,
+                                     type::label,
                                      th.muted,
-                                     FontStyle::mono,
+                                     FontStyle::medium,
                                      inline_actions ? std::max(40.0F, dw - total_act_w - 12.0F) : dw,
                                      true);
 

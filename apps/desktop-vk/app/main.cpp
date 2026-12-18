@@ -35,7 +35,7 @@ void print_help() {
                "(appearance|chat|providers|models|permissions|memory|storage|shortcuts|about)\n"
                "  --inspector-tab <tab>   Initial right inspector tab: threads|context|team (or legacy "
                "coding|handbook|computer|members|files|routines)\n"
-               "  --no-inspector          Start with the right inspector collapsed\n"
+               "  --inspector             Start with the right inspector docked open\n"
                "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
                "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
                "  --width <px>            Window/offscreen width (default: 1440)\n"
@@ -163,8 +163,8 @@ template <typename T>
     } else if (a == "--light") {
       opts.dark_mode = false;
       opts.explicit_theme = true;
-    } else if (a == "--no-inspector") {
-      opts.show_inspector = false;
+    } else if (a == "--inspector") {
+      opts.show_inspector = true;
     } else if (a == "--workspace" && i + 1 < argc) {
       opts.workspace_path = argv[++i];
     } else if ((a == "--state" || a == "--state-dir") && i + 1 < argc) {
@@ -210,6 +210,7 @@ template <typename T>
         return false;
       }
       opts.inspector_tab = *parsed;
+      opts.show_inspector = true;
     } else if (a == "--usage-range" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_usage_range(val);

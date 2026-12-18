@@ -48,7 +48,7 @@ namespace {
       .window_transparent = window_transparent,
       .initial_prefs = std::move(prefs),
       .initial_view = opts.initial_view,
-      .inspector_visible = opts.show_inspector && (persist_prefs ? prefs.inspector_visible : true),
+      .inspector_visible = opts.show_inspector || (persist_prefs && prefs.inspector_visible),
       .initial_inspector_tab = opts.inspector_tab,
       .initial_usage_range = opts.usage_range,
       .initial_usage_metric = opts.usage_metric,

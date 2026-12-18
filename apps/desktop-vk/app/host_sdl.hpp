@@ -20,7 +20,7 @@ struct LaunchOptions {
   std::string screenshot_path{};
   NavView initial_view{NavView::chat};
   InspectorTab inspector_tab{InspectorTab::coding};
-  bool show_inspector{true};
+  bool show_inspector{false};
   UsageRange usage_range{UsageRange::d7};
   UsageMetric usage_metric{UsageMetric::tokens};
   std::uint32_t width{1440U};

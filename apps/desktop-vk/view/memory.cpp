@@ -134,9 +134,8 @@ void render_memory_view(UiCtx& ctx,
   const Rect right_pane{splitter_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), area.h};
 
   // -------------------------------------------------------------------------
-  // Left Pane: Inset Rounded Tonal Panel (Scope Filter + Search + Note List)
+  // Left Pane: open list on the sheet (Scope Filter + Search + Note List)
   // -------------------------------------------------------------------------
-  ctx.dl.rect(left_pane, 10.0F, th.panel);
 
   constexpr float kInset = 10.0F;
   const float ctrl_w = std::max(40.0F, left_pane.w - kInset * 2.0F);

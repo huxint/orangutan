@@ -34,7 +34,7 @@ struct DesktopPreferences {
   float ui_zoom{1.00F};
   bool reduce_motion{false};
   bool animate_companions{true};
-  bool inspector_visible{true};
+  bool inspector_visible{false};
   float sidebar_width{0.0F};    ///< 0 = default width; otherwise clamped to [190, 380].
   float inspector_width{0.0F};  ///< 0 = default width; otherwise clamped to [248, 440].
   SendKey send_key{SendKey::enter};

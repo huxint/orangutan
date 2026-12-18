@@ -257,7 +257,7 @@ void render_account_menu(UiCtx& ctx,
   }
 
   float y = box.y + 12.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "WORKSPACE", type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Workspace", type::meta, th.muted, FontStyle::semibold);
   y += 16.0F;
   ctx.atlas.draw_text_ellipsis(ctx.dl,
                                box.x + 12.0F,

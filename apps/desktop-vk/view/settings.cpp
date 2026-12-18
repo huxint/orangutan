@@ -49,13 +49,13 @@ constexpr std::string_view kChatPreviewMarkdown =
 [[nodiscard]] std::string_view group_label(SettingsGroup g) noexcept {
   switch (g) {
     case SettingsGroup::personal:
-      return "PERSONAL";
+      return "Personal";
     case SettingsGroup::agent:
-      return "AGENT";
+      return "Agent";
     case SettingsGroup::system:
-      return "SYSTEM";
+      return "System";
   }
-  return "PERSONAL";
+  return "Personal";
 }
 
 [[nodiscard]] int effort_to_index(ReasoningEffort effort) noexcept {
@@ -155,7 +155,7 @@ constexpr std::string_view kChatPreviewMarkdown =
 }
 
 void draw_section_label(UiCtx& ctx, float x, float& y, std::string_view label) {
-  ctx.atlas.draw_text(ctx.dl, x, y, label, type::meta, ctx.theme.muted, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl, x, y, label, type::label, ctx.theme.subtext, FontStyle::semibold);
   y += 22.0F;
 }
 
@@ -464,29 +464,6 @@ void render_page_appearance(UiCtx& ctx,
       },
       row_highlight_alpha(state, "animate_companions"),
       false);
-
-  // Typography & Tabular Numerals Live Specimen
-  y += 14.0F;
-  const Rect card{x, y, w, 92.0F};
-  draw_card(ctx, card, 10.0F, false);
-  ctx.atlas.draw_text(ctx.dl, card.x + 14.0F, card.y + 11.0F, "TYPOGRAPHY SPECIMEN", type::meta, th.muted, FontStyle::semibold);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               card.x + 14.0F,
-                               card.y + 31.0F,
-                               card.w - 28.0F,
-                               "Inter 4.1 Variable · Optical sizing + Bilingual CJK · 03:47:12  |  99.7%  |  $14.82",
-                               type::body,
-                               th.text,
-                               FontStyle::regular);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
-                               card.x + 14.0F,
-                               card.y + 58.0F,
-                               card.w - 28.0F,
-                               "JetBrains Mono · std::expected<LayoutTree, Error>  // 0x5A67D8 · 1,048,576 tok",
-                               type::code,
-                               th.subtext,
-                               FontStyle::mono);
-  y += card.h + 12.0F;
 }
 
 void render_page_chat(UiCtx& ctx,
@@ -621,7 +598,7 @@ void render_page_chat(UiCtx& ctx,
 
   // Live Markdown Preview reflecting the live toggles above
   y += 14.0F;
-  draw_section_label(ctx, x, y, "LIVE RENDERING PREVIEW");
+  draw_section_label(ctx, x, y, "Live rendering preview");
   md::MarkdownStyle style = md::MarkdownStyle::for_agent(th);
   style.code_line_numbers = prefs.code_line_numbers;
   style.collapse_long_code = prefs.collapse_long_code;
@@ -678,7 +655,7 @@ void render_page_providers(UiCtx& ctx,
                 th.accent_line.with_alpha(route_hl * 0.7F),
                 1.0F);
   }
-  draw_section_label(ctx, x, y, "ACTIVE FAILOVER ROUTE");
+  draw_section_label(ctx, x, y, "Active failover route");
   if (s.route_chain.empty()) {
     ctx.atlas.draw_text(ctx.dl, x, y, "local-demo (built-in deterministic provider)", type::ui, th.subtext);
     y += 28.0F;
@@ -721,7 +698,7 @@ void render_page_providers(UiCtx& ctx,
                 8.0F,
                 th.accent_soft.with_alpha(prof_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "CONFIGURED PROFILES");
+  draw_section_label(ctx, x, y, "Configured profiles");
 
   if (s.profiles.empty()) {
     const Rect empty_card{x, y, w, 54.0F};
@@ -988,7 +965,7 @@ void render_page_permissions(UiCtx& ctx,
   if (rules_hl > 0.01F) {
     ctx.dl.rect(Rect{x - 10.0F, y - 4.0F, w + 20.0F, 30.0F}, 8.0F, th.accent_soft.with_alpha(rules_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "CONFIGURED PERMISSION RULES (READ-ONLY)");
+  draw_section_label(ctx, x, y, "Configured permission rules (read-only)");
 
   if (s.permission_rules.empty()) {
     const Rect empty_card{x, y, w, 52.0F};
@@ -1044,7 +1021,7 @@ void render_page_permissions(UiCtx& ctx,
   }
 
   if (!s.extra_read_roots.empty() || !s.extra_write_roots.empty()) {
-    draw_section_label(ctx, x, y, "EXTRA WORKSPACE ROOTS");
+    draw_section_label(ctx, x, y, "Extra workspace roots");
     for (const auto& r : s.extra_read_roots) {
       draw_badge(ctx, x, y + 2.0F, "READ", th.panel, th.subtext, type::meta);
       ctx.atlas.draw_text_ellipsis(ctx.dl, x + 56.0F, y + 3.0F, std::max(40.0F, w - 56.0F), r, type::code, th.text, FontStyle::mono);
@@ -1261,7 +1238,7 @@ void render_page_storage(UiCtx& ctx,
   if (files_hl > 0.01F) {
     ctx.dl.rect(Rect{x - 10.0F, y - 4.0F, w + 20.0F, 28.0F}, 8.0F, th.accent_soft.with_alpha(files_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "STATE DATABASES & PREFERENCES");
+  draw_section_label(ctx, x, y, "State databases & preferences");
 
   const float col0 = x;
   const float col0_w = std::round(std::clamp(w * 0.34F, 110.0F, 186.0F));
@@ -1368,6 +1345,37 @@ void render_page_shortcuts(UiCtx& ctx, const SettingsSheetState& state, float x,
   }
 }
 
+/// Typography & tabular-numeral live specimen shown on the About & Diagnostics page.
+void draw_typography_specimen(UiCtx& ctx, float x, float& y, float w) {
+  const Theme& th = ctx.theme;
+  const Rect card{x, y, w, 92.0F};
+  draw_card(ctx, card, 10.0F, false);
+  ctx.atlas.draw_text(ctx.dl,
+                      card.x + 14.0F,
+                      card.y + 11.0F,
+                      "Typography specimen",
+                      type::meta,
+                      th.muted,
+                      FontStyle::semibold);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               card.x + 14.0F,
+                               card.y + 31.0F,
+                               card.w - 28.0F,
+                               "Inter 4.1 Variable · Optical sizing + Bilingual CJK · 03:47:12  |  99.7%  |  $14.82",
+                               type::body,
+                               th.text,
+                               FontStyle::regular);
+  ctx.atlas.draw_text_ellipsis(ctx.dl,
+                               card.x + 14.0F,
+                               card.y + 58.0F,
+                               card.w - 28.0F,
+                               "JetBrains Mono · std::expected<LayoutTree, Error>  // 0x5A67D8 · 1,048,576 tok",
+                               type::code,
+                               th.subtext,
+                               FontStyle::mono);
+  y += card.h + 16.0F;
+}
+
 void render_page_about(UiCtx& ctx,
                        const AgentSnapshot& snap,
                        const SettingsSheetState& state,
@@ -1395,11 +1403,13 @@ void render_page_about(UiCtx& ctx,
                                th.muted);
   y += hero.h + 16.0F;
 
+  draw_typography_specimen(ctx, x, y, w);
+
   const float diag_hl = row_highlight_alpha(state, "diagnostics");
   if (diag_hl > 0.01F) {
     ctx.dl.rect(Rect{x - 10.0F, y - 4.0F, w + 20.0F, 28.0F}, 8.0F, th.accent_soft.with_alpha(diag_hl * 0.85F));
   }
-  draw_section_label(ctx, x, y, "VULKAN & ATLAS DIAGNOSTICS");
+  draw_section_label(ctx, x, y, "Vulkan & atlas diagnostics");
 
   const std::string gpu_str = ri.device_name.empty() ? std::string{"Vulkan GPU"} : ri.device_name;
   const std::string api_str = ri.api_version.empty() ? std::string{"Vulkan 1.0"} : ri.api_version;

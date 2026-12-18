@@ -179,9 +179,8 @@ void render_files_view(UiCtx& ctx,
   const Rect preview_pane{splitter_x + 1.0F, area.y, std::max(0.0F, area.x + area.w - (splitter_x + 1.0F)), area.h};
 
   // -------------------------------------------------------------------------
-  // Left Pane: Inset Rounded Tonal Panel (Filter Input + Crisp File Tree)
+  // Left Pane: open list on the sheet (Filter Input + Crisp File Tree)
   // -------------------------------------------------------------------------
-  ctx.dl.rect(tree_pane, 10.0F, th.panel);
 
   constexpr float kFilterPad = 10.0F;
   const Rect filter_box{tree_pane.x + kFilterPad,

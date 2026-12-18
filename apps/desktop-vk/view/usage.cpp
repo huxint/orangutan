@@ -811,7 +811,6 @@ void render_usage_view(UiCtx& ctx,
       const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
       constexpr float kSparkH = 22.0F;
       const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
-      ctx.dl.divider(spark_x, spark_bottom, spark_w, th.line_soft.with_alpha(0.75F), 1.0F);
 
       if (!spark.empty()) {
         const Color bar_col = th.chart_colors[row.color_index % th.chart_colors.size()];
@@ -820,11 +819,11 @@ void render_usage_view(UiCtx& ctx,
         const float bw = std::max(1.2F, sw - gap);
         const float inset = (sw - bw) * 0.5F;
         for (std::size_t b = 0U; b < spark.size(); ++b) {
-          const float v = std::clamp(spark[b], 0.0F, 1.0F);
-          if (v <= 0.0005F) {
+          // Sub-2px buckets are omitted so near-zero activity reads as whitespace instead of a dashed baseline.
+          const float bh = std::clamp(spark[b], 0.0F, 1.0F) * kSparkH;
+          if (bh < 2.0F) {
             continue;
           }
-          const float bh = std::max(1.6F, v * kSparkH);
           const float bx = spark_x + static_cast<float>(b) * sw + inset;
           ctx.dl.rect(Rect{bx, spark_bottom - bh, bw, bh}, std::min(1.2F, bw * 0.4F), bar_col);
         }

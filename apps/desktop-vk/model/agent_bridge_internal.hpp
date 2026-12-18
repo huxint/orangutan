@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -25,6 +26,7 @@
 #include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/detached.hpp>
+#include <asio/post.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/use_awaitable.hpp>
 #include <asio/use_future.hpp>
@@ -138,7 +140,6 @@ struct AgentBridge::Impl {
   std::string active_turn_thread_id;
   std::int64_t active_turn_start_ms{0};
   std::string showcase_stream_full_text;
-  bool active_turn_recorded_usage{false};
 
   struct ApprovalGate {
     std::shared_ptr<asio::steady_timer> timer;
@@ -198,104 +199,78 @@ struct AgentBridge::Impl {
     return started && !showcase_pinned && desktop_store != nullptr && runtime != nullptr && strand.has_value();
   }
 
-  void persist_conversation_async(ConversationSummary conv, std::int64_t ts_ms) {
+  /// One queued personal.db write plus the drain token keeping shutdown waiting until it commits.
+  struct PendingWrite {
+    std::move_only_function<async::Awaitable<void>()> op;
+    std::shared_ptr<PendingWriteToken> token;
+  };
+  std::deque<PendingWrite> write_queue;  ///< Strand-only FIFO of desktop SQLite writes.
+  bool write_draining{false};            ///< Strand-only: a drainer coroutine is active.
+
+  /// Queues a personal.db write. Writes commit strictly in submission order so later snapshots of the same row
+  /// (rename, pin, preview updates) can never be overwritten by earlier ones racing on the CPU pool.
+  void enqueue_write(std::move_only_function<async::Awaitable<void>()> op) {
     auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, conv = std::move(conv), ts_ms, token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->upsert_conversation(std::move(conv), ts_ms),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    asio::post(*strand, [this, op = std::move(op), token = std::move(token)]() mutable {
+      write_queue.push_back(PendingWrite{.op = std::move(op), .token = std::move(token)});
+      if (!write_draining) {
+        write_draining = true;
+        asio::co_spawn(*strand, drain_write_queue(), asio::detached);
+      }
+    });
+  }
+
+  async::Awaitable<void> drain_write_queue() {
+    while (!write_queue.empty()) {
+      PendingWrite next = std::move(write_queue.front());
+      write_queue.pop_front();
+      if (desktop_store != nullptr) {
+        co_await asio::co_spawn(runtime->cpu_executor(), next.op(), asio::use_awaitable);
+      }
+    }
+    write_draining = false;
+  }
+
+  void persist_conversation_async(ConversationSummary conv, std::int64_t ts_ms) {
+    enqueue_write([this, conv = std::move(conv), ts_ms]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->upsert_conversation(std::move(conv), ts_ms));
+    });
   }
 
   void persist_messages_async(std::string conv_id, std::vector<ChatMessage> msgs) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, conv_id = std::move(conv_id), msgs = std::move(msgs), token = std::move(token)]() mutable
-            -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(
-                runtime->cpu_executor(),
-                desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)),
-                asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, conv_id = std::move(conv_id), msgs = std::move(msgs)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)));
+    });
   }
 
   void persist_delete_conversation_async(std::string conv_id) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, conv_id = std::move(conv_id), token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->delete_conversation(std::move(conv_id)),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, conv_id = std::move(conv_id)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->delete_conversation(std::move(conv_id)));
+    });
   }
 
   void persist_agent_override_async(AgentOverrideRecord rec) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, rec = std::move(rec), token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->upsert_agent_override(std::move(rec)),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, rec = std::move(rec)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->upsert_agent_override(std::move(rec)));
+    });
   }
 
   void persist_coding_thread_async(CodingThreadView thread, std::int64_t ts_ms) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, thread = std::move(thread), ts_ms, token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->upsert_coding_thread(std::move(thread), ts_ms),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, thread = std::move(thread), ts_ms]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->upsert_coding_thread(std::move(thread), ts_ms));
+    });
   }
 
   void persist_delete_coding_thread_async(std::string id) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, id = std::move(id), token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->delete_coding_thread(std::move(id)),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, id = std::move(id)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->delete_coding_thread(std::move(id)));
+    });
   }
 
   void persist_usage_event_async(UsageEventRecord rec) {
-    auto token = std::make_shared<PendingWriteToken>(*this);
-    asio::co_spawn(
-        *strand,
-        [this, rec = std::move(rec), token = std::move(token)]() mutable -> async::Awaitable<void> {
-          if (desktop_store != nullptr) {
-            static_cast<void>(co_await asio::co_spawn(runtime->cpu_executor(),
-                                                      desktop_store->insert_usage_event(std::move(rec)),
-                                                      asio::use_awaitable));
-          }
-        },
-        asio::detached);
+    enqueue_write([this, rec = std::move(rec)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->insert_usage_event(std::move(rec)));
+    });
   }
 
   async::Awaitable<void> load_persisted_state() {
@@ -470,16 +445,21 @@ struct AgentBridge::Impl {
               }
 
               const auto aid = bridge_detail::make_id();
+              const CompanionId requester = [&] {
+                std::lock_guard lock{mu};
+                return bridge_detail::companion_from_agent_key(ask->who.agent_key, state.lead_companion);
+              }();
               auto timer = std::make_shared<asio::steady_timer>(*strand);
               timer->expires_at(std::chrono::steady_clock::time_point::max());
               {
                 StateWrite lock{*this};
                 approval_gates[aid] = ApprovalGate{.timer = timer, .decision = std::nullopt};
                 state.active_mood = CompanionMood::guarding;
-                state.status_line = "石墩正在等你确认关键操作";
-                state.waiting_agent_banner = "Pebble is waiting for an answer";
+                state.status_line = std::format("{} 正在等你确认关键操作", companion_profile(requester).nickname);
+                state.waiting_agent_banner =
+                    std::format("{} is waiting for an answer", companion_profile(requester).name);
                 for (auto& a : state.agents) {
-                  if (a.id == CompanionId::pebble) {
+                  if (a.id == requester) {
                     a.status = AgentOnlineStatus::waiting;
                     a.current_task = std::format("Awaiting approval: {}", ask->tool_name);
                   }
@@ -489,6 +469,7 @@ struct AgentBridge::Impl {
                     .action_name = ask->tool_name,
                     .target = bridge_detail::summarize_target(ask->tool_name, ask->input_json),
                     .reason = ask->decision_reason,
+                    .requester = requester,
                 };
               }
 
@@ -508,7 +489,7 @@ struct AgentBridge::Impl {
                 static_cast<void>(resolve_parallel_runs_locked(aid, approved));
                 state.waiting_agent_banner.clear();
                 for (auto& a : state.agents) {
-                  if (a.id == CompanionId::pebble) {
+                  if (a.id == requester) {
                     a.status = AgentOnlineStatus::online;
                     a.current_task = approved ? "Approved workspace action" : "Blocked unapproved action";
                   }
@@ -616,7 +597,6 @@ struct AgentBridge::Impl {
                       std::chrono::duration_cast<std::chrono::milliseconds>(ta->duration).count());
                   const auto excerpt =
                       ta->succeeded ? bridge_detail::truncate_utf8(ta->output_text, 320U) : bridge_detail::truncate_utf8(ta->error_message, 320U);
-                  std::optional<CodingThreadView> new_thread_to_persist;
                   {
                     StateWrite lock{*this};
                     const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, state.lead_companion);
@@ -679,54 +659,6 @@ struct AgentBridge::Impl {
                       }
                     }
 
-                    // Record workspace-modifying tools as live coding threads when not already running a dedicated thread.
-                    if (active_turn_thread_id.empty() &&
-                        (ta->tool_name == "FileWrite" || ta->tool_name == "ShellExec" || ta->tool_name == "FileEdit")) {
-                      const float elapsed = std::max(0.1F, static_cast<float>(dur_ms) / 1000.0F);
-                      const float split = elapsed * 0.35F;
-                      CodingThreadView created{
-                          .id = bridge_detail::make_id(),
-                          .title = std::format("{}: {}", ta->tool_name, target),
-                          .summary = excerpt.empty() ? "Executed in local workspace" : bridge_detail::truncate_utf8(excerpt, 96U),
-                          .status = ta->succeeded ? CodingThreadStatus::settled : CodingThreadStatus::waiting_on_you,
-                          .pr_tag = {},
-                          .model_label =
-                              bridge_detail::format_model_effort_label(state.settings.model_name, state.settings.reasoning_effort),
-                          .time_ago = "just now",
-                          .assignee = who,
-                          .detail_markdown = excerpt,
-                          .conversation_id = active_turn_conv_id,
-                          .trace_steps =
-                              {
-                                  ParallelRunStep{
-                                      .label = "Evaluating workspace permission rule",
-                                      .status = RunStepStatus::done,
-                                      .icon = RunStepIcon::shield,
-                                      .start_offset_sec = 0.0F,
-                                      .done_offset_sec = split,
-                                  },
-                                  ParallelRunStep{
-                                      .label = std::format("{} · {}", ta->tool_name, target),
-                                      .status = ta->succeeded ? RunStepStatus::done : RunStepStatus::failed,
-                                      .icon =
-                                          ta->tool_name == "ShellExec" ? RunStepIcon::terminal : RunStepIcon::file,
-                                      .start_offset_sec = split,
-                                      .done_offset_sec = elapsed,
-                                  },
-                              },
-                          .elapsed_sec = elapsed,
-                      };
-                      state.coding_threads.insert(state.coding_threads.begin(), created);
-                      if (state.coding_threads.size() > 32U) {
-                        state.coding_threads.resize(32U);
-                      }
-                      if (can_persist_locked()) {
-                        new_thread_to_persist = std::move(created);
-                      }
-                    }
-                  }
-                  if (new_thread_to_persist.has_value()) {
-                    persist_coding_thread_async(std::move(*new_thread_to_persist), now);
                   }
                 }
                 co_return;
@@ -756,19 +688,15 @@ struct AgentBridge::Impl {
                     ++state.computer.total_turns;
                     const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, state.lead_companion);
                     if (total_tok > 0U) {
-                      active_turn_recorded_usage = true;
-                      const bool is_coding_turn = !active_turn_thread_id.empty() ||
-                                                  (!state.subtasks.empty() && state.subtasks.size() > 1U);
-                      const std::uint64_t hatched = is_coding_turn ? total_tok / 3U : 0U;
-                      const std::uint64_t solid = total_tok - hatched;
-                      const double hatched_cost = is_coding_turn ? cost / 3.0 : 0.0;
+                      // Turns driven by a coding thread count entirely toward the hatched "Coding threads" series.
+                      const bool is_thread_turn = !active_turn_thread_id.empty();
                       UsageEventRecord rec{
                           .timestamp_ms = ts,
                           .companion = who,
-                          .tokens = solid,
-                          .hatched_tokens = hatched,
-                          .cost_usd = cost - hatched_cost,
-                          .hatched_cost_usd = hatched_cost,
+                          .tokens = is_thread_turn ? 0U : total_tok,
+                          .hatched_tokens = is_thread_turn ? total_tok : 0U,
+                          .cost_usd = is_thread_turn ? 0.0 : cost,
+                          .hatched_cost_usd = is_thread_turn ? cost : 0.0,
                       };
                       usage_records.push_back(rec);
                       rebuild_usage_locked(ts);

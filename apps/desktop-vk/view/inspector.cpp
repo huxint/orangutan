@@ -289,7 +289,7 @@ void draw_section_heading(UiCtx& ctx,
     tx = r.x + 16.0F;
     ctx.add_hit(hit, std::move(on_toggle), CursorKind::pointer);
   }
-  ctx.atlas.draw_text_centered_y(ctx.dl, tx, r.y, r.h, title, type::meta, th.muted, FontStyle::semibold);
+  ctx.atlas.draw_text_centered_y(ctx.dl, tx, r.y, r.h, title, type::label, th.subtext, FontStyle::semibold);
   if (!right_meta.empty()) {
     const float mw = ctx.atlas.measure_text(right_meta, type::meta, FontStyle::medium);
     ctx.atlas.draw_text_centered_y(
@@ -645,7 +645,7 @@ void draw_threads_tab(UiCtx& ctx,
   const std::string active_cnt = std::to_string(layout.active.size());
   draw_section_heading(ctx,
                        Rect{x, cy, content_w, kSectionHeaderH},
-                       "ACTIVE",
+                       "Active",
                        active_cnt,
                        layout.waiting_count > 0U ? th.amber : th.muted,
                        true,
@@ -675,7 +675,7 @@ void draw_threads_tab(UiCtx& ctx,
   // 2. Recent Tools Card
   cy += kSectionGap;
   const std::string tools_cnt = std::to_string(layout.tool_count);
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "RECENT TOOLS", tools_cnt, th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Recent tools", tools_cnt, th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect tools_card{x, cy, content_w, layout.tools_card_h};
@@ -714,9 +714,15 @@ void draw_threads_tab(UiCtx& ctx,
       } else {
         const std::string dur = entry.duration_ms > 0U ? format_duration_ms(entry.duration_ms) : entry.status;
         if (!dur.empty()) {
-          const float dw = ctx.atlas.measure_text(dur, type::meta, FontStyle::mono);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, right_x - dw, inner_row.y + 3.0F, 17.0F, dur, type::meta, th.muted, FontStyle::mono);
+          const float dw = ctx.atlas.measure_text(dur, type::meta, FontStyle::regular);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         right_x - dw,
+                                         inner_row.y + 3.0F,
+                                         17.0F,
+                                         dur,
+                                         type::meta,
+                                         th.muted,
+                                         FontStyle::regular);
           right_x -= dw + 8.0F;
         }
       }
@@ -758,7 +764,7 @@ void draw_threads_tab(UiCtx& ctx,
   const std::string settled_cnt = std::to_string(layout.settled.size());
   draw_section_heading(ctx,
                        Rect{x, cy, content_w, kSectionHeaderH},
-                       "SETTLED",
+                       "Settled",
                        settled_cnt,
                        th.muted,
                        true,
@@ -871,7 +877,7 @@ void draw_context_tab(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // Section 1: Compact Session Properties Card (Model, Cache, Context Window)
   // -------------------------------------------------------------------------
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "SESSION", "", th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Session", "", th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect sess_card{x, cy, content_w, layout.session_card_h};
@@ -956,8 +962,15 @@ void draw_context_tab(UiCtx& ctx,
   // -------------------------------------------------------------------------
   const float mem_right_reserve = cbs.on_open_memory_view ? 24.0F : 0.0F;
   const std::string mem_cnt = std::to_string(snap.notes.size());
-  draw_section_heading(
-      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "MEMORY", mem_cnt, th.muted, false, true, {}, mem_right_reserve);
+  draw_section_heading(ctx,
+                       Rect{x, cy, content_w, kSectionHeaderH},
+                       "Memory",
+                       mem_cnt,
+                       th.muted,
+                       false,
+                       true,
+                       {},
+                       mem_right_reserve);
   if (cbs.on_open_memory_view) {
     draw_icon_button(ctx,
                      Rect{x + content_w - 20.0F, cy, 20.0F, 20.0F},
@@ -1073,8 +1086,15 @@ void draw_context_tab(UiCtx& ctx,
   // Section 3: Curated Key Workspace Files Card
   // -------------------------------------------------------------------------
   const std::string files_cnt = std::to_string(layout.total_workspace_files);
-  draw_section_heading(
-      ctx, Rect{x, cy, content_w, kSectionHeaderH}, "KEY FILES", files_cnt, th.muted, false, true, {}, 24.0F);
+  draw_section_heading(ctx,
+                       Rect{x, cy, content_w, kSectionHeaderH},
+                       "Key files",
+                       files_cnt,
+                       th.muted,
+                       false,
+                       true,
+                       {},
+                       24.0F);
   draw_icon_button(
       ctx,
       Rect{x + content_w - 20.0F, cy, 20.0F, 20.0F},
@@ -1136,9 +1156,10 @@ void draw_context_tab(UiCtx& ctx,
     ctx.dl.icon(ficon, inner.x + 14.0F, inner.center_y(), 12.5F, fcol);
 
     const std::string sz = format_file_size(entry.size_bytes);
-    const float sw = ctx.atlas.measure_text(sz, type::meta, FontStyle::mono);
+    const float sw = ctx.atlas.measure_text(sz, type::meta, FontStyle::regular);
     const float right_x = inner.x + inner.w - 8.0F;
-    ctx.atlas.draw_text_centered_y(ctx.dl, right_x - sw, inner.y, inner.h, sz, type::meta, th.muted, FontStyle::mono);
+    ctx.atlas
+        .draw_text_centered_y(ctx.dl, right_x - sw, inner.y, inner.h, sz, type::meta, th.muted, FontStyle::regular);
 
     const float tx = inner.x + 28.0F;
     const float max_nw = std::max(40.0F, right_x - sw - 8.0F - tx);
@@ -1288,10 +1309,16 @@ void draw_team_card_row(UiCtx& ctx,
     right_limit = set_lead_r.x - 6.0F;
   } else {
     const std::string model = compact_model_name(a.assigned_model);
-    const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::mono);
+    const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::regular);
     if (right_limit - mw > tx + 44.0F) {
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, right_limit - mw, inner.y + 6.0F, 18.0F, model, type::meta, th.muted, FontStyle::mono);
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     right_limit - mw,
+                                     inner.y + 6.0F,
+                                     18.0F,
+                                     model,
+                                     type::meta,
+                                     th.muted,
+                                     FontStyle::regular);
       right_limit -= mw + 6.0F;
     }
   }
@@ -1350,7 +1377,7 @@ void draw_team_tab(UiCtx& ctx,
   } else {
     room_meta = std::to_string(part.in_room.size());
   }
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "IN ROOM", room_meta, th.muted);
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "In room", room_meta, th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   const Rect room_card{x, cy, content_w, part.in_room_card_h};
@@ -1370,7 +1397,7 @@ void draw_team_tab(UiCtx& ctx,
   if (!part.others.empty()) {
     cy += kSectionGap;
     const std::string other_cnt = std::to_string(part.others.size());
-    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "OTHER", other_cnt, th.muted);
+    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Other", other_cnt, th.muted);
     cy += kSectionHeaderH + kSectionHeaderGap;
 
     const Rect other_card{x, cy, content_w, part.others_card_h};

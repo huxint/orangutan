@@ -359,8 +359,6 @@ void render_routines_view(UiCtx& ctx,
     return;
   }
 
-  ctx.dl.rect(right_pane, 10.0F, th.panel);
-
   const ContentColumn right_col =
       smooth_content_column(ctx, widget_id("routines.right.col_x"), right_pane, 560.0F, 14.0F, 24.0F, 10.0F);
   const float qa_x = std::round(right_col.x);

@@ -19,10 +19,10 @@ namespace {
 constexpr float kPi = std::numbers::pi_v<float>;
 
 constexpr float kOuterRadius = 14.0F;
-constexpr float kInnerRadius = 11.0F;
+constexpr float kInnerRadius = 12.0F;
 constexpr float kTopHeaderH = 46.0F;
 constexpr float kBottomStripH = 50.0F;
-constexpr float kInnerInsetX = 10.0F;
+constexpr float kInnerInsetX = 0.0F;
 constexpr float kCanvasPadX = 16.0F;
 constexpr float kCanvasPadTop = 14.0F;
 constexpr float kCanvasPadBottom = 14.0F;
@@ -71,12 +71,13 @@ eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset pr
   return motion != nullptr ? motion->spring(id, target, preset, true) : target;
 }
 
+// Single tonal layer: header and telemetry strip sit directly on the chat sheet; only the execution tree is recessed.
 [[nodiscard]] Color outer_shell_bg(const Theme& th) noexcept {
-  return th.panel;
+  return th.surface;
 }
 
 [[nodiscard]] Color inner_canvas_bg(const Theme& th) noexcept {
-  return th.surface;
+  return th.panel;
 }
 
 [[nodiscard]] Color faint_ink(const Theme& th) noexcept {
@@ -874,7 +875,7 @@ float render_parallel_run_card(UiCtx& ctx,
   const Color shell_bg = outer_shell_bg(th);
   const Color canvas_bg = inner_canvas_bg(th);
 
-  // 1. Borderless Tonal Outer Shell
+  // 1. Outer shell (matches the chat sheet so the card reads as one layer)
   ctx.dl.rect(shell, kOuterRadius, shell_bg);
 
   // 2. Top Header (46px tall, 16px horizontal padding)
@@ -923,7 +924,7 @@ float render_parallel_run_card(UiCtx& ctx,
     }
   }
 
-  // 3. Recessed Borderless Inner Canvas (contrasts cleanly with tonal outer shell)
+  // 3. Recessed tonal execution-tree canvas (the card's only visible surface)
   const Rect canvas{shell.x + kInnerInsetX, shell.y + kTopHeaderH, lay.canvas_w, lay.canvas_h};
   ctx.dl.rect(canvas, kInnerRadius, canvas_bg);
 
@@ -1369,7 +1370,7 @@ float render_parallel_run_card(UiCtx& ctx,
 
   const float btn_hov = ctx.smooth(widget_id("prun.replay.hov", lay.run_hash), btn_hovered ? 1.0F : 0.0F, 18.0F);
   const float btn_press = ctx.smooth(widget_id("prun.replay.press", lay.run_hash), btn_pressed ? 1.0F : 0.0F, 28.0F);
-  const Color base_bg = ui_state.replay_active ? th.accent_soft : th.surface;
+  const Color base_bg = ui_state.replay_active ? th.accent_soft : th.panel;
   const Color hov_bg = ui_state.replay_active ? lerp_color(th.accent_soft, th.accent, 0.14F) : th.hover;
   const Color press_bg = ui_state.replay_active ? lerp_color(th.accent_soft, th.accent, 0.22F) : th.fill(1.6F);
   const Color primary_bg = lerp_color(lerp_color(base_bg, hov_bg, btn_hov), press_bg, btn_press);

@@ -602,30 +602,6 @@ void AgentBridge::seed_showcase_state() {
     };
   }
 
-  // 3. Parallel Sub-Tasks & Pebble Approval Gate
-  impl_->state.subtasks = {
-      SubTaskCard{.id = "st1",
-                  .assignee = CompanionId::scout,
-                  .title = "核查仓库与测试状态",
-                  .status = "done",
-                  .detail = "16/16 核心测试通过 · 0 警告"},
-      SubTaskCard{.id = "st2",
-                  .assignee = CompanionId::fern,
-                  .title = "起草 v2.0 发布清单",
-                  .status = "running",
-                  .detail = "等待写入工作区确认"},
-      SubTaskCard{.id = "st3",
-                  .assignee = CompanionId::moss,
-                  .title = "沉淀中文结论偏好",
-                  .status = "done",
-                  .detail = "已写入本地 SQLite FTS5"},
-      SubTaskCard{.id = "st4",
-                  .assignee = CompanionId::pip,
-                  .title = "安排 20:00 复查与触发器",
-                  .status = "done",
-                  .detail = "已加入提醒与 Routines"},
-  };
-
   // 4. Coding Threads (Waiting on you + Running + Settled — matching Cumora Screenshots 0 & 1)
   impl_->state.coding_threads = {
       CodingThreadView{
@@ -820,16 +796,6 @@ void AgentBridge::seed_showcase_state() {
   // 5. Routines & Automated Triggers (matching Cumora Screenshot 4)
   impl_->state.routines = {
       RoutineView{
-          .id = "rt-1",
-          .title = "desktop-vk main merge → Validate & PNG snapshot",
-          .trigger_desc = "When a pull request merges · orangutan/desktop",
-          .schedule_label = "On PR merge",
-          .enabled = true,
-          .icon_kind = RoutineIconKind::git_branch,
-          .last_run_label = "2h ago",
-          .conversation_id = cid,
-      },
-      RoutineView{
           .id = "rt-2",
           .title = "Nightly C++26 CI & sanitizer regression sweep",
           .trigger_desc = "Every night at 02:00 · orangutan/core",
@@ -848,16 +814,6 @@ void AgentBridge::seed_showcase_state() {
           .icon_kind = RoutineIconKind::sparkles,
           .last_run_label = "2d ago",
           .conversation_id = cid,
-      },
-      RoutineView{
-          .id = "rt-4",
-          .title = "Token budget & CI credit anomaly guard",
-          .trigger_desc = "When hourly spend exceeds $5.00 · all agents",
-          .schedule_label = "Spend alert",
-          .enabled = false,
-          .icon_kind = RoutineIconKind::terminal,
-          .last_run_label = "4d ago",
-          .conversation_id = "ch-ci-ops",
       },
   };
 
