@@ -4031,3 +4031,53 @@ TEST_CASE("IntentQueue preserves FIFO order and empties atomically on take()", "
   queue.clear();
   REQUIRE(queue.empty());
 }
+
+TEST_CASE("project_team_to_parallel_run converts runtime team snapshots into structured ParallelRunView trees",
+          "[unit][desktop-core][parallel-run]") {
+  using namespace orangutan::vkui;
+
+  std::vector<TeamTaskProjection> tasks{
+      TeamTaskProjection{
+          .key = "audit-ui",
+          .member = "fern",
+          .companion = CompanionId::fern,
+          .status = RunStepStatus::done,
+          .status_label = "Accepted",
+          .report = "0 Vulkan validation errors across 1440x900",
+      },
+      TeamTaskProjection{
+          .key = "gate-docs",
+          .member = "docs-specialist",
+          .companion = CompanionId::pebble,
+          .status = RunStepStatus::waiting_approval,
+          .status_label = "In leader review",
+          .feedback = "Check contract links before accepting",
+          .depends_on = {"audit-ui"},
+          .attempt = 2U,
+      },
+  };
+
+  const ParallelRunView run =
+      project_team_to_parallel_run("team-42", "Audit desktop UI and docs", false, tasks, 5U, 12400U, 8.2F);
+  REQUIRE(run.id == "team-team-42");
+  REQUIRE(run.phase == "waiting");
+  REQUIRE(run.branches.size() == 2U);
+  REQUIRE(run.sources_count == 5U);
+  REQUIRE(run.total_tokens == 12400U);
+  REQUIRE(run.branches[0].status == RunStepStatus::done);
+  REQUIRE(run.branches[1].status == RunStepStatus::waiting_approval);
+  REQUIRE(run.branches[1].steps.size() == 3U);  // depends_on + attempt + feedback
+  REQUIRE(run.branches[1].steps[0].label == "Depends on audit-ui");
+  REQUIRE(run.branches[1].steps[1].label.contains("attempt 2"));
+  REQUIRE(run.answer_points.size() == 1U);
+  REQUIRE(run.answer_points[0].contains("audit-ui"));
+
+  // Once all tasks are accepted, phase converges to done.
+  tasks[1].status = RunStepStatus::done;
+  tasks[1].status_label = "Accepted";
+  tasks[1].report = "Contracts synced";
+  const ParallelRunView finished =
+      project_team_to_parallel_run("team-42", "Audit desktop UI and docs", false, tasks, 5U, 12400U, 9.4F);
+  REQUIRE(finished.phase == "done");
+  REQUIRE(finished.answer_points.size() == 2U);
+}

@@ -295,6 +295,8 @@ void AgentBridge::seed_showcase_state() {
       .action_name = "FileWrite",
       .target = "RELEASE_CHECKLIST.md",
       .reason = "小蕨请求将整理好的发布清单写入当前工作区",
+      .requester = CompanionId::pebble,
+      .conversation_id = cid,
   };
   impl_->state.waiting_agent_banner = "Pebble is waiting for an answer";
 
@@ -890,6 +892,7 @@ void AgentBridge::seed_showcase_state() {
           .duration_ms = 2810U,
           .time_label = "03:45 PM",
           .agent = CompanionId::fern,
+          .conversation_id = cid,
       },
       ToolExecutionEntry{
           .id = "tl-2",
@@ -897,9 +900,12 @@ void AgentBridge::seed_showcase_state() {
           .target = "RELEASE_CHECKLIST.md",
           .status = "running",
           .output_excerpt = "Waiting for Pebble approval gate…",
+          .diff_excerpt = "+ # v2.0 Release Checklist\n+ - [x] Vulkan 1.0 validation 0 errors\n+ - [x] 17/17 C++26 "
+                          "test suites passing",
           .duration_ms = 0U,
           .time_label = "03:46 PM",
           .agent = CompanionId::pebble,
+          .conversation_id = cid,
       },
       ToolExecutionEntry{
           .id = "tl-3",
@@ -910,6 +916,7 @@ void AgentBridge::seed_showcase_state() {
           .duration_ms = 4U,
           .time_label = "03:22 PM",
           .agent = CompanionId::moss,
+          .conversation_id = cid,
       },
       ToolExecutionEntry{
           .id = "tl-4",
@@ -920,8 +927,58 @@ void AgentBridge::seed_showcase_state() {
           .duration_ms = 4120U,
           .time_label = "03:19 PM",
           .agent = CompanionId::scout,
+          .conversation_id = cid,
       },
   };
+
+  impl_->state.active_session_context = SessionContextView{
+      .saved_messages = 14,
+      .summarized_messages = 6,
+      .last_input_tokens = 14200U,
+      .last_output_tokens = 3400U,
+      .last_cache_read_tokens = 14140U,
+      .last_model = "claude-opus-4-6",
+      .served_profile = "anthropic-primary",
+      .valid = true,
+  };
+  impl_->conv_session_context[cid] = impl_->state.active_session_context;
+
+  impl_->state.recalled_notes = {
+      RecalledMemoryHit{
+          .id = "n1",
+          .title = "回复风格偏好",
+          .scope = "personal",
+          .source = "MemoryRecall",
+          .score = 0.94,
+      },
+      RecalledMemoryHit{
+          .id = "n2",
+          .title = "Orangutan 原生桌面端视觉原则",
+          .scope = "shared",
+          .source = "MemoryRecall",
+          .score = 0.87,
+      },
+  };
+  impl_->conv_recalled_notes[cid] = impl_->state.recalled_notes;
+
+  impl_->state.touched_files = {
+      TouchedFileEntry{
+          .rel_path = "apps/desktop-vk/shaders/ui.frag",
+          .action = "edit",
+          .diff_excerpt = "- vec4 hatch = mix(col, stripe, 0.5);\n+ float aa = max(fwidth(phase), 0.02);\n+ base_col = "
+                          "mix(stripe_col, base_col, smoothstep(ratio - aa, ratio + aa, phase));",
+          .agent = CompanionId::fern,
+          .time_label = "03:44 PM",
+      },
+      TouchedFileEntry{
+          .rel_path = "RELEASE_CHECKLIST.md",
+          .action = "write",
+          .diff_excerpt = "+ # v2.0 Release Checklist\n+ - [x] Vulkan 1.0 validation 0 errors",
+          .agent = CompanionId::pebble,
+          .time_label = "03:46 PM",
+      },
+  };
+  impl_->conv_touched_files[cid] = impl_->state.touched_files;
 
   if (impl_->state.workspace_files.empty() && !impl_->state.workspace_path.empty()) {
     impl_->state.workspace_files = bridge_detail::scan_workspace_entries(impl_->state.workspace_path);

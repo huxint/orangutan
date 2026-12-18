@@ -96,6 +96,7 @@ struct PendingApprovalView {
   std::string target{};
   std::string reason{};
   CompanionId requester{CompanionId::oran};  ///< Agent whose tool call raised the approval.
+  std::string conversation_id{};             ///< Conversation awaiting this approval.
 };
 
 /// Execution status for a single step or branch in a parallel run tree.
@@ -186,6 +187,7 @@ struct ChatMessage {
   std::string tool_name{};
   std::string tool_summary{};
   std::string tool_output{};
+  std::string diff_excerpt{};
   std::uint32_t turns_count{0};
   std::string status{};  // "running" | "done" | "waiting" | "error"
   std::optional<ParallelRunView> parallel_run{};
@@ -346,16 +348,48 @@ struct WorkspaceFileEntry {
   std::uint8_t depth{0};
 };
 
-/// Recorded tool invocation displayed in the Computer inspector.
+/// Recorded tool invocation displayed in the conversation activity inspector.
 struct ToolExecutionEntry {
   std::string id{};
   std::string tool_name{};
   std::string target{};
   std::string status{};  // "running" | "done" | "error" | "denied"
   std::string output_excerpt{};
+  std::string diff_excerpt{};
   std::uint32_t duration_ms{0};
   std::string time_label{};
   CompanionId agent{CompanionId::oran};
+  std::string conversation_id{};
+};
+
+/// Memory note recalled for the active conversation via `hook::Event::memory_read_after`.
+struct RecalledMemoryHit {
+  std::string id{};
+  std::string title{};
+  std::string scope{};   // "personal" | "shared"
+  std::string source{};  // "MemoryRecall" | "MemoryRecall:index"
+  double score{0.0};
+};
+
+/// Real session transcript & compaction metadata from `bootstrap::inspect_session()`.
+struct SessionContextView {
+  std::int64_t saved_messages{0};
+  std::int64_t summarized_messages{0};
+  std::uint64_t last_input_tokens{0};
+  std::uint64_t last_output_tokens{0};
+  std::uint64_t last_cache_read_tokens{0};
+  std::string last_model{};
+  std::string served_profile{};
+  bool valid{false};
+};
+
+/// Workspace file edited or written in the active conversation.
+struct TouchedFileEntry {
+  std::string rel_path{};
+  std::string action{};  // "edit" | "write"
+  std::string diff_excerpt{};
+  CompanionId agent{CompanionId::oran};
+  std::string time_label{};
 };
 
 /// Local runtime, SQLite database paths, and recent tool execution telemetry.
@@ -458,6 +492,11 @@ struct AgentSnapshot {
   std::string waiting_agent_banner{};
   std::uint64_t due_reminder_seq{0U};
   std::string due_reminder_notice{};
+
+  SessionContextView active_session_context{};
+  std::vector<RecalledMemoryHit> recalled_notes{};
+  std::vector<TouchedFileEntry> touched_files{};
+  std::optional<ParallelRunView> active_team_run{};
 };
 
 }  // namespace orangutan::vkui

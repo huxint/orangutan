@@ -365,6 +365,11 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
     REQUIRE(after_send->messages.front().attachments == std::vector<std::string>{"NOTES.md"});
     const std::string first_assistant_id = after_send->messages.back().id;
 
+    // Real inspect_session() populates active_session_context with persisted transcript counts.
+    REQUIRE(watcher.wait_until(bridge, [](const AgentSnapshot& s) {
+      return s.active_session_context.valid && s.active_session_context.saved_messages >= 2;
+    }));
+
     // Regenerate replaces the latest assistant message cleanly while preserving the user message & attachments.
     REQUIRE(bridge.regenerate_last_response());
     REQUIRE(watcher.wait_until(bridge, [&](const AgentSnapshot& s) {
@@ -529,4 +534,26 @@ TEST_CASE("resolve_route_for_model updates both primary profile and model across
   const provider::Route custom = bridge_detail::resolve_route_for_model(*cfg_res, base, "claude-custom-preview");
   REQUIRE(custom.primary.profile == "anthropic-primary");
   REQUIRE(custom.primary.model == "claude-custom-preview");
+}
+
+TEST_CASE("extract_file_diff_excerpt and companion_for_team_member project real file diffs and specialist roles",
+          "[unit][desktop-model][telemetry]") {
+  const std::string edit_diff = bridge_detail::extract_file_diff_excerpt(
+      "FileEdit",
+      R"({"path":"src/foo.cpp","old_string":"int a = 1;","new_string":"int a = 2;\nint b = 3;"})");
+  REQUIRE(edit_diff.contains("- int a = 1;"));
+  REQUIRE(edit_diff.contains("+ int a = 2;"));
+  REQUIRE(edit_diff.contains("+ int b = 3;"));
+
+  const std::string write_diff =
+      bridge_detail::extract_file_diff_excerpt("FileWrite", R"({"path":"NOTES.md","content":"# Title\nBody"})");
+  REQUIRE(write_diff.contains("+ # Title"));
+  REQUIRE(write_diff.contains("+ Body"));
+
+  REQUIRE(bridge_detail::extract_file_diff_excerpt("ShellExec", R"({"command":"ls"})").empty());
+
+  REQUIRE(bridge_detail::companion_for_team_member("fern", CompanionId::oran) == CompanionId::fern);
+  const CompanionId spec_a = bridge_detail::companion_for_team_member("shader-auditor", CompanionId::oran);
+  const CompanionId spec_b = bridge_detail::companion_for_team_member("shader-auditor", CompanionId::oran);
+  REQUIRE(spec_a == spec_b);
 }

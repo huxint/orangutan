@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <format>
 #include <ranges>
 #include <utility>
 
@@ -201,6 +202,159 @@ resolve_parallel_run_approval(std::vector<ChatMessage>& messages, std::string_vi
     }
   }
   return any_matched;
+}
+
+/// Projects a live runtime team board into the desktop `ParallelRunView` tree.
+ParallelRunView project_team_to_parallel_run(std::string_view team_id,
+                                             std::string_view goal,
+                                             bool stopped,
+                                             std::span<const TeamTaskProjection> tasks,
+                                             std::uint32_t tool_count,
+                                             std::uint64_t total_tokens,
+                                             float elapsed_sec) {
+  auto clip_utf8 = [](std::string_view s, std::size_t max_bytes) -> std::string {
+    std::string clean;
+    clean.reserve(std::min(s.size(), max_bytes));
+    for (const char ch : s) {
+      if (ch == '\r' || ch == '\n' || ch == '\t') {
+        if (!clean.empty() && clean.back() != ' ') {
+          clean.push_back(' ');
+        }
+      } else {
+        clean.push_back(ch);
+      }
+      if (clean.size() >= max_bytes + 4U) {
+        break;
+      }
+    }
+    if (clean.size() <= max_bytes) {
+      return clean;
+    }
+    std::size_t end = max_bytes;
+    while (end > 0U && (static_cast<std::uint8_t>(clean[end]) & 0xC0U) == 0x80U) {
+      --end;
+    }
+    clean.resize(end);
+    clean.append("…");
+    return clean;
+  };
+
+  const float safe_elapsed = std::max(0.1F, elapsed_sec);
+  bool any_running = false;
+  bool any_waiting = false;
+  bool all_done = !tasks.empty();
+
+  std::vector<ParallelRunBranch> branches;
+  branches.reserve(tasks.size());
+
+  for (std::size_t i = 0U; i < tasks.size(); ++i) {
+    const TeamTaskProjection& task = tasks[i];
+    if (task.status == RunStepStatus::running || task.status == RunStepStatus::pending) {
+      any_running = true;
+      all_done = false;
+    } else if (task.status == RunStepStatus::waiting_approval) {
+      any_waiting = true;
+      all_done = false;
+    } else if (task.status == RunStepStatus::failed) {
+      all_done = false;
+    }
+
+    std::vector<ParallelRunStep> steps;
+    if (!task.depends_on.empty()) {
+      std::string deps = "Depends on ";
+      for (std::size_t di = 0U; di < task.depends_on.size(); ++di) {
+        if (di > 0U) {
+          deps.append(", ");
+        }
+        deps.append(task.depends_on[di]);
+      }
+      steps.push_back(ParallelRunStep{
+          .label = std::move(deps),
+          .status = task.status == RunStepStatus::pending ? RunStepStatus::pending : RunStepStatus::done,
+          .icon = RunStepIcon::sliders,
+          .start_offset_sec = 0.0F,
+          .done_offset_sec = safe_elapsed * 0.25F,
+      });
+    }
+
+    std::string step_label = task.status_label.empty() ? std::string{"Executing task"} : task.status_label;
+    if (task.attempt > 1U) {
+      step_label = std::format("{} (attempt {})", step_label, task.attempt);
+    }
+    steps.push_back(ParallelRunStep{
+        .label = std::move(step_label),
+        .status = task.status,
+        .icon = task.status == RunStepStatus::done ? RunStepIcon::check : RunStepIcon::terminal,
+        .start_offset_sec = safe_elapsed * 0.25F,
+        .done_offset_sec = safe_elapsed,
+    });
+
+    if (!task.feedback.empty()) {
+      steps.push_back(ParallelRunStep{
+          .label = clip_utf8(task.feedback, 96U),
+          .status = task.status == RunStepStatus::failed ? RunStepStatus::failed : RunStepStatus::waiting_approval,
+          .icon = RunStepIcon::shield,
+          .start_offset_sec = safe_elapsed * 0.65F,
+          .done_offset_sec = safe_elapsed,
+      });
+    }
+
+    std::string summary;
+    if (!task.report.empty()) {
+      summary = clip_utf8(task.report, 96U);
+    } else if (!task.feedback.empty()) {
+      summary = clip_utf8(task.feedback, 96U);
+    } else if (!task.status_label.empty()) {
+      summary = task.status_label;
+    }
+
+    const std::string branch_title = task.member.empty() ? task.key : std::format("{} · {}", task.key, task.member);
+
+    branches.push_back(ParallelRunBranch{
+        .id = std::format("tm-{}-{}", team_id, task.key),
+        .agent = task.companion,
+        .title = branch_title,
+        .status = task.status,
+        .elapsed_sec = safe_elapsed,
+        .start_offset_sec = 0.0F,
+        .summary = std::move(summary),
+        .steps = std::move(steps),
+    });
+  }
+
+  std::string phase = "done";
+  if (!stopped) {
+    if (any_waiting) {
+      phase = "waiting";
+    } else if (any_running) {
+      phase = "working";
+    } else if (!all_done) {
+      phase = "done";
+    }
+  }
+
+  std::vector<std::string> answer_points;
+  for (const TeamTaskProjection& task : tasks) {
+    if (task.status == RunStepStatus::done && !task.report.empty()) {
+      answer_points.push_back(std::format("{}: {}", task.key, clip_utf8(task.report, 110U)));
+      if (answer_points.size() >= 4U) {
+        break;
+      }
+    }
+  }
+
+  return ParallelRunView{
+      .id = std::format("team-{}", team_id),
+      .title = "Agent team",
+      .query = goal.empty() ? std::string{"Team run"} : clip_utf8(goal, 140U),
+      .phase = std::move(phase),
+      .total_elapsed_sec = safe_elapsed,
+      .sources_count = tool_count,
+      .total_tokens = total_tokens,
+      .branches = std::move(branches),
+      .answer_lead = answer_points.empty() ? std::string{} : std::string{"Accepted team reports:"},
+      .answer_points = std::move(answer_points),
+  };
 }
 
 /// Populates showcase execution trace steps and elapsed duration on a coding thread by PR tag.

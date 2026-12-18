@@ -82,6 +82,8 @@ inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
 [[nodiscard]] RoutineIconKind icon_kind_from_int(std::int64_t raw) noexcept;
 [[nodiscard]] std::string truncate_utf8(std::string_view text, std::size_t max_bytes);
 [[nodiscard]] std::string summarize_target(std::string_view tool_name, std::string_view input_json);
+[[nodiscard]] std::string extract_file_diff_excerpt(std::string_view tool_name, std::string_view input_json);
+[[nodiscard]] CompanionId companion_for_team_member(std::string_view member_name, CompanionId fallback) noexcept;
 [[nodiscard]] std::vector<AgentMemberState> default_agent_members(std::string_view default_model);
 [[nodiscard]] ConversationSummary make_companion_dm_conversation(CompanionId companion, std::int64_t ts_ms);
 [[nodiscard]] TokenUsageSnapshot build_usage_snapshot(std::int64_t now_epoch_ms,
@@ -132,14 +134,21 @@ struct AgentBridge::Impl {
   personal::LocalDemoProvider demo_provider;
   provider::System* provider_ptr{nullptr};
   provider::Route route;
+  std::unique_ptr<bootstrap::BackgroundTasks> background_tasks;
 
   std::unordered_map<std::string, std::vector<ChatMessage>> conv_messages;
+  std::unordered_map<std::string, SessionContextView> conv_session_context;
+  std::unordered_map<std::string, std::vector<RecalledMemoryHit>> conv_recalled_notes;
+  std::unordered_map<std::string, std::vector<TouchedFileEntry>> conv_touched_files;
+  std::unordered_map<std::string, ParallelRunView> conv_team_runs;
   std::vector<UsageEventRecord> usage_records;
   std::shared_ptr<asio::cancellation_signal> active_cancel;
   std::shared_ptr<asio::cancellation_signal> reminder_poll_cancel;
   std::string active_turn_conv_id;
+  std::string active_turn_session_id;
   std::string active_turn_msg_id;
   std::string active_turn_thread_id;
+  CompanionId active_turn_lead{CompanionId::oran};
   std::int64_t active_turn_start_ms{0};
   std::string showcase_stream_full_text;
 
@@ -151,6 +160,7 @@ struct AgentBridge::Impl {
     std::string trace_msg_id{};
     std::string conv_id{};
     std::string thread_id{};
+    std::string diff_excerpt{};
     std::size_t thread_step_index{std::string::npos};
   };
   std::vector<InflightTool> inflight_tools;
@@ -356,7 +366,7 @@ struct AgentBridge::Impl {
         if (first.avatar_companion.has_value()) {
           state.lead_companion = *first.avatar_companion;
         }
-        state.messages = conv_messages[first.id];
+        sync_active_conversation_views_locked(first.id);
       }
     }
 
@@ -433,6 +443,212 @@ struct AgentBridge::Impl {
     return updated;
   }
 
+  void sync_active_conversation_views_locked(const std::string& conv_id) {
+    if (const auto it = conv_messages.find(conv_id); it != conv_messages.end()) {
+      state.messages = it->second;
+    } else {
+      state.messages.clear();
+    }
+    if (const auto it = conv_session_context.find(conv_id); it != conv_session_context.end()) {
+      state.active_session_context = it->second;
+    } else {
+      state.active_session_context = SessionContextView{};
+    }
+    if (const auto it = conv_recalled_notes.find(conv_id); it != conv_recalled_notes.end()) {
+      state.recalled_notes = it->second;
+    } else {
+      state.recalled_notes.clear();
+    }
+    if (const auto it = conv_touched_files.find(conv_id); it != conv_touched_files.end()) {
+      state.touched_files = it->second;
+    } else {
+      state.touched_files.clear();
+    }
+    if (const auto it = conv_team_runs.find(conv_id); it != conv_team_runs.end()) {
+      state.active_team_run = it->second;
+    } else {
+      state.active_team_run.reset();
+    }
+  }
+
+  void refresh_session_context_async(std::string conv_id, std::string session_id_hex, CompanionId lead) {
+    if (!started || showcase_pinned || !assembly.has_value() || runtime == nullptr || !strand.has_value()) {
+      return;
+    }
+    const auto parsed = core::parse_turn_id_hex(session_id_hex);
+    if (!parsed) {
+      return;
+    }
+    asio::co_spawn(
+        *strand,
+        [this, conv_id = std::move(conv_id), sid = *parsed, lead]() -> async::Awaitable<void> {
+          auto res = co_await bootstrap::inspect_session(*assembly,
+                                                         sid,
+                                                         std::string{companion_profile(lead).key},
+                                                         runtime->cpu_executor());
+          if (!res) {
+            co_return;
+          }
+          StateWrite lock{*this};
+          if (showcase_pinned) {
+            co_return;
+          }
+          SessionContextView view = conv_session_context[conv_id];
+          view.saved_messages = res->saved_messages.value_or(0);
+          view.summarized_messages = res->summarized_messages;
+          if (res->last_turn.has_value()) {
+            view.last_input_tokens =
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, res->last_turn->input_tokens));
+            view.last_output_tokens =
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, res->last_turn->output_tokens));
+            view.last_cache_read_tokens =
+                static_cast<std::uint64_t>(std::max<std::int64_t>(0, res->last_turn->cache_read_tokens));
+            if (!res->last_turn->model.empty()) {
+              view.last_model = res->last_turn->model;
+            }
+          }
+          view.valid = true;
+          conv_session_context[conv_id] = view;
+          if (state.active_conversation_id == conv_id) {
+            state.active_session_context = std::move(view);
+          }
+        },
+        asio::detached);
+  }
+
+  /// Projects the live `BackgroundTasks` team board for `(session_id, lead)` onto the conversation timeline.
+  /// Must be called on `*strand`.
+  void sync_team_board_on_strand(const std::string& conv_id, const std::string& session_id_hex, CompanionId lead) {
+    if (!background_tasks || !background_tasks->teams_enabled() || conv_id.empty()) {
+      return;
+    }
+    const auto parsed = core::parse_turn_id_hex(session_id_hex);
+    if (!parsed) {
+      return;
+    }
+    const bootstrap::TaskOwner owner{
+        .session_id = *parsed,
+        .scope_key = std::string{bridge_detail::kPersonalScopeKey},
+        .agent_key = std::string{companion_profile(lead).key},
+        .identity = "owner",
+    };
+    auto team_res = background_tasks->get_team(owner);
+    if (!team_res || team_res->tasks.empty()) {
+      return;
+    }
+    const bootstrap::TeamSnapshot& team = *team_res;
+    std::vector<TeamTaskProjection> projected;
+    projected.reserve(team.tasks.size());
+    for (const auto& t : team.tasks) {
+      RunStepStatus st = RunStepStatus::pending;
+      std::string label = "Waiting on dependencies";
+      switch (t.state) {
+        case bootstrap::TeamTaskState::waiting:
+          st = RunStepStatus::pending;
+          label = "Waiting on dependencies";
+          break;
+        case bootstrap::TeamTaskState::queued:
+          st = RunStepStatus::pending;
+          label = "Queued";
+          break;
+        case bootstrap::TeamTaskState::running:
+          st = RunStepStatus::running;
+          label = "Working";
+          break;
+        case bootstrap::TeamTaskState::in_review:
+          st = RunStepStatus::waiting_approval;
+          label = "In leader review";
+          break;
+        case bootstrap::TeamTaskState::accepted:
+          st = RunStepStatus::done;
+          label = "Accepted";
+          break;
+        case bootstrap::TeamTaskState::failed:
+          st = RunStepStatus::failed;
+          label = "Failed";
+          break;
+        case bootstrap::TeamTaskState::cancelling:
+          st = RunStepStatus::running;
+          label = "Cancelling";
+          break;
+        case bootstrap::TeamTaskState::cancelled:
+          st = RunStepStatus::failed;
+          label = "Cancelled";
+          break;
+      }
+      projected.push_back(TeamTaskProjection{
+          .key = t.key,
+          .member = t.member,
+          .companion = bridge_detail::companion_for_team_member(t.member, lead),
+          .status = st,
+          .status_label = std::move(label),
+          .report = t.report,
+          .feedback = t.feedback,
+          .depends_on = t.depends_on,
+          .attempt = t.attempt,
+      });
+    }
+
+    const auto now = bridge_detail::now_ms();
+    const float elapsed_sec =
+        active_turn_start_ms > 0 ? static_cast<float>(std::max<std::int64_t>(100, now - active_turn_start_ms)) / 1000.0F
+                                 : 0.5F;
+    const auto ts_label = bridge_detail::format_clock_12h(now);
+
+    StateWrite lock{*this};
+    if (showcase_pinned) {
+      return;
+    }
+    const auto tool_cnt =
+        static_cast<std::uint32_t>(std::ranges::count_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
+          return e.conversation_id == conv_id;
+        }));
+    const auto& sc = conv_session_context[conv_id];
+    const std::uint64_t tok = sc.last_input_tokens + sc.last_output_tokens + sc.last_cache_read_tokens;
+
+    ParallelRunView run =
+        project_team_to_parallel_run(team.team_id, team.goal, team.stopped, projected, tool_cnt, tok, elapsed_sec);
+    const std::string msg_id = run.id;
+    const std::string phase = run.phase;
+    const std::string query = run.query;
+    const auto branch_cnt = static_cast<std::uint32_t>(run.branches.size());
+
+    conv_team_runs[conv_id] = run;
+    auto& msgs = conv_messages[conv_id];
+    auto it = std::ranges::find(msgs, msg_id, &ChatMessage::id);
+    if (it != msgs.end()) {
+      it->streaming = (phase == "working");
+      it->status = phase;
+      it->turns_count = branch_cnt;
+      it->tool_summary = std::format("{} team tasks", branch_cnt);
+      it->parallel_run = run;
+    } else {
+      auto insert_pos =
+          !active_turn_msg_id.empty()
+              ? std::ranges::find_if(msgs, [&](const ChatMessage& m) { return m.id == active_turn_msg_id; })
+              : msgs.end();
+      msgs.insert(insert_pos,
+                  ChatMessage{
+                      .id = msg_id,
+                      .is_user = false,
+                      .speaker = lead,
+                      .text = query,
+                      .streaming = (phase == "working"),
+                      .kind = ChatItemKind::parallel_run,
+                      .timestamp_label = ts_label,
+                      .tool_name = "Agent team",
+                      .tool_summary = std::format("{} team tasks", branch_cnt),
+                      .turns_count = branch_cnt,
+                      .status = phase,
+                      .parallel_run = run,
+                  });
+    }
+    if (state.active_conversation_id == conv_id) {
+      state.active_team_run = std::move(run);
+      state.messages = msgs;
+    }
+  }
+
   void wire_hooks() {
     auto& bus = assembly->hook_bus();
 
@@ -484,6 +700,7 @@ struct AgentBridge::Impl {
                     .target = bridge_detail::summarize_target(ask->tool_name, ask->input_json),
                     .reason = ask->decision_reason,
                     .requester = requester,
+                    .conversation_id = active_turn_conv_id,
                 };
               }
 
@@ -524,6 +741,49 @@ struct AgentBridge::Impl {
         hook::Sink{
             .id = "vk-desktop-telemetry",
             .observe = [this](hook::Event ev, hook::PayloadPtr payload) -> async::Awaitable<void> {
+              if (ev == hook::Event::memory_read_after) {
+                if (const auto* mr = std::get_if<hook::MemoryReadPayload>(payload.get()); mr != nullptr) {
+                  StateWrite lock{*this};
+                  if (!showcase_pinned && !active_turn_conv_id.empty()) {
+                    auto& recalled = conv_recalled_notes[active_turn_conv_id];
+                    for (const auto& hit : mr->hits) {
+                      if (hit.record.id.empty() && hit.record.title.empty()) {
+                        continue;
+                      }
+                      const std::string scope =
+                          hit.record.scope_key.contains("shared") ? std::string{"shared"} : std::string{"personal"};
+                      auto it = std::ranges::find_if(recalled, [&](const RecalledMemoryHit& r) {
+                        return !hit.record.id.empty() ? (r.id == hit.record.id) : (r.title == hit.record.title);
+                      });
+                      if (it != recalled.end()) {
+                        it->score = std::max(it->score, hit.score);
+                        if (mr->source == "MemoryRecall") {
+                          it->source = mr->source;
+                        }
+                      } else {
+                        recalled.push_back(RecalledMemoryHit{
+                            .id = hit.record.id,
+                            .title = hit.record.title.empty() ? hit.record.id : hit.record.title,
+                            .scope = scope,
+                            .source = mr->source,
+                            .score = hit.score,
+                        });
+                      }
+                    }
+                    std::ranges::stable_sort(recalled, [](const RecalledMemoryHit& a, const RecalledMemoryHit& b) {
+                      return a.score > b.score;
+                    });
+                    if (recalled.size() > 16U) {
+                      recalled.resize(16U);
+                    }
+                    if (state.active_conversation_id == active_turn_conv_id) {
+                      state.recalled_notes = recalled;
+                    }
+                  }
+                }
+                co_return;
+              }
+
               if (ev == hook::Event::memory_write_after || ev == hook::Event::memory_forget) {
                 co_await refresh_memory_and_reminders();
                 co_return;
@@ -532,6 +792,7 @@ struct AgentBridge::Impl {
               if (ev == hook::Event::tool_before) {
                 if (const auto* tb = std::get_if<hook::ToolBeforePayload>(payload.get()); tb != nullptr) {
                   const auto target = bridge_detail::summarize_target(tb->tool_name, tb->input_json);
+                  const auto diff_excerpt = bridge_detail::extract_file_diff_excerpt(tb->tool_name, tb->input_json);
                   const auto now = bridge_detail::now_ms();
                   const auto ts_label = bridge_detail::format_clock_12h(now);
                   StateWrite lock{*this};
@@ -545,9 +806,11 @@ struct AgentBridge::Impl {
                                                          .target = target,
                                                          .status = "running",
                                                          .output_excerpt = {},
+                                                         .diff_excerpt = diff_excerpt,
                                                          .duration_ms = 0U,
                                                          .time_label = ts_label,
                                                          .agent = who,
+                                                         .conversation_id = active_turn_conv_id,
                                                      });
                   if (state.computer.recent_tools.size() > bridge_detail::kMaxRecentTools) {
                     state.computer.recent_tools.resize(bridge_detail::kMaxRecentTools);
@@ -575,6 +838,7 @@ struct AgentBridge::Impl {
                                     .timestamp_label = ts_label,
                                     .tool_name = tb->tool_name,
                                     .tool_summary = target,
+                                    .diff_excerpt = diff_excerpt,
                                     .status = "running",
                                 });
                     if (state.active_conversation_id == active_turn_conv_id) {
@@ -612,6 +876,7 @@ struct AgentBridge::Impl {
                       .trace_msg_id = std::move(trace_msg_id),
                       .conv_id = active_turn_conv_id,
                       .thread_id = active_turn_thread_id,
+                      .diff_excerpt = diff_excerpt,
                       .thread_step_index = thread_step_index,
                   });
                 }
@@ -664,17 +929,20 @@ struct AgentBridge::Impl {
                       it->duration_ms = dur_ms;
                       it->output_excerpt = excerpt;
                     } else {
-                      state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
-                                                         ToolExecutionEntry{
-                                                             .id = bridge_detail::make_id(),
-                                                             .tool_name = ta->tool_name,
-                                                             .target = target,
-                                                             .status = status_str,
-                                                             .output_excerpt = excerpt,
-                                                             .duration_ms = dur_ms,
-                                                             .time_label = bridge_detail::format_clock_12h(now),
-                                                             .agent = who,
-                                                         });
+                      state.computer.recent_tools.insert(
+                          state.computer.recent_tools.begin(),
+                          ToolExecutionEntry{
+                              .id = bridge_detail::make_id(),
+                              .tool_name = ta->tool_name,
+                              .target = target,
+                              .status = status_str,
+                              .output_excerpt = excerpt,
+                              .diff_excerpt = bridge_detail::extract_file_diff_excerpt(ta->tool_name, ta->input_json),
+                              .duration_ms = dur_ms,
+                              .time_label = bridge_detail::format_clock_12h(now),
+                              .agent = who,
+                              .conversation_id = active_turn_conv_id,
+                          });
                       if (state.computer.recent_tools.size() > bridge_detail::kMaxRecentTools) {
                         state.computer.recent_tools.resize(bridge_detail::kMaxRecentTools);
                       }
@@ -735,6 +1003,42 @@ struct AgentBridge::Impl {
                         }
                       }
                     }
+
+                    if (ta->succeeded && !trace_conv.empty() &&
+                        (ta->tool_name == "FileEdit" || ta->tool_name == "FileWrite") && !target.empty()) {
+                      auto& files = conv_touched_files[trace_conv];
+                      const std::string diff =
+                          (matched && !matched->diff_excerpt.empty())
+                              ? matched->diff_excerpt
+                              : bridge_detail::extract_file_diff_excerpt(ta->tool_name, ta->input_json);
+                      TouchedFileEntry entry{
+                          .rel_path = target,
+                          .action = ta->tool_name == "FileEdit" ? std::string{"edit"} : std::string{"write"},
+                          .diff_excerpt = diff,
+                          .agent = who,
+                          .time_label = bridge_detail::format_clock_12h(now),
+                      };
+                      std::erase_if(files, [&](const TouchedFileEntry& f) { return f.rel_path == entry.rel_path; });
+                      files.insert(files.begin(), std::move(entry));
+                      if (files.size() > 32U) {
+                        files.resize(32U);
+                      }
+                      if (state.active_conversation_id == trace_conv) {
+                        state.touched_files = files;
+                      }
+                    }
+                  }
+                  if (ta->tool_name.starts_with("Team") || ta->tool_name == "AgentRun") {
+                    std::string team_conv;
+                    std::string team_sid;
+                    CompanionId team_lead = CompanionId::oran;
+                    {
+                      std::lock_guard lock{mu};
+                      team_conv = active_turn_conv_id;
+                      team_sid = active_turn_session_id;
+                      team_lead = active_turn_lead;
+                    }
+                    sync_team_board_on_strand(team_conv, team_sid, team_lead);
                   }
                 }
                 co_return;
@@ -763,6 +1067,18 @@ struct AgentBridge::Impl {
                     StateWrite lock{*this};
                     ++state.computer.total_turns;
                     const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, state.lead_companion);
+                    if (!active_turn_conv_id.empty() && (!pr->served_profile.empty() || !pr->served_model.empty())) {
+                      auto& sc = conv_session_context[active_turn_conv_id];
+                      if (!pr->served_profile.empty()) {
+                        sc.served_profile = pr->served_profile;
+                      }
+                      if (!pr->served_model.empty()) {
+                        sc.last_model = pr->served_model;
+                      }
+                      if (state.active_conversation_id == active_turn_conv_id) {
+                        state.active_session_context = sc;
+                      }
+                    }
                     if (total_tok > 0U) {
                       // Turns driven by a coding thread count entirely toward the hatched "Coding threads" series.
                       const bool is_thread_turn = !active_turn_thread_id.empty();
@@ -807,7 +1123,8 @@ struct AgentBridge::Impl {
             .decide = {},
             .trusted_local = true,
         },
-        {hook::Event::memory_write_after,
+        {hook::Event::memory_read_after,
+         hook::Event::memory_write_after,
          hook::Event::memory_forget,
          hook::Event::tool_before,
          hook::Event::tool_after,

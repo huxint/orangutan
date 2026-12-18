@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +21,28 @@ bool resolve_parallel_run_approval(ParallelRunView& run, std::string_view approv
 
 /// Resolves matching inline approval branches across timeline messages and syncs message status.
 bool resolve_parallel_run_approval(std::vector<ChatMessage>& messages, std::string_view approval_id, bool allow);
+
+/// Transport-free projection input for one task from `bootstrap::TeamTaskSnapshot`.
+struct TeamTaskProjection {
+  std::string key{};
+  std::string member{};
+  CompanionId companion{CompanionId::oran};
+  RunStepStatus status{RunStepStatus::pending};
+  std::string status_label{};
+  std::string report{};
+  std::string feedback{};
+  std::vector<std::string> depends_on{};
+  std::size_t attempt{1U};
+};
+
+/// Projects a live runtime team board into the desktop `ParallelRunView` tree.
+[[nodiscard]] ParallelRunView project_team_to_parallel_run(std::string_view team_id,
+                                                           std::string_view goal,
+                                                           bool stopped,
+                                                           std::span<const TeamTaskProjection> tasks,
+                                                           std::uint32_t tool_count = 0U,
+                                                           std::uint64_t total_tokens = 0U,
+                                                           float elapsed_sec = 0.0F);
 
 /// Populates showcase execution trace steps and elapsed duration on a coding thread by PR tag.
 void apply_showcase_coding_thread_trace(CodingThreadView& thread);
