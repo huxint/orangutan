@@ -8,7 +8,7 @@
 | Workspace, shell & permissions | Pinned `DirectoryAuthority`, minimal `FileRead`/`Write`/`Edit`, cancel-aware `ShellExec`, allow/ask/deny rules, hooks and audit. |
 | Persistent memory & continuity | Atomic session + checkpoint commits, context compaction, scoped FTS5 + CJK search, backup/import recovery. |
 | Collaboration & teams | Bounded child runs, background jobs, dynamic specialists, reviewed DAG dependencies and peer messages. |
-| Pure-Vulkan desktop & CLI | Native C++26 `orangutan-desktop` (pure Vulkan 1.0 SDF + real-time 3D PBR raymarched Forest Companions) and `orangutan` CLI (`chat`, `ask`) with SQLite reminders and live approvals. |
+| Pure-Vulkan desktop & CLI | Native C++26 `orangutan-desktop` (pure Vulkan 1.0 2D analytical SDF + procedural 2D vector Forest Companions) and `orangutan` CLI (`chat`, `ask`) with SQLite reminders and live approvals. |
 
 ## Open Follow-Ups
 

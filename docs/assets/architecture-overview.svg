@@ -110,5 +110,5 @@
   <circle r="4" fill="#476b83" class="motion" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.1;0.9;1" dur="5s" begin="3.2s" repeatCount="indefinite"/><animateMotion dur="5s" begin="3.2s" repeatCount="indefinite" path="M984 218 V248 H600 V276"/></circle>
   <circle r="4" fill="#b24a1d" class="motion"><animateMotion dur="4s" repeatCount="indefinite" path="M384 492 H432 M768 492 H816"/></circle>
   <circle r="4" fill="#3d6b4a" class="motion" opacity="0"><animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.1;0.9;1" dur="4s" begin="2s" repeatCount="indefinite"/><animateMotion dur="4s" begin="2s" repeatCount="indefinite" path="M600 558 V622"/></circle>
-  <text x="48" y="749" class="small">orangutan-desktop 进程内直连 oran-bootstrap 与本地 SQLite，通过纯 Vulkan SDF 与 3D PBR 光线步进渲染界面与伙伴。</text>
+  <text x="48" y="749" class="small">orangutan-desktop 进程内直连 oran-bootstrap 与本地 SQLite，通过纯 Vulkan 2D 解析 SDF 渲染界面、图表与森林伙伴。</text>
 </svg>

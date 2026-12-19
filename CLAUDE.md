@@ -15,7 +15,7 @@ verified tests. Preserve user data; delete replaced code and stale documents.
 
 | Work | Read |
 | --- | --- |
-| Pure-Vulkan desktop & 3D pets | [desktop-ui](docs/design-docs/desktop-ui.md) |
+| Pure-Vulkan desktop & companions | [desktop-ui](docs/design-docs/desktop-ui.md) |
 | Agent loop & context | [agent-platform](docs/design-docs/agent-platform.md), [agent-teams](docs/design-docs/agent-teams.md) |
 | Runtime assembly & sessions | [bootstrap-runtime](docs/design-docs/bootstrap-runtime.md) |
 | Tools, workspace & shell | [tool-runtime](docs/design-docs/tool-runtime.md) |

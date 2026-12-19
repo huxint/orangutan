@@ -27,7 +27,7 @@ review as an initial dependency. `make ci` checks manifest/document agreement.
 
 | System Library | Purpose | License |
 | --- | --- | --- |
-| `libvulkan` (dynamically loaded) | Pure Vulkan 1.0 UI SDF & real-time 3D PBR raymarched companion rendering | Apache-2.0 |
+| `libvulkan` (dynamically loaded) | Pure Vulkan 1.0 2D analytical SDF UI, native LaTeX/Mermaid diagrams & procedural animated 2D vector companion rendering | Apache-2.0 |
 | `SDL3` | Native Wayland/X11 windowing, Vulkan surface creation, HiDPI, clipboard & CJK IME | Zlib |
 | `FreeType2` & `Fontconfig` | CJK/Latin/Mono/Math glyph rasterization & system CJK/symbol font discovery | FTL / MIT |
 | `HarfBuzz` | OpenType text shaping (`tnum` tabular numerals, GPOS kerning, cluster carets) and OpenType `MATH` table queries (`hb_ot_math_*`); private to `font_atlas.cpp`, estimated under 0.1 s/TU | Old MIT |
