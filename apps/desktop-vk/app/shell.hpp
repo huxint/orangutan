@@ -22,18 +22,17 @@
 #include "ui/ui_ctx.hpp"
 #include "view/agents.hpp"
 #include "view/chat.hpp"
-#include "view/chat_sidebar.hpp"
 #include "view/command_palette.hpp"
 #include "view/files.hpp"
-#include "view/icon_rail.hpp"
 #include "view/inspector.hpp"
 #include "view/memory.hpp"
 #include "view/nav.hpp"
 #include "view/routines.hpp"
 #include "view/settings.hpp"
+#include "view/sidebar.hpp"
 #include "view/tasks.hpp"
-#include "view/titlebar.hpp"
 #include "view/usage.hpp"
+#include "view/window_chrome.hpp"
 
 namespace orangutan::vkui {
 
@@ -207,10 +206,17 @@ private:
   void dispatch(const DesktopIntent& intent);
   void drain_intents();
 
-  void render_chat_workspace(UiCtx& ctx, const AgentSnapshot& snap, Rect canvas);
-  void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
-  void render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
-  void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet);
+  [[nodiscard]] SidebarCallbacks build_sidebar_callbacks();
+  [[nodiscard]] InspectorCallbacks make_inspector_callbacks(bool is_drawer);
+  void render_chat_workspace(UiCtx& ctx,
+                             const AgentSnapshot& snap,
+                             Rect main_area,
+                             bool docked_sidebar_target,
+                             float target_main_w);
+  void render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet, bool show_sidebar_toggle);
+  void render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet, bool show_sidebar_toggle);
+  void render_usage_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet, bool show_sidebar_toggle);
+  void render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet, bool show_sidebar_toggle);
 
   void mark_prefs_dirty() noexcept;
   void sync_effective_theme() noexcept;
@@ -249,10 +255,9 @@ private:
   float resize_drag_timer_{0.0F};
 
   // Modular shell chrome & overlay states.
-  TitlebarState titlebar_state_{};
-  IconRailState rail_state_{};
-  ChatSidebarState sidebar_state_{};
+  SidebarState sidebar_state_{};
   CommandPaletteState palette_state_{};
+  std::vector<Rect> header_interactive_rects_{};
   bool settings_open_{false};
   std::uint64_t settings_prev_focus_id_{kChatComposerFocusId};
 

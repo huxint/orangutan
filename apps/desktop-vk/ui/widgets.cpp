@@ -497,7 +497,7 @@ void draw_segmented_control(UiCtx& ctx,
   }
   const Theme& th = ctx.theme;
   const float track_r = std::min(rect.h * 0.5F, kRadiusPill);
-  ctx.dl.rect(rect, track_r, th.fill(0.95F));
+  ctx.dl.rect(rect, track_r, th.dark ? th.panel : th.fill(0.95F), th.dark ? th.line_soft : Color{0.0F, 0.0F, 0.0F, 0.0F}, th.dark ? 1.0F : 0.0F);
 
   constexpr float kPad = 3.0F;
   const float inner_x = rect.x + kPad;
@@ -561,8 +561,12 @@ void draw_segmented_control(UiCtx& ctx,
     const float pill_x = std::clamp(inner_x + spring_norm_x * inner_w, min_pill_x, max_pill_x);
     const Rect pill_rect{pill_x, rect.y + kPad, pill_w, inner_h};
 
-    ctx.dl.shadow(pill_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.24F : 0.055F));
-    ctx.dl.rect(pill_rect, seg_r, th.dark ? th.raised : th.surface);
+    ctx.dl.shadow(pill_rect, seg_r, 4.0F, 1.0F, th.shadow.with_alpha(th.dark ? 0.30F : 0.07F));
+    ctx.dl.rect(pill_rect,
+                seg_r,
+                th.dark ? th.raised : th.surface,
+                th.dark ? th.line_strong.with_alpha(0.55F) : th.surface_edge(1.1F),
+                1.0F);
   }
 
   // Pass 3: Crisp text labels and hit targets rendered above the sliding pill.
@@ -616,8 +620,9 @@ void draw_toggle_row_switch(UiCtx& ctx,
 
   const Color on_col = lerp_color(th.accent, th.accent_hover, hover_t);
   const Color off_col = lerp_color(th.toggle_off, lerp_color(th.toggle_off, th.muted, 0.22F), hover_t);
+  const Color knob_col = lerp_color(hex(0xFFFFFF), th.on_accent, knob_t);
   const Rect draw_track = press_t > 0.01F ? track.inset(0.35F * press_t, 0.35F * press_t) : track;
-  ctx.dl.toggle_switch(draw_track, on, on_col, off_col, hex(0xFFFFFF), knob_t);
+  ctx.dl.toggle_switch(draw_track, on, on_col, off_col, knob_col, knob_t);
 
   ctx.add_hit(
       hit,
@@ -657,14 +662,14 @@ float draw_unread_pill(UiCtx& ctx, float right_x, float center_y, int count) {
   const float tw = ctx.atlas.measure_text(label, kFontSize, FontStyle::semibold);
   const float w = std::max(kHeight, std::ceil(tw + 11.0F));
   const Rect pill_rect{right_x - w, center_y - kHeight * 0.5F, w, kHeight};
-  ctx.dl.pill(pill_rect, ctx.theme.accent);
+  ctx.dl.pill(pill_rect, hex(0x2563EB));
   ctx.atlas.draw_text_centered_y(ctx.dl,
                                  pill_rect.x + (w - tw) * 0.5F,
                                  pill_rect.y,
                                  pill_rect.h,
                                  label,
                                  kFontSize,
-                                 ctx.theme.on_accent,
+                                 hex(0xFFFFFF),
                                  FontStyle::semibold);
   return w;
 }
@@ -689,7 +694,7 @@ void draw_text_box(UiCtx& ctx,
     const float focus_t = ctx.smooth(widget_id("textbox_focus", id), focused ? 1.0F : 0.0F, 18.0F);
     const float hover_t = ctx.smooth(widget_id("textbox_hover", id), hovered ? 1.0F : 0.0F, 18.0F);
     const Color fill = th.fill(1.05F + 0.45F * hover_t + 0.25F * focus_t);
-    const Color ring = th.accent.with_alpha(0.55F * focus_t);
+    const Color ring = th.accent.with_alpha((th.dark ? 0.42F : 0.36F) * focus_t);
     ctx.dl.rect(rect, radius, fill, ring, focus_t > 0.01F ? 1.5F : 0.0F);
   }
 
@@ -706,7 +711,7 @@ void draw_text_box(UiCtx& ctx,
   const ByteRange ime_range = has_ime ? editor.composition_range() : ByteRange{};
   const std::size_t caret_byte = focused ? editor.display_cursor() : editor.cursor();
   const ByteRange sel_range = (!has_ime && focused && editor.has_selection()) ? editor.selection_range() : ByteRange{};
-  const Color sel_color = th.accent.with_alpha(th.dark ? 0.36F : 0.22F);
+  const Color sel_color = th.selection;
   const bool caret_visible = focused && std::fmod(ctx.time_sec, 1.06F) < 0.56F;
   const float caret_h = std::max(fm.ascent + fm.descent * 0.65F, font_size * 1.15F);
 
@@ -1046,7 +1051,7 @@ void draw_card(UiCtx& ctx, Rect rect, float radius, bool elevated) {
     return;
   }
   const Theme& th = ctx.theme;
-  ctx.dl.rect(rect, radius, elevated ? th.raised : th.panel);
+  ctx.dl.rect(rect, radius, elevated ? th.raised : th.panel, th.line_soft, 1.0F);
 }
 
 void draw_section_header(UiCtx& ctx,
@@ -1452,7 +1457,7 @@ void draw_tooltip_overlay(UiCtx& ctx) {
 
   const Rect box{std::round(draw_x), std::round(draw_y), w, kHeight};
   const Theme& th = ctx.theme;
-  const Color bg = th.dark ? th.raised : hex(0x141822, 0.95F);
+  const Color bg = th.dark ? th.raised : hex(0x18181B, 0.96F);
   const Color border = th.dark ? th.surface_edge(1.3F) : hex(0xFFFFFF, 0.10F);
   const Color fg = th.dark ? th.text : hex(0xFFFFFF);
 
@@ -1488,7 +1493,7 @@ void draw_toast_overlay(UiCtx& ctx) {
   const float exit_u = std::clamp(ctx.toast_timer / kExitWindow, 0.0F, 1.0F);
   const float exit_alpha = exit_u * exit_u * (3.0F - 2.0F * exit_u);
 
-  constexpr float kRestY = kTitlebarHeight + 12.0F;
+  constexpr float kRestY = kTopDragBandHeight + 10.0F;
   float alpha = std::clamp(ctx.toast_timer / 0.35F, 0.0F, 1.0F);
   float toast_y = kRestY;
   if (ctx.motion != nullptr) {

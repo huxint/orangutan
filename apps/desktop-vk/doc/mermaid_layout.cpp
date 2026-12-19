@@ -2379,7 +2379,7 @@ void scale_scene(DiagramScene& scene, float s) noexcept {
 
 }  // namespace
 
-DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent, Color canvas) noexcept {
+DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color /*accent*/, Color canvas) noexcept {
   if (on_accent) {
     // Crisp high-contrast palette over user indigo bubble.
     const Color solid_base = hex(0x3B45A8);
@@ -2410,30 +2410,30 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
   }
 
   if (dark) {
-    const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0x0D1016);
+    const Color solid_bg = (canvas.a >= 0.99F) ? canvas : hex(0x121215);
     return DiagramPalette{
         .canvas_bg = solid_bg,
-        .node_fill = hex(0x151A26),
-        .node_border = hex(0x2E374E),
-        .accent_fill = hex(0x1B213D),
-        .accent_border = accent.a > 0.1F ? lerp_color(hex(0x6C7AE0), accent, 0.25F) : hex(0x6C7AE0),
-        .decision_fill = hex(0x211D16),
+        .node_fill = hex(0x18181C),
+        .node_border = hex(0x32323A),
+        .accent_fill = hex(0x1F1F25),
+        .accent_border = hex(0x52525E),
+        .decision_fill = hex(0x221E17),
         .decision_border = hex(0xA68953),
-        .storage_fill = hex(0x13221D),
+        .storage_fill = hex(0x14221D),
         .storage_border = hex(0x469278),
-        .subgraph_fill = hex(0x111622, 0.82F),
-        .subgraph_border = hex(0x232C42),
-        .edge_stroke = hex(0x7B88A4),
+        .subgraph_fill = hex(0x16161A, 0.82F),
+        .subgraph_border = hex(0x282830),
+        .edge_stroke = hex(0x848490),
         .edge_label_bg = solid_bg,
         .edge_label_border = Color{0, 0, 0, 0},
-        .note_fill = hex(0x221E16),
+        .note_fill = hex(0x221E17),
         .note_border = hex(0x9E824B),
-        .fragment_fill = hex(0x111622, 0.58F),
-        .fragment_border = hex(0x28324A),
-        .fragment_tag_bg = hex(0x1E2646),
-        .fragment_tag_fg = hex(0xB4BEFF),
-        .text = hex(0xEEF2FA),
-        .muted = hex(0x94A0BA),
+        .fragment_fill = hex(0x17171C, 0.62F),
+        .fragment_border = hex(0x2C2C34),
+        .fragment_tag_bg = hex(0x24242B),
+        .fragment_tag_fg = hex(0xE4E4EA),
+        .text = hex(0xF3F3F5),
+        .muted = hex(0x9A9AA6),
     };
   }
 
@@ -2441,26 +2441,26 @@ DiagramPalette DiagramPalette::for_theme(bool dark, bool on_accent, Color accent
   return DiagramPalette{
       .canvas_bg = solid_bg,
       .node_fill = hex(0xFFFFFF),
-      .node_border = hex(0xCFD6E4),
-      .accent_fill = hex(0xF3F5FF),
-      .accent_border = accent.a > 0.1F ? lerp_color(hex(0x8894E6), accent, 0.25F) : hex(0x8894E6),
+      .node_border = hex(0xD4D4DA),
+      .accent_fill = hex(0xF5F5F7),
+      .accent_border = hex(0x9E9EA8),
       .decision_fill = hex(0xFBF8F1),
       .decision_border = hex(0xC9A469),
       .storage_fill = hex(0xF2FAF6),
       .storage_border = hex(0x5DA88E),
-      .subgraph_fill = hex(0xF7F9FC, 0.82F),
-      .subgraph_border = hex(0xE1E6F0),
-      .edge_stroke = hex(0x7B869E),
+      .subgraph_fill = hex(0xFAFAFB, 0.85F),
+      .subgraph_border = hex(0xE4E4E8),
+      .edge_stroke = hex(0x767680),
       .edge_label_bg = solid_bg,
       .edge_label_border = Color{0, 0, 0, 0},
       .note_fill = hex(0xFBF8F1),
       .note_border = hex(0xCFAF74),
-      .fragment_fill = hex(0xF7F9FC, 0.65F),
-      .fragment_border = hex(0xDCE2EE),
-      .fragment_tag_bg = hex(0xEEF0FD),
-      .fragment_tag_fg = hex(0x4A56C4),
-      .text = hex(0x161B26),
-      .muted = hex(0x5E687E),
+      .fragment_fill = hex(0xFAFAFB, 0.70F),
+      .fragment_border = hex(0xE2E2E7),
+      .fragment_tag_bg = hex(0xEFEFF2),
+      .fragment_tag_fg = hex(0x27272A),
+      .text = hex(0x111113),
+      .muted = hex(0x64646E),
   };
 }
 

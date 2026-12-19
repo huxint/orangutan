@@ -57,7 +57,7 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
       {.view = NavView::tasks, .title = "Tasks", .subtitle = "Ctrl+2", .icon = IconKind::rail_tasks},
       {.view = NavView::routines, .title = "Routines", .subtitle = "Tasks · Routines", .icon = IconKind::rail_routines},
       {.view = NavView::agents, .title = "Agents", .subtitle = "Ctrl+3", .icon = IconKind::rail_agents},
-      {.view = NavView::usage, .title = "Usage", .subtitle = "Agents · Usage", .icon = IconKind::rail_usage},
+      {.view = NavView::usage, .title = "Usage", .subtitle = "Analytics & Cost", .icon = IconKind::rail_usage},
       {.view = NavView::files, .title = "Library", .subtitle = "Ctrl+4", .icon = IconKind::rail_files},
       {.view = NavView::memory, .title = "Memory", .subtitle = "Library · Memory", .icon = IconKind::rail_memory},
   }};
@@ -135,7 +135,7 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
       PaletteEntry{
           .id = "action.sidebar",
           .category = "Action",
-          .title = "Toggle Chats Sidebar",
+          .title = "Toggle Sidebar",
           .subtitle = "Ctrl+B",
           .icon = IconKind::sidebar_left,
           .companion = std::nullopt,

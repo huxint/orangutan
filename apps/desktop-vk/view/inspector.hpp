@@ -30,6 +30,8 @@ struct InspectorCallbacks {
   std::function<void(const std::string&)> on_open_file{};
   std::function<void()> on_open_agents_view{};
   bool animate_companions{true};
+  bool show_close_button{true};
+  float header_right_inset{0.0F};
 };
 
 /// Render the collapsible 3-tab conversation-scoped right inspector (Activity, Context, Members).

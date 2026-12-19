@@ -15,6 +15,7 @@
 
 #include "view/chat_composer.hpp"
 #include "view/draw.hpp"
+#include "view/window_chrome.hpp"
 
 namespace orangutan::vkui {
 namespace {
@@ -348,7 +349,7 @@ void draw_invocation_status(UiCtx& ctx, float cx, float cy, std::string_view sta
   } else if (status == "running") {
     ctx.request_frame(FrameDemand::ambient);
     const float spin = std::fmod(ctx.time_sec * 0.9F, 1.0F);
-    ctx.dl.progress_ring(cx, cy, 4.8F, 0.25F + 0.55F * std::abs(std::sin(spin * 3.14159F)), 1.5F, th.line_strong, th.accent);
+    ctx.dl.progress_ring(cx, cy, 4.8F, 0.25F + 0.55F * std::abs(std::sin(spin * 3.14159F)), 1.5F, th.line_strong, th.blue);
   } else if (status == "waiting") {
     ctx.dl.circle(cx, cy, 5.0F, th.amber_soft);
     ctx.dl.circle(cx, cy, 2.5F, th.amber);
@@ -517,7 +518,7 @@ void draw_invocation_row(UiCtx& ctx,
                   detail_y,
                   detail_w,
                   std::max(40.0F, area.h - kInvocationTriggerH - 6.0F)};
-  ctx.dl.rect(card, 10.0F, th.panel);
+  ctx.dl.rect(card, 10.0F, th.panel, th.line_soft, 1.0F);
 
   float ey = card.y + 12.0F;
   const float inner_w = std::max(80.0F, card.w - 28.0F);
@@ -1055,50 +1056,103 @@ void draw_empty_timeline_state(UiCtx& ctx,
   const auto& prof = companion_profile(cid);
   const auto idx = static_cast<std::size_t>(cid);
   const float bounce = idx < state.pet_bounces.size() ? state.pet_bounces[idx] : 0.0F;
+  const float max_pill_row_w = std::min(760.0F, std::max(220.0F, timeline_rect.w - 48.0F));
+  const float top_y = std::max(timeline_rect.y + 28.0F, timeline_rect.y + timeline_rect.h * 0.42F - 96.0F);
+
+  ctx.dl.circle(cx, top_y + 28.0F, 36.0F, prof.accent.with_alpha(th.dark ? 0.14F : 0.10F));
   draw_avatar_companion(ctx,
                         cx,
-                        cy - 40.0F,
-                        56.0F,
+                        top_y + 28.0F,
+                        54.0F,
                         cid,
                         snap.active_mood,
                         cbs.animate_companions,
                         bounce,
-                        true,
-                        AgentOnlineStatus::online);
+                        false);
 
-  const float name_w = ctx.atlas.measure_text(prof.name, type::title, FontStyle::semibold);
-  ctx.atlas.draw_text(ctx.dl, cx - name_w * 0.5F, cy + 4.0F, prof.name, type::title, th.text, FontStyle::semibold);
+  const std::string heading = std::format("Ask {} anything.", prof.name);
+  const float head_w = ctx.atlas.measure_text(heading, type::display, FontStyle::semibold);
+  ctx.atlas.draw_text(ctx.dl,
+                      cx - std::min(head_w, max_pill_row_w) * 0.5F,
+                      top_y + 72.0F,
+                      heading,
+                      type::display,
+                      th.text,
+                      FontStyle::semibold);
 
-  const float max_greet_w = std::min(420.0F, std::max(180.0F, timeline_rect.w - 64.0F));
+  const float max_greet_w = std::min(460.0F, max_pill_row_w);
   const auto gm = ctx.atlas.measure_wrapped(prof.greeting, type::ui, max_greet_w, FontStyle::regular);
   ctx.atlas.draw_wrapped(ctx.dl,
                          cx - std::min(gm.width, max_greet_w) * 0.5F,
-                         cy + 28.0F,
+                         top_y + 106.0F,
                          prof.greeting,
                          type::ui,
-                         th.subtext,
+                         th.muted,
                          max_greet_w,
                          FontStyle::regular);
 
-  // Starter suggestion pills
-  float py = cy + 38.0F + gm.height + 16.0F;
-  const float pill_w = std::min(340.0F, std::max(180.0F, timeline_rect.w - 64.0F));
-  for (std::size_t i = 0; i < 3U && i < kChatQuickPrompts.size(); ++i) {
-    const auto& qp = kChatQuickPrompts[i];
-    const Rect r{cx - pill_w * 0.5F, py, pill_w, 34.0F};
-    draw_button(
-        ctx,
-        r,
-        qp.title,
-        ButtonVariant::secondary,
-        [&state, on_focus = cbs.on_set_focus, prompt = std::string{qp.prompt}]() {
-          state.composer.set_text(prompt);
-          if (on_focus) {
-            on_focus(kChatComposerFocusId);
-          }
-        },
-        qp.icon);
-    py += 42.0F;
+  // Grove-style centered horizontal suggestion pills wrapping cleanly across rows.
+  constexpr float kPillH = 34.0F;
+  constexpr float kPillGapX = 8.0F;
+  constexpr float kPillGapY = 8.0F;
+  std::vector<float> pill_ws;
+  pill_ws.reserve(kChatQuickPrompts.size());
+  for (const auto& qp : kChatQuickPrompts) {
+    const float lw = ctx.atlas.measure_text(qp.title, type::label, FontStyle::medium);
+    pill_ws.push_back(std::min(max_pill_row_w, std::ceil(12.0F + 14.0F + 7.0F + lw + 14.0F)));
+  }
+
+  std::vector<std::vector<std::size_t>> rows;
+  rows.emplace_back();
+  float cur_w = 0.0F;
+  for (std::size_t i = 0U; i < pill_ws.size(); ++i) {
+    const float add_w = rows.back().empty() ? pill_ws[i] : (kPillGapX + pill_ws[i]);
+    if (!rows.back().empty() && cur_w + add_w > max_pill_row_w) {
+      rows.emplace_back();
+      cur_w = 0.0F;
+    }
+    rows.back().push_back(i);
+    cur_w += (rows.back().size() == 1U) ? pill_ws[i] : (kPillGapX + pill_ws[i]);
+  }
+
+  float py = top_y + 116.0F + gm.height + 16.0F;
+  for (const auto& row_indices : rows) {
+    float row_w = 0.0F;
+    for (std::size_t j = 0U; j < row_indices.size(); ++j) {
+      row_w += pill_ws[row_indices[j]] + (j > 0U ? kPillGapX : 0.0F);
+    }
+    float px = std::round(cx - row_w * 0.5F);
+    for (const std::size_t qi : row_indices) {
+      const auto& qp = kChatQuickPrompts[qi];
+      const Rect r{px, py, pill_ws[qi], kPillH};
+      const bool hov = ctx.is_hovered(r);
+      const float hov_t = ctx.smooth(widget_id("chat.empty.pill", qi), hov ? 1.0F : 0.0F, 20.0F);
+      const Color bg = lerp_color(th.dark ? th.panel : th.surface, th.hover, hov_t);
+      const Color border = lerp_color(th.line, th.line_strong, hov_t);
+      ctx.dl.pill(r, bg, border, 1.0F);
+      ctx.dl.icon(qp.icon, r.x + 19.0F, r.center_y(), 13.0F, lerp_color(th.muted, th.text, hov_t));
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     r.x + 33.0F,
+                                     r.y,
+                                     r.h,
+                                     qp.title,
+                                     type::label,
+                                     lerp_color(th.subtext, th.text, hov_t),
+                                     FontStyle::medium,
+                                     std::max(24.0F, r.w - 45.0F),
+                                     true);
+      ctx.add_hit(
+          r,
+          [&state, on_focus = cbs.on_set_focus, prompt = std::string{qp.prompt}]() {
+            state.composer.set_text(prompt);
+            if (on_focus) {
+              on_focus(kChatComposerFocusId);
+            }
+          },
+          CursorKind::pointer);
+      px += r.w + kPillGapX;
+    }
+    py += kPillH + kPillGapY;
   }
 }
 
@@ -1555,9 +1609,9 @@ void render_chat_view(UiCtx& ctx,
         }
         if (msg.streaming) {
           const float pulse = 0.45F + 0.55F * std::abs(std::sin(ctx.time_sec * 3.8F));
-          ctx.dl.circle(hx + 4.0F, screen_y + 9.0F, 3.0F, th.accent.with_alpha(pulse));
+          ctx.dl.circle(hx + 4.0F, screen_y + 9.0F, 3.0F, th.blue.with_alpha(pulse));
           ctx.atlas
-              .draw_text_baseline(ctx.dl, hx + 11.0F, hdr_baseline, "responding…", type::meta, th.accent, FontStyle::medium);
+              .draw_text_baseline(ctx.dl, hx + 11.0F, hdr_baseline, "responding…", type::meta, th.blue, FontStyle::medium);
         } else if (msg.stopped) {
           draw_badge(ctx, hx, screen_y + 0.5F, "Stopped", th.panel, th.muted, type::meta, th.line_soft);
         }
@@ -1757,81 +1811,55 @@ void render_chat_view(UiCtx& ctx,
   draw_scrollbar(ctx, timeline_rect, state.scroll, kChatScrollId);
 
   // -------------------------------------------------------------------------
-  // 4. Borderless Top Header & Optional Search Strip (directly on `theme.surface`)
+  // 4. Crisp 46px Top Header & Optional Search Strip (aligned with Sidebar Header)
   // -------------------------------------------------------------------------
   const Rect header_rect{area.x, area.y, area.w, kHeaderBarHeight};
+  ctx.dl.line(header_rect.x,
+              std::floor(header_rect.bottom()) - 0.5F,
+              header_rect.right(),
+              std::floor(header_rect.bottom()) - 0.5F,
+              1.0F,
+              th.line_soft);
 
   constexpr float kHdrBtn = 28.0F;
-  const float btn_y = header_rect.y + (header_rect.h - kHdrBtn) * 0.5F;
-  const Rect inspector_btn{header_rect.x + header_rect.w - 10.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
+  const float btn_y = header_rect.y + std::round((header_rect.h - kHdrBtn) * 0.5F);
+  const float right_edge = header_rect.right() - cbs.header_right_inset - 10.0F;
+  const Rect inspector_btn{right_edge - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
   const Rect search_btn{inspector_btn.x - 4.0F - kHdrBtn, btn_y, kHdrBtn, kHdrBtn};
 
-  // Smoothly slide in a left Chats sidebar toggle whenever the sidebar is collapsed or in compact drawer mode.
-  const float sb_toggle_t =
-      std::clamp(ctx.smooth(kChatHeaderSbToggleId, cbs.show_sidebar_toggle ? 1.0F : 0.0F, 22.0F), 0.0F, 1.0F);
-  const float left_shift = std::round(sb_toggle_t * 34.0F);
-  if (sb_toggle_t > 0.02F) {
-    const Rect sidebar_btn{header_rect.x + 10.0F, btn_y, kHdrBtn, kHdrBtn};
-    const float prev_op = ctx.dl.opacity();
-    ctx.dl.set_opacity(prev_op * sb_toggle_t);
-    draw_icon_button(
-        ctx,
-        sidebar_btn,
-        IconKind::sidebar_left,
-        [toggle = cbs.on_toggle_sidebar]() {
-          if (toggle) {
-            toggle();
-          }
-        },
-        cbs.sidebar_open ? "Hide chats (Ctrl+B)" : "Show chats (Ctrl+B)",
-        cbs.sidebar_open,
-        14.5F,
-        8.0F,
-        widget_id("chat.hdr.sidebar"));
-    ctx.dl.set_opacity(prev_op);
-  }
+  const float left_shift = draw_header_sidebar_toggle(ctx,
+                                                      header_rect,
+                                                      cbs.show_sidebar_toggle,
+                                                      cbs.sidebar_open,
+                                                      cbs.on_toggle_sidebar,
+                                                      widget_id("chat.hdr.sidebar"));
 
-  const float header_av_cx = header_rect.x + 28.0F + left_shift;
-  const float header_av_cy = header_rect.center_y();
-  const bool use_channel_icon =
-      (active_conv != nullptr && (active_conv->kind == ConversationKind::channel || !active_conv->avatar_companion));
-  if (use_channel_icon) {
-    draw_avatar_channel(ctx, header_av_cx, header_av_cy, 24.0F, false);
-  } else {
-    const CompanionId cid = (active_conv != nullptr && active_conv->avatar_companion.has_value())
-                                ? *active_conv->avatar_companion
-                                : snap.lead_companion;
+  const bool is_dm_room = (active_conv != nullptr && active_conv->kind == ConversationKind::employee_dm &&
+                           active_conv->avatar_companion.has_value());
+  float title_x = header_rect.x + 18.0F + left_shift;
+  if (is_dm_room) {
+    const CompanionId cid = *active_conv->avatar_companion;
+    const float header_av_cx = header_rect.x + 26.0F + left_shift;
+    const float header_av_cy = header_rect.center_y();
     const auto idx = static_cast<std::size_t>(cid);
     const float bounce = idx < state.pet_bounces.size() ? state.pet_bounces[idx] : 0.0F;
-    draw_avatar_companion(ctx,
-                          header_av_cx,
-                          header_av_cy,
-                          24.0F,
-                          cid,
-                          snap.active_mood,
-                          cbs.animate_companions,
-                          bounce,
-                          false);
-    const Rect av_hit{header_av_cx - 14.0F, header_av_cy - 14.0F, 28.0F, 28.0F};
+    draw_avatar_companion(ctx, header_av_cx, header_av_cy, 22.0F, cid, snap.active_mood, cbs.animate_companions, bounce, false);
+    const Rect av_hit{header_av_cx - 13.0F, header_av_cy - 13.0F, 26.0F, 26.0F};
     ctx.add_hit(
         av_hit,
-        [&state,
-         idx,
-         cid,
-         open_agent = cbs.on_open_agent,
-         is_dm = (active_conv != nullptr && active_conv->kind == ConversationKind::employee_dm)]() {
+        [&state, idx, cid, open_agent = cbs.on_open_agent]() {
           if (idx < state.pet_bounces.size()) {
             state.pet_bounces[idx] = 1.0F;
           }
-          if (is_dm && open_agent) {
+          if (open_agent) {
             open_agent(cid);
           }
         },
         CursorKind::pointer);
+    title_x = header_av_cx + 18.0F;
   }
 
-  // Title (14px semibold) + 8px gap + muted secondary label (12px) on one shared baseline
-  const float title_x = header_rect.x + 48.0F + left_shift;
+  // Title (14px semibold) + workspace pill or subtle subtitle + clickable member mini-avatars
   const float max_left_x = search_btn.x - 12.0F;
   const FontMetrics title_fm = ctx.atlas.metrics(type::body, FontStyle::semibold);
   const float hdr_baseline = header_rect.y + title_fm.baseline_offset_for_center(header_rect.h);
@@ -1847,18 +1875,57 @@ void render_chat_view(UiCtx& ctx,
                                title_avail,
                                true);
 
-  if (!active_subtitle.empty()) {
-    const float sub_x = title_x + std::min(natural_title_w, title_avail) + 8.0F;
-    if (sub_x + 36.0F < max_left_x) {
-      ctx.atlas.draw_text_baseline(ctx.dl,
-                                   sub_x,
-                                   hdr_baseline,
-                                   active_subtitle,
-                                   type::label,
-                                   th.muted,
-                                   FontStyle::regular,
-                                   max_left_x - sub_x,
-                                   true);
+  float meta_x = title_x + std::min(natural_title_w, title_avail) + 10.0F;
+  if (!is_dm_room && !snap.workspace_path.empty()) {
+    const std::string ws = workspace_basename(snap.workspace_path);
+    const float ws_w = ctx.atlas.measure_text(ws, type::meta, FontStyle::mono);
+    const float pill_w = std::ceil(22.0F + ws_w + 8.0F);
+    if (meta_x + pill_w < max_left_x - 8.0F) {
+      const Rect ws_pill{meta_x, header_rect.center_y() - 10.5F, pill_w, 21.0F};
+      ctx.dl.rect(ws_pill, 6.0F, th.fill(0.95F));
+      ctx.dl.icon(IconKind::folder, ws_pill.x + 11.0F, ws_pill.center_y(), 10.5F, th.muted);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, ws_pill.x + 21.0F, ws_pill.y, ws_pill.h, ws, type::meta, th.subtext, FontStyle::mono);
+      meta_x = ws_pill.right() + 10.0F;
+    }
+  } else if (!active_subtitle.empty() && meta_x + 40.0F < max_left_x) {
+    ctx.atlas.draw_text_baseline(ctx.dl,
+                                 meta_x,
+                                 hdr_baseline,
+                                 active_subtitle,
+                                 type::label,
+                                 th.muted,
+                                 FontStyle::regular,
+                                 max_left_x - meta_x,
+                                 true);
+    meta_x = max_left_x;
+  }
+
+  // Multi-member rooms: compact clickable Forest Companion avatars right beside workspace tag (Eta-inspired).
+  if (active_conv != nullptr && active_conv->members.size() >= 2U) {
+    constexpr float kMiniAv = 18.0F;
+    constexpr float kMiniStep = 14.0F;
+    const float cluster_w = kMiniAv + static_cast<float>(active_conv->members.size() - 1U) * kMiniStep;
+    if (meta_x + cluster_w < max_left_x) {
+      for (std::size_t mi = 0U; mi < active_conv->members.size(); ++mi) {
+        const CompanionId cid = active_conv->members[mi];
+        const float cx = meta_x + kMiniAv * 0.5F + static_cast<float>(mi) * kMiniStep;
+        const float cy = header_rect.center_y();
+        ctx.dl.circle(cx, cy, kMiniAv * 0.5F + 1.5F, th.surface);
+        draw_companion(ctx.dl, cid, cx, cy, kMiniAv * 0.5F, CompanionMood::idle, ctx.time_sec, cbs.animate_companions, 0.0F, 0.0F);
+        const Rect hit{cx - kMiniAv * 0.5F, cy - kMiniAv * 0.5F, kMiniAv, kMiniAv};
+        if (ctx.is_hovered(hit)) {
+          ctx.set_tooltip(hit, std::format("{} · {}", companion_profile(cid).name, companion_profile(cid).role_title));
+        }
+        ctx.add_hit(
+            hit,
+            [open_agent = cbs.on_open_agent, cid]() {
+              if (open_agent) {
+                open_agent(cid);
+              }
+            },
+            CursorKind::pointer);
+      }
     }
   }
 

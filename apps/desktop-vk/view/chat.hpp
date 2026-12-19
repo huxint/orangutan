@@ -88,7 +88,8 @@ struct ChatCallbacks {
   SendKey send_key{SendKey::enter};
   StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   MessageDetails message_details{MessageDetails::hover};
-  float stable_chat_w{0.0F};  ///< Target settled chat pane width so pane slides never trigger multi-frame re-wrap storms.
+  float stable_chat_w{0.0F};      ///< Target settled chat pane width so pane slides never trigger multi-frame re-wrap storms.
+  float header_right_inset{0.0F}; ///< Reserved top-right header width for integrated OS window controls.
 };
 
 /// Immediately converge all active streaming text reveals (e.g. on Stop/Cancel or Reduce Motion).

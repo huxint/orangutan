@@ -111,7 +111,7 @@ constexpr std::array<InspectorTabSpec, 3> kInspectorTabs{{
 
 [[nodiscard]] Color tool_accent(const Theme& th, const ToolExecutionEntry& entry) noexcept {
   if (entry.status == "running") {
-    return th.accent;
+    return th.blue;
   }
   if (entry.status == "error" || entry.status == "denied") {
     return th.red;
@@ -152,7 +152,7 @@ constexpr std::array<InspectorTabSpec, 3> kInspectorTabs{{
 }
 
 void draw_inspector_card(UiCtx& ctx, Rect r) {
-  ctx.dl.rect(r, kCardRadius, ctx.theme.panel);
+  ctx.dl.rect(r, kCardRadius, ctx.theme.panel, ctx.theme.line_soft, 1.0F);
 }
 
 void draw_section_heading(UiCtx& ctx,
@@ -290,7 +290,7 @@ float draw_activity_tab(UiCtx& ctx,
     const bool has_reason = !appr.reason.empty();
     const float card_h = has_reason ? 104.0F : 84.0F;
     const Rect card{x, cy, content_w, card_h};
-    ctx.dl.rect(card, kCardRadius, th.amber_soft);
+    ctx.dl.rect(card, kCardRadius, th.amber_soft, th.amber.with_alpha(th.dark ? 0.28F : 0.22F), 1.0F);
 
     draw_avatar_companion(ctx,
                           card.x + 22.0F,
@@ -383,8 +383,8 @@ float draw_activity_tab(UiCtx& ctx,
           break;
         case RunStepStatus::running:
         case RunStepStatus::retrying:
-          badge_bg = th.accent_soft;
-          badge_fg = th.accent;
+          badge_bg = th.blue_soft;
+          badge_fg = th.blue;
           badge_lbl = "Working";
           break;
         case RunStepStatus::waiting_approval:
@@ -472,8 +472,8 @@ float draw_activity_tab(UiCtx& ctx,
       }
 
       if (entry.status == "running" || entry.status == "error" || entry.status == "denied") {
-        const Color bg = entry.status == "running" ? th.accent_soft : th.red_soft;
-        const Color fg = entry.status == "running" ? th.accent : th.red;
+        const Color bg = entry.status == "running" ? th.blue_soft : th.red_soft;
+        const Color fg = entry.status == "running" ? th.blue : th.red;
         const float bw = ctx.atlas.measure_text(entry.status, type::meta, FontStyle::medium) + 12.0F;
         draw_badge(ctx, right_x - bw, hdr.y + 6.0F, entry.status, bg, fg, type::meta);
         right_x -= bw + 6.0F;
@@ -962,7 +962,7 @@ float draw_members_tab(UiCtx& ctx,
                                             ? "Working"
                                             : (a.status == AgentOnlineStatus::waiting ? "Waiting" : "Ready");
         const Color st_col = a.status == AgentOnlineStatus::working
-                                 ? th.accent
+                                 ? th.blue
                                  : (a.status == AgentOnlineStatus::waiting ? th.amber : th.muted);
         const float sw = ctx.atlas.measure_text(st_lbl, type::meta, FontStyle::medium);
         ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1052,18 +1052,24 @@ void render_inspector_view(UiCtx& ctx,
   }
   const Theme& th = ctx.theme;
 
-  // Borderless 48px Header: "Inspector" + active chat title + close ×
+  // Crisp 46px Header (aligned with Sidebar & Chat headers) + whisper bottom hairline
   const Rect header{area.x, area.y, area.w, kHeaderBarHeight};
-  const Rect close_btn{header.x + header.w - 36.0F, header.y + (header.h - 28.0F) * 0.5F, 28.0F, 28.0F};
-  draw_icon_button(ctx,
-                   close_btn,
-                   IconKind::close,
-                   cbs.on_close,
-                   "Close inspector (Ctrl+I)",
-                   false,
-                   12.5F,
-                   7.0F,
-                   widget_id("insp.close"));
+  ctx.dl.line(header.x, std::floor(header.bottom()) - 0.5F, header.right(), std::floor(header.bottom()) - 0.5F, 1.0F, th.line_soft);
+
+  float right_limit = header.right() - cbs.header_right_inset - 10.0F;
+  if (cbs.show_close_button) {
+    const Rect close_btn{right_limit - 28.0F, header.y + std::round((header.h - 28.0F) * 0.5F), 28.0F, 28.0F};
+    draw_icon_button(ctx,
+                     close_btn,
+                     IconKind::close,
+                     cbs.on_close,
+                     "Close inspector (Ctrl+I)",
+                     false,
+                     12.5F,
+                     7.0F,
+                     widget_id("insp.close"));
+    right_limit = close_btn.x - 8.0F;
+  }
 
   const float title_x = header.x + 14.0F;
   const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
@@ -1071,12 +1077,12 @@ void render_inspector_view(UiCtx& ctx,
                                                        header.y,
                                                        header.h,
                                                        "Inspector",
-                                                       type::title,
+                                                       type::body,
                                                        th.text,
                                                        FontStyle::semibold);
   if (const ConversationSummary* conv = find_active_conversation(snap); conv != nullptr) {
     const float sub_x = title_x + title_w + 8.0F;
-    const float sub_w = close_btn.x - 8.0F - sub_x;
+    const float sub_w = right_limit - sub_x;
     if (sub_w > 36.0F) {
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      sub_x,
@@ -1093,9 +1099,9 @@ void render_inspector_view(UiCtx& ctx,
 
   // Segmented tab strip: Activity | Context | Members
   const bool has_approval = approval_matches_active(snap);
-  const float tab_h = draw_inspector_tab_strip(ctx, area, header.y + header.h + 2.0F, state, has_approval);
+  const float tab_h = draw_inspector_tab_strip(ctx, area, header.bottom() + 8.0F, state, has_approval);
 
-  const float body_top = header.y + header.h + tab_h + 10.0F;
+  const float body_top = header.bottom() + 8.0F + tab_h + 8.0F;
   const Rect body_rect{area.x, body_top, area.w, std::max(0.0F, area.y + area.h - body_top)};
   if (body_rect.h <= 16.0F) {
     return;

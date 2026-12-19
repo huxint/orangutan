@@ -186,34 +186,31 @@ void draw_theme_mode_tile(UiCtx& ctx,
 
   auto draw_mini_desktop = [&ctx, &win](const Theme& pt) {
     const float r = kInnerR;
-    // Outer chrome canvas (`pt.bg`) hosting rail + sidebar + rounded architectural sheet (`pt.surface`)
+    // Unified neutral chrome (`pt.bg`) hosting one labeled sidebar + inset rounded architectural sheet (`pt.surface`)
     ctx.dl.rect(win, r, pt.bg);
-    const float rail_w = std::clamp(std::round(win.w * 0.085F), 8.0F, 11.0F);
-    const float sb_w = std::clamp(std::round(win.w * 0.24F), 20.0F, 30.0F);
-    const float dot_w = std::max(3.0F, rail_w - 5.0F);
-    const float dot_x = win.x + (rail_w - dot_w) * 0.5F;
-    ctx.dl.rect(Rect{dot_x, win.y + 4.5F, dot_w, dot_w}, 1.5F, pt.accent);
-    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 13.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.accent.with_alpha(0.75F));
-    ctx.dl.rect(Rect{dot_x + 0.5F, win.y + 19.0F, std::max(2.5F, dot_w - 1.0F), 2.8F}, 1.0F, pt.muted.with_alpha(0.55F));
+    const float sb_w = std::clamp(std::round(win.w * 0.28F), 24.0F, 36.0F);
+    // Warm Oran brand mark + wordmark bar at top-left of sidebar
+    ctx.dl.rect(Rect{win.x + 4.0F, win.y + 4.5F, 5.0F, 5.0F}, 1.5F, kBrandOrange);
+    ctx.dl.rect(Rect{win.x + 11.0F, win.y + 5.8F, std::max(8.0F, sb_w - 15.0F), 2.4F}, 1.0F, pt.text.with_alpha(0.65F));
+    // Lead card + subtle nav bars
+    ctx.dl.rect(Rect{win.x + 3.5F, win.y + 13.0F, std::max(8.0F, sb_w - 7.0F), 8.0F}, 2.5F, pt.dark ? pt.panel : pt.surface);
+    ctx.dl.rect(Rect{win.x + 5.0F, win.y + 24.5F, std::max(6.0F, sb_w * 0.56F), 2.0F}, 1.0F, pt.muted.with_alpha(0.55F));
+    ctx.dl.rect(Rect{win.x + 5.0F, win.y + 30.0F, std::max(5.0F, sb_w * 0.44F), 2.0F}, 1.0F, pt.muted.with_alpha(0.42F));
 
-    const float sb_x = win.x + rail_w;
-    ctx.dl.rect(Rect{sb_x + 2.5F, win.y + 6.0F, std::max(6.0F, sb_w - 5.0F), 8.0F}, 2.5F, pt.selected);
-    ctx.dl.rect(Rect{sb_x + 4.5F, win.y + 9.0F, std::max(5.0F, sb_w * 0.48F), 2.0F}, 1.0F, pt.accent);
-    ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 19.0F, std::max(6.0F, sb_w * 0.58F), 2.0F}, 1.0F, pt.muted.with_alpha(0.55F));
-    ctx.dl.rect(Rect{sb_x + 4.0F, win.y + 25.0F, std::max(5.0F, sb_w * 0.44F), 2.0F}, 1.0F, pt.muted.with_alpha(0.45F));
-
-    const float cx = sb_x + sb_w + 1.0F;
+    const float cx = win.x + sb_w + 1.0F;
     const float cw = std::max(8.0F, win.x + win.w - cx - 3.0F);
-    const Rect sheet_mini{cx, win.y + 5.0F, cw, std::max(10.0F, win.h - 8.0F)};
-    ctx.dl.rect(sheet_mini, 4.0F, pt.surface);
-    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + 7.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 7.5F},
+    const Rect sheet_mini{cx, win.y + 3.0F, cw, std::max(10.0F, win.h - 6.0F)};
+    ctx.dl.rect(sheet_mini, 4.0F, pt.surface, pt.line_soft, 0.75F);
+    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + 7.0F, std::max(6.0F, std::min(38.0F, cw - 12.0F)), 7.0F},
                 3.0F,
                 pt.panel);
     const float uw = std::max(6.0F, std::min(30.0F, cw - 12.0F));
-    ctx.dl.rect(Rect{sheet_mini.x + cw - uw - 4.0F, sheet_mini.y + 18.0F, uw, 7.5F}, 3.0F, pt.bubble_user);
-    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + sheet_mini.h - 8.0F, std::max(8.0F, cw - 8.0F), 5.0F},
+    ctx.dl.rect(Rect{sheet_mini.x + cw - uw - 4.0F, sheet_mini.y + 17.5F, uw, 7.0F}, 3.0F, pt.bubble_user);
+    ctx.dl.rect(Rect{sheet_mini.x + 4.0F, sheet_mini.y + sheet_mini.h - 10.0F, std::max(8.0F, cw - 8.0F), 6.5F},
                 2.5F,
-                pt.input_bg);
+                pt.dark ? pt.panel : pt.surface,
+                pt.line,
+                0.75F);
   };
 
   if (mode == ThemeMode::system) {

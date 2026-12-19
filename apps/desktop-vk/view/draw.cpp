@@ -211,7 +211,7 @@ Color agent_status_color(const Theme& theme, AgentOnlineStatus status) noexcept 
     case AgentOnlineStatus::online:
       return theme.green;
     case AgentOnlineStatus::working:
-      return theme.accent;
+      return theme.blue;
     case AgentOnlineStatus::waiting:
       return theme.amber;
     case AgentOnlineStatus::idle:
@@ -247,7 +247,11 @@ void draw_sheet(UiCtx& ctx, Rect rect, float radius) {
     return;
   }
   const float r = std::min(radius, std::min(rect.w, rect.h) * 0.5F);
-  ctx.dl.rect(rect, r, ctx.theme.surface);
+  const Theme& th = ctx.theme;
+  if (!th.dark) {
+    ctx.dl.shadow(rect, r, 6.0F, 1.0F, th.shadow.with_alpha(0.035F));
+  }
+  ctx.dl.rect(rect, r, th.surface, th.line_soft, 1.0F);
 }
 
 void draw_scroll_fade(DrawList& dl, Rect viewport, Color surface_bg, float scroll_y, float fade_h) {

@@ -21,7 +21,18 @@ namespace {
 constexpr std::uint64_t kQuickPromptOpenId = widget_id("chat.quick_prompt.open");
 constexpr std::uint64_t kModelMenuOpenId = widget_id("chat.model_menu.open");
 constexpr float kApprovalBarHeight = 44.0F;
-constexpr float kComposerSingleLineH = 44.0F;
+constexpr float kRecipientStripHeight = 26.0F;
+constexpr float kComposerToolbarH = 38.0F;
+constexpr float kComposerCardRadius = 16.0F;
+
+[[nodiscard]] const ConversationSummary* find_active_conv_for_composer(const AgentSnapshot& snap) noexcept {
+  for (const auto& c : snap.conversations) {
+    if (c.id == snap.active_conversation_id) {
+      return &c;
+    }
+  }
+  return snap.conversations.empty() ? nullptr : &snap.conversations.front();
+}
 
 [[nodiscard]] bool has_inline_parallel_approval(const AgentSnapshot& snap, std::string_view approval_id) noexcept {
   if (approval_id.empty()) {
@@ -142,7 +153,7 @@ void draw_approval_banner(UiCtx& ctx,
                           Rect r) {
   const Theme& th = ctx.theme;
   // Borderless warm tonal approval surface
-  ctx.dl.rect(r, 11.0F, th.amber_soft);
+  ctx.dl.rect(r, 11.0F, th.amber_soft, th.amber.with_alpha(th.dark ? 0.28F : 0.22F), 1.0F);
 
   const float bounce = state.pet_bounces[companion_slot(appr.requester)];
   draw_avatar_companion(ctx,
@@ -275,7 +286,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
   const float pop_h = kHeaderH + static_cast<float>(row_count) * kRowH + 12.0F;
   const float px = std::round(
       std::clamp(plus_btn_rect.x, area.x + 12.0F, std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
-  const float base_py = std::max(kTitlebarHeight + 8.0F, plus_btn_rect.y - pop_h - 10.0F);
+  const float base_py = std::max(kTopDragBandHeight + 8.0F, plus_btn_rect.y - pop_h - 10.0F);
   const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
@@ -437,7 +448,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   const float px = std::round(std::clamp(chip_rect.x + chip_rect.w - pop_w,
                                          area.x + 12.0F,
                                          std::max(area.x + 12.0F, area.x + area.w - pop_w - 12.0F)));
-  const float base_py = std::max(kTitlebarHeight + 8.0F, chip_rect.y - pop_h - 10.0F);
+  const float base_py = std::max(kTopDragBandHeight + 8.0F, chip_rect.y - pop_h - 10.0F);
   const Rect box{px, std::round(base_py + (1.0F - open_t) * 6.0F), pop_w, pop_h};
 
   const float prev_op = ctx.dl.opacity();
@@ -571,42 +582,46 @@ ChatBottomLayout measure_chat_bottom_stack(UiCtx& ctx,
   const ActiveModelSpec active_spec = resolve_active_model_spec(snap);
   const std::uint64_t ctx_used = latest_ctx_used_tokens(snap);
   const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
-  out.show_model_chip = col_max_w >= 340.0F;
+  out.show_model_chip = col_max_w >= 260.0F;
   // The context meter only earns its space once the session is at least half full.
-  out.show_ctx_ring = col_max_w >= 390.0F && ctx_used * 2U >= ctx_budget;
+  out.show_ctx_ring = col_max_w >= 340.0F && ctx_used * 2U >= ctx_budget;
   out.model_chip_text = compact_model_label(active_spec.model);
-  const float model_chip_w =
-      out.show_model_chip
-          ? std::min(132.0F, ctx.atlas.measure_text(out.model_chip_text, type::meta, FontStyle::medium) + 26.0F)
-          : 0.0F;
-  const float ctx_ring_reserve = out.show_ctx_ring ? 26.0F : 0.0F;
-  out.editor_left_pad = 42.0F;
-  const float editor_right_pad = 44.0F + (out.show_model_chip ? model_chip_w + 8.0F + ctx_ring_reserve : 0.0F);
-  out.editor_w = std::max(80.0F, col_max_w - out.editor_left_pad - editor_right_pad);
+
+  out.editor_left_pad = 14.0F;
+  out.editor_w = std::max(80.0F, col_max_w - out.editor_left_pad * 2.0F);
 
   const std::string composer_display =
       composer_focused ? state.composer.display_text() : std::string{state.composer.text()};
   const auto composer_lines = ctx.atlas.wrap_text(composer_display, type::body, std::max(40.0F, out.editor_w - 4.0F));
   out.clamped_lines = std::clamp<std::size_t>(composer_lines.size(), 1U, 5U);
   const float composer_line_h = ctx.atlas.line_height(type::body, FontStyle::regular);
-  const float editor_h = std::max(30.0F, static_cast<float>(out.clamped_lines) * composer_line_h + 6.0F);
+  out.editor_h = std::max(32.0F, static_cast<float>(out.clamped_lines) * composer_line_h + 8.0F);
+
   out.has_quote_reply = !state.replying_to_text.empty();
-  out.quote_bar_h = out.has_quote_reply ? 38.0F : 0.0F;
+  out.quote_bar_h = out.has_quote_reply ? 36.0F : 0.0F;
   out.has_attachments = !state.attached_files.empty();
-  out.attachments_bar_h = out.has_attachments ? 30.0F : 0.0F;
-  const bool multi_bar = out.has_quote_reply || out.has_attachments;
-  const float composer_h = (out.clamped_lines == 1U && !multi_bar)
-                               ? kComposerSingleLineH
-                               : std::max(kComposerSingleLineH, editor_h + 14.0F + out.quote_bar_h + out.attachments_bar_h);
+  out.attachments_bar_h = out.has_attachments ? 28.0F : 0.0F;
+
+  constexpr float kCardTopPad = 10.0F;
+  constexpr float kCardBottomPad = 4.0F;
+  const float composer_h =
+      kCardTopPad + out.attachments_bar_h + out.quote_bar_h + out.editor_h + kComposerToolbarH + kCardBottomPad;
 
   constexpr float kBottomPad = 14.0F;
   out.composer_rect = Rect{col_x, area.y + area.h - kBottomPad - composer_h, col_max_w, composer_h};
   out.bottom_stack_top = out.composer_rect.y;
 
+  const ConversationSummary* active_conv = find_active_conv_for_composer(snap);
+  if (active_conv != nullptr && active_conv->members.size() >= 2U && col_max_w >= 360.0F) {
+    out.recipient_strip_rect =
+        Rect{col_x, out.bottom_stack_top - 6.0F - kRecipientStripHeight, col_max_w, kRecipientStripHeight};
+    out.bottom_stack_top = out.recipient_strip_rect->y;
+  }
+
   const bool approval_inlined =
       snap.pending_approval.has_value() && has_inline_parallel_approval(snap, snap.pending_approval->id);
   if (snap.pending_approval.has_value() && !approval_inlined) {
-    out.approval_rect = Rect{col_x, out.composer_rect.y - 8.0F - kApprovalBarHeight, col_max_w, kApprovalBarHeight};
+    out.approval_rect = Rect{col_x, out.bottom_stack_top - 8.0F - kApprovalBarHeight, col_max_w, kApprovalBarHeight};
     out.bottom_stack_top = out.approval_rect->y;
   }
 
@@ -706,21 +721,86 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     draw_approval_banner(ctx, intents, *snap.pending_approval, state, cbs, *layout.approval_rect);
   }
 
-  // 3. Borderless Tonal Composer Capsule (focus ring appears only when focused)
+  // 2.5. Multi-agent Recipient / Lead Selector Strip above composer (Eta-inspired)
+  if (layout.recipient_strip_rect.has_value()) {
+    if (const ConversationSummary* active_conv = find_active_conv_for_composer(snap);
+        active_conv != nullptr && active_conv->members.size() >= 2U) {
+      const Rect strip = *layout.recipient_strip_rect;
+      float rx = strip.x + 2.0F;
+      constexpr std::string_view kToLabel = "Send to";
+      const float lbl_w = ctx.atlas.measure_text(kToLabel, type::meta, FontStyle::regular);
+      ctx.atlas.draw_text_centered_y(ctx.dl, rx, strip.y, strip.h, kToLabel, type::meta, th.muted, FontStyle::regular);
+      rx += lbl_w + 8.0F;
+
+      for (const CompanionId cid : active_conv->members) {
+        const auto& prof = companion_profile(cid);
+        const bool is_lead = (cid == snap.lead_companion);
+        const std::string_view lead_tag = is_lead ? std::string_view{" · Lead"} : std::string_view{};
+        const float name_w = ctx.atlas.measure_text(prof.name, type::meta, is_lead ? FontStyle::semibold : FontStyle::medium);
+        const float tag_w = is_lead ? ctx.atlas.measure_text(lead_tag, 10.0F, FontStyle::regular) : 0.0F;
+        const float pill_w = std::ceil(24.0F + name_w + tag_w + 10.0F);
+        if (rx + pill_w > strip.right()) {
+          break;
+        }
+        const Rect chip{rx, strip.y + 1.0F, pill_w, strip.h - 2.0F};
+        const bool hov = ctx.is_hovered(chip);
+        const float hov_t =
+            ctx.smooth(widget_id("chat.recip.hov", static_cast<std::uint64_t>(cid)), (!is_lead && hov) ? 1.0F : 0.0F, 20.0F);
+        const Color bg = is_lead ? (th.dark ? th.raised : th.surface) : th.fill(0.55F * hov_t);
+        const Color border = is_lead ? th.line_strong : th.line_soft.with_alpha(hov_t);
+        if (is_lead || hov_t > 0.005F) {
+          ctx.dl.rect(chip, 7.0F, bg, border, border.a > 0.005F ? 1.0F : 0.0F);
+        }
+        draw_companion(ctx.dl, cid, chip.x + 12.0F, chip.center_y(), 7.0F, CompanionMood::idle, ctx.time_sec, cbs.animate_companions, 0.0F, 0.0F);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       chip.x + 23.0F,
+                                       chip.y,
+                                       chip.h,
+                                       prof.name,
+                                       type::meta,
+                                       is_lead ? th.text : lerp_color(th.subtext, th.text, hov_t),
+                                       is_lead ? FontStyle::semibold : FontStyle::medium);
+        if (is_lead) {
+          ctx.atlas.draw_text_centered_y(
+              ctx.dl, chip.x + 23.0F + name_w, chip.y, chip.h, lead_tag, 10.0F, th.muted, FontStyle::regular);
+        }
+        if (hov && !is_lead) {
+          ctx.set_tooltip(chip, std::format("Route reply to {}", prof.name));
+        }
+        ctx.add_hit(
+            chip,
+            [&intents, cid, is_lead]() {
+              if (!is_lead) {
+                intents.push(SetLeadCompanionIntent{.companion = cid, .announce = true});
+              }
+            },
+            CursorKind::pointer);
+        rx += pill_w + 5.0F;
+      }
+    }
+  }
+
+  // 3. Grove + Eta Elevated 2-Row Card Composer
   const Rect composer_rect = layout.composer_rect;
-  const bool multi_bar = layout.has_quote_reply || layout.has_attachments;
-  const float comp_radius = (layout.clamped_lines == 1U && !multi_bar) ? (composer_rect.h * 0.5F) : 16.0F;
   const float comp_focus_t = ctx.smooth(widget_id("chat.composer.focus"), composer_focused ? 1.0F : 0.0F, 20.0F);
   const float comp_hov_t =
       ctx.smooth(widget_id("chat.composer.hov"), ctx.is_hovered(composer_rect) ? 1.0F : 0.0F, 18.0F);
-  const Color comp_bg = lerp_color(th.input_bg, th.hover, 0.35F * comp_hov_t);
-  const Color comp_ring = th.accent.with_alpha((th.dark ? 0.52F : 0.44F) * comp_focus_t);
-  ctx.dl.rect(composer_rect, comp_radius, comp_bg, comp_ring, comp_focus_t > 0.01F ? 1.5F : 0.0F);
+  const Color card_bg = th.dark ? th.panel : th.surface;
+  const Color rest_border = lerp_color(th.line, th.line_strong, comp_hov_t);
+  const Color active_border = lerp_color(rest_border, th.text.with_alpha(th.dark ? 0.34F : 0.30F), comp_focus_t);
+  if (!th.dark) {
+    ctx.dl.shadow(composer_rect,
+                  kComposerCardRadius,
+                  12.0F,
+                  3.0F,
+                  th.shadow.with_alpha(0.05F + 0.03F * comp_focus_t));
+  }
+  ctx.dl.rect(composer_rect, kComposerCardRadius, card_bg, active_border, comp_focus_t > 0.1F ? 1.25F : 1.0F);
 
-  float row_top = composer_rect.y + (multi_bar ? 8.0F : 5.0F);
+  float row_top = composer_rect.y + 10.0F;
   if (layout.has_attachments) {
-    float ax = composer_rect.x + 12.0F;
-    const float max_ax = composer_rect.x + composer_rect.w - 12.0F;
+    float ax = composer_rect.x + 14.0F;
+    const float max_ax = composer_rect.x + composer_rect.w - 14.0F;
     for (std::size_t ai = 0U; ai < state.attached_files.size(); ++ai) {
       const std::string& rel = state.attached_files[ai];
       const std::string_view name = file_basename(rel);
@@ -730,10 +810,10 @@ void render_chat_bottom_chrome(UiCtx& ctx,
         break;
       }
       const Rect pill{ax, row_top, pill_w, 22.0F};
-      ctx.dl.pill(pill, th.accent_soft);
-      ctx.dl.icon(IconKind::file_code, pill.x + 11.0F, pill.center_y(), 11.0F, th.accent);
+      ctx.dl.pill(pill, th.panel, th.line_soft, 1.0F);
+      ctx.dl.icon(IconKind::file_code, pill.x + 11.0F, pill.center_y(), 11.0F, th.subtext);
       ctx.atlas.draw_text_centered_y(
-          ctx.dl, pill.x + 21.0F, pill.y, pill.h, name, type::meta, th.accent, FontStyle::medium, nw + 2.0F, true);
+          ctx.dl, pill.x + 21.0F, pill.y, pill.h, name, type::meta, th.text, FontStyle::medium, nw + 2.0F, true);
       draw_icon_button(
           ctx,
           Rect{pill.x + pill.w - 19.0F, pill.center_y() - 8.0F, 16.0F, 16.0F},
@@ -749,16 +829,16 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     row_top += layout.attachments_bar_h;
   }
   if (layout.has_quote_reply) {
-    const Rect qbar{composer_rect.x + 12.0F, row_top, composer_rect.w - 24.0F, 32.0F};
-    ctx.dl.rect(qbar, 10.0F, th.fill(1.0F));
-    ctx.dl.icon(IconKind::reply, qbar.x + 14.0F, qbar.center_y(), 11.5F, th.accent);
+    const Rect qbar{composer_rect.x + 12.0F, row_top, composer_rect.w - 24.0F, 30.0F};
+    ctx.dl.rect(qbar, 8.0F, th.fill(0.95F));
+    ctx.dl.icon(IconKind::reply, qbar.x + 14.0F, qbar.center_y(), 11.5F, th.subtext);
 
     const std::string prefix = std::format("Replying to {}: ", state.replying_to_sender);
     const float pw = ctx.atlas.measure_text(prefix, type::label, FontStyle::semibold);
     const float qx = qbar.x + 25.0F;
     const float max_qw = std::max(40.0F, qbar.w - 54.0F);
     ctx.atlas.draw_text_centered_y(
-        ctx.dl, qx, qbar.y, qbar.h, prefix, type::label, th.accent, FontStyle::semibold, max_qw, true);
+        ctx.dl, qx, qbar.y, qbar.h, prefix, type::label, th.text, FontStyle::semibold, max_qw, true);
     if (pw < max_qw) {
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      qx + pw,
@@ -766,7 +846,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
                                      qbar.h,
                                      state.replying_to_text,
                                      type::label,
-                                     th.subtext,
+                                     th.muted,
                                      FontStyle::regular,
                                      max_qw - pw,
                                      true);
@@ -786,58 +866,100 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     row_top += layout.quote_bar_h;
   }
 
-  const float controls_cy = composer_rect.y + composer_rect.h - 22.0F;
-  const Rect plus_btn{composer_rect.x + 8.0F, controls_cy - 14.0F, 28.0F, 28.0F};
-  draw_icon_button(
+  // Row 1: Full-width spacious multi-line writing area
+  const Rect editor_rect{composer_rect.x + layout.editor_left_pad, row_top, layout.editor_w, layout.editor_h};
+  const std::string placeholder = std::format("Message {}…", active_title);
+  draw_text_box(
       ctx,
-      plus_btn,
-      IconKind::plus,
-      [&state]() {
-        state.quick_prompt_menu_open = !state.quick_prompt_menu_open;
-        if (state.quick_prompt_menu_open) {
-          state.model_menu_open = false;
+      editor_rect,
+      state.composer,
+      kChatComposerFocusId,
+      placeholder,
+      composer_focused,
+      [on_focus = cbs.on_set_focus]() {
+        if (on_focus) {
+          on_focus(kChatComposerFocusId);
         }
       },
-      "Prompts & attach file",
-      state.quick_prompt_menu_open,
-      14.5F,
-      14.0F);
+      type::body,
+      true);
+
+  // Row 2: Integrated bottom toolbar (left: circular +, model selector pill, ctx ring; right: shortcut hint, send/stop)
+  const float toolbar_cy = composer_rect.bottom() - 4.0F - kComposerToolbarH * 0.5F;
+  const Rect plus_btn{composer_rect.x + 10.0F, toolbar_cy - 14.0F, 28.0F, 28.0F};
+  {
+    const bool phov = ctx.is_hovered(plus_btn);
+    const float phov_t =
+        ctx.smooth(widget_id("chat.comp.plus"), (phov || state.quick_prompt_menu_open) ? 1.0F : 0.0F, 20.0F);
+    ctx.dl.rect(plus_btn,
+                14.0F,
+                state.quick_prompt_menu_open ? th.accent_soft : lerp_color(card_bg, th.hover, phov_t),
+                lerp_color(th.line, th.line_strong, phov_t),
+                1.0F);
+    ctx.dl.icon(IconKind::plus,
+                plus_btn.center_x(),
+                plus_btn.center_y(),
+                13.5F,
+                lerp_color(th.subtext, th.text, phov_t));
+    if (phov && !state.quick_prompt_menu_open) {
+      ctx.set_tooltip(plus_btn, "Prompts & attach file");
+    }
+    ctx.add_hit(
+        plus_btn,
+        [&state]() {
+          state.quick_prompt_menu_open = !state.quick_prompt_menu_open;
+          if (state.quick_prompt_menu_open) {
+            state.model_menu_open = false;
+          }
+        },
+        CursorKind::pointer);
+  }
 
   const ActiveModelSpec active_spec = resolve_active_model_spec(snap);
-  const Rect send_btn{composer_rect.x + composer_rect.w - 37.0F, controls_cy - 15.0F, 30.0F, 30.0F};
+  const Rect send_btn{composer_rect.right() - 10.0F - 30.0F, toolbar_cy - 15.0F, 30.0F, 30.0F};
   Rect model_chip_rect{};
+  float left_tool_x = plus_btn.right() + 8.0F;
+
   const float chip_vis_t = ctx.smooth(widget_id("chat.composer.chip_vis"), layout.show_model_chip ? 1.0F : 0.0F, 20.0F);
   const float ring_vis_t = ctx.smooth(
       widget_id("chat.composer.ring_vis"), (layout.show_model_chip && layout.show_ctx_ring) ? 1.0F : 0.0F, 20.0F);
-  const float comp_chip_w =
-      std::min(132.0F, ctx.atlas.measure_text(layout.model_chip_text, type::meta, FontStyle::medium) + 26.0F);
   if (chip_vis_t > 0.02F) {
     const float prev_op = ctx.dl.opacity();
     if (chip_vis_t < 0.995F) {
       ctx.dl.set_opacity(prev_op * chip_vis_t);
     }
-    const Rect chip{send_btn.x - 8.0F - comp_chip_w, controls_cy - 11.0F, comp_chip_w, 22.0F};
+    const float sep_x = std::floor(left_tool_x) + 0.5F;
+    ctx.dl.line(sep_x, toolbar_cy - 7.0F, sep_x, toolbar_cy + 7.0F, 1.0F, th.line_soft);
+    left_tool_x += 9.0F;
+
+    const std::string chip_label =
+        composer_rect.w >= 440.0F
+            ? std::format("{} · {}", layout.model_chip_text, effort_short_label(active_spec.effort))
+            : layout.model_chip_text;
+    const float comp_chip_w = std::min(196.0F, ctx.atlas.measure_text(chip_label, type::meta, FontStyle::medium) + 28.0F);
+    const Rect chip{left_tool_x, toolbar_cy - 13.0F, comp_chip_w, 26.0F};
     model_chip_rect = chip;
     const bool chip_hov = layout.show_model_chip && ctx.is_hovered(chip);
     const float chip_t =
         ctx.smooth(widget_id("chat.composer.model_chip"), (chip_hov || state.model_menu_open) ? 1.0F : 0.0F, 18.0F);
-    const Color chip_bg = state.model_menu_open ? th.accent_soft : th.fill(0.85F + 0.75F * chip_t);
-    ctx.dl.pill(chip, chip_bg);
+    const Color chip_bg = state.model_menu_open ? th.accent_soft : lerp_color(card_bg, th.hover, chip_t);
+    const Color chip_border = lerp_color(th.line, th.line_strong, chip_t);
+    ctx.dl.pill(chip, chip_bg, chip_border, 1.0F);
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   chip.x + 8.0F,
+                                   chip.x + 10.0F,
                                    chip.y,
                                    chip.h,
-                                   layout.model_chip_text,
+                                   chip_label,
                                    type::meta,
-                                   state.model_menu_open ? th.accent : lerp_color(th.muted, th.text, chip_t),
+                                   lerp_color(th.subtext, th.text, chip_t),
                                    FontStyle::medium,
-                                   std::max(24.0F, chip.w - 22.0F),
+                                   std::max(24.0F, chip.w - 24.0F),
                                    true);
     ctx.dl.icon(IconKind::chevron_down,
-                chip.x + chip.w - 9.0F,
+                chip.right() - 10.0F,
                 chip.center_y(),
-                9.5F,
-                state.model_menu_open ? th.accent : lerp_color(th.muted, th.subtext, chip_t));
+                9.0F,
+                lerp_color(th.muted, th.text, chip_t));
     if (chip_hov && !state.model_menu_open) {
       ctx.set_tooltip(chip,
                       std::format("{} · {} effort (click to switch)",
@@ -856,6 +978,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
           CursorKind::pointer);
     }
     ctx.dl.set_opacity(prev_op);
+    left_tool_x = chip.right() + 8.0F;
 
     if (ring_vis_t > 0.02F) {
       const float prev_ring_op = ctx.dl.opacity();
@@ -866,9 +989,9 @@ void render_chat_bottom_chrome(UiCtx& ctx,
       const std::uint64_t ctx_budget = snap.settings.context_budget > 0U ? snap.settings.context_budget : 200000U;
       const float ctx_ratio = std::clamp(
           static_cast<float>(static_cast<double>(ctx_used) / static_cast<double>(ctx_budget)), 0.0F, 1.0F);
-      const Rect ring_r{chip.x - 24.0F, controls_cy - 10.0F, 20.0F, 20.0F};
+      const Rect ring_r{left_tool_x, toolbar_cy - 10.0F, 20.0F, 20.0F};
       const bool ring_hov = layout.show_ctx_ring && ctx.is_hovered(ring_r);
-      const Color ring_fg = (ctx_ratio > 0.90F) ? th.red : ((ctx_ratio > 0.70F) ? th.amber : th.accent);
+      const Color ring_fg = (ctx_ratio > 0.90F) ? th.red : ((ctx_ratio > 0.70F) ? th.amber : th.blue);
       if (ring_hov) {
         ctx.dl.circle(ring_r.center_x(), ring_r.center_y(), 10.0F, th.hover);
       }
@@ -897,31 +1020,27 @@ void render_chat_bottom_chrome(UiCtx& ctx,
             },
             CursorKind::pointer);
       }
+      left_tool_x = ring_r.right() + 6.0F;
     }
   }
 
-  // Borderless auto-growing multi-line TextEditor in center of composer
-  const Rect editor_rect{composer_rect.x + layout.editor_left_pad,
-                         row_top,
-                         layout.editor_w,
-                         std::max(30.0F, composer_rect.y + composer_rect.h - 5.0F - row_top)};
-  const std::string placeholder = std::format("Message {}…", active_title);
-  draw_text_box(
-      ctx,
-      editor_rect,
-      state.composer,
-      kChatComposerFocusId,
-      placeholder,
-      composer_focused,
-      [on_focus = cbs.on_set_focus]() {
-        if (on_focus) {
-          on_focus(kChatComposerFocusId);
-        }
-      },
-      type::body,
-      true);
+  // Quiet right-side shortcut hint before Send button (when room permits)
+  if (!snap.busy && composer_rect.w >= 430.0F) {
+    const std::string_view hint = (cbs.send_key == SendKey::ctrl_enter) ? "Ctrl+Enter ↵" : "Enter ↵";
+    const float hw = ctx.atlas.measure_text(hint, 10.5F, FontStyle::regular);
+    if (send_btn.x - 10.0F - hw > left_tool_x + 10.0F) {
+      ctx.atlas.draw_text_centered_y(ctx.dl,
+                                     send_btn.x - 10.0F - hw,
+                                     toolbar_cy - 10.0F,
+                                     20.0F,
+                                     hint,
+                                     10.5F,
+                                     th.muted.with_alpha(0.75F),
+                                     FontStyle::regular);
+    }
+  }
 
-  // Borderless circular Send (↑) or Stop (■) button
+  // Circular monochrome Send (↑) or Stop (■) button
   if (snap.busy) {
     const bool hov = ctx.is_hovered(send_btn);
     const bool prs = hov && ctx.mouse_down;
@@ -932,7 +1051,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
                   send_btn.center_y(),
                   btn_r,
                   lerp_color(th.red, lerp_color(th.red, th.text, 0.14F), std::max(hov_t, prs_t)));
-    ctx.dl.icon(IconKind::stop, send_btn.center_x(), send_btn.center_y(), 12.0F * (1.0F - 0.05F * prs_t), th.on_accent);
+    ctx.dl.icon(IconKind::stop, send_btn.center_x(), send_btn.center_y(), 11.5F * (1.0F - 0.05F * prs_t), th.on_accent);
     if (hov) {
       ctx.set_tooltip(send_btn, "Stop generation (Esc)");
     }

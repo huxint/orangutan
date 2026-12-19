@@ -2315,7 +2315,7 @@ MarkdownStyle MarkdownStyle::for_user_bubble(const Theme& theme) noexcept {
       .link = theme.link,
       .accent = theme.accent,
       .inline_code_fg = theme.dark ? hex(0xF08AA4) : hex(0xB83254),
-      .code_bg = theme.dark ? hex(0x131726) : hex(0xE5EAF6),
+      .code_bg = theme.dark ? hex(0x17171B) : hex(0xE8E8EC),
       .rule_color = theme.bubble_user_border,
       .bullet_accent = lerp_color(theme.muted, theme.text, 0.15F),
       .checkbox_checked_bg = theme.accent,

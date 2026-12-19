@@ -85,7 +85,7 @@ eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset pr
 }
 
 [[nodiscard]] Color accent_pill_fg(const Theme& th) noexcept {
-  return th.dark ? hex(0x94A0FF) : th.accent;
+  return th.subtext;
 }
 
 [[nodiscard]] Color semantic_color(const Theme& th, RunStepStatus status) noexcept {
@@ -93,7 +93,7 @@ eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset pr
     case RunStepStatus::done:
       return th.green;
     case RunStepStatus::running:
-      return th.dark ? th.blue : th.accent;
+      return th.blue;
     case RunStepStatus::retrying:
     case RunStepStatus::waiting_approval:
       return th.amber;
@@ -242,7 +242,7 @@ void draw_branch_status_mark(UiCtx& ctx, float cx, float cy, RunStepStatus statu
       ctx.dl.icon(IconKind::check, cx, cy, 8.2F, hex(0xFFFFFF), 1.55F);
       break;
     case RunStepStatus::running:
-      draw_spinner_arc(ctx.dl, cx, cy, 5.8F, th.dark ? th.blue : th.accent, animate ? ctx.time_sec : 0.0F);
+      draw_spinner_arc(ctx.dl, cx, cy, 5.8F, th.blue, animate ? ctx.time_sec : 0.0F);
       break;
     case RunStepStatus::retrying:
       draw_spinner_arc(ctx.dl, cx, cy, 5.8F, th.amber, animate ? ctx.time_sec : 0.0F);
@@ -926,7 +926,7 @@ float render_parallel_run_card(UiCtx& ctx,
 
   // 3. Recessed tonal execution-tree canvas (the card's only visible surface)
   const Rect canvas{shell.x + kInnerInsetX, shell.y + kTopHeaderH, lay.canvas_w, lay.canvas_h};
-  ctx.dl.rect(canvas, kInnerRadius, canvas_bg);
+  ctx.dl.rect(canvas, kInnerRadius, canvas_bg, th.line_soft, 1.0F);
 
   const float cx0 = canvas.x + kCanvasPadX;
   const float canvas_right = canvas.x + canvas.w - kCanvasPadX;

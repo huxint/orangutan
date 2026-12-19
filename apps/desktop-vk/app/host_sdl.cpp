@@ -81,9 +81,13 @@ void apply_window_icon(SDL_Window* window) {
       const float d_ring = std::abs(std::hypot(px, py) - 14.5F) - 4.2F;
       const float ring_cov = std::clamp(0.5F - d_ring, 0.0F, 1.0F);
 
-      const float r = 90.0F + (255.0F - 90.0F) * ring_cov;
-      const float g = 103.0F + (255.0F - 103.0F) * ring_cov;
-      const float b = 216.0F + (255.0F - 216.0F) * ring_cov;
+      const float grad_t = std::clamp(static_cast<float>(y) / static_cast<float>(kIconSize - 1), 0.0F, 1.0F);
+      const float bg_r = 243.0F + (234.0F - 243.0F) * grad_t;
+      const float bg_g = 119.0F + (88.0F - 119.0F) * grad_t;
+      const float bg_b = 75.0F + (42.0F - 75.0F) * grad_t;
+      const float r = bg_r + (255.0F - bg_r) * ring_cov;
+      const float g = bg_g + (255.0F - bg_g) * ring_cov;
+      const float b = bg_b + (255.0F - bg_b) * ring_cov;
       const float a = 255.0F * bg_cov;
 
       const std::size_t off = static_cast<std::size_t>((y * kIconSize + x) * 4);
@@ -153,7 +157,7 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
     const float z = std::max(0.5F, app->ui_zoom());
     const float lx = static_cast<float>(area->x) / z;
     const float ly = static_cast<float>(area->y) / z;
-    if (ly < kTitlebarHeight && app->is_titlebar_drag_point(lx, ly)) {
+    if (ly < kTopDragBandHeight && app->is_titlebar_drag_point(lx, ly)) {
       return SDL_HITTEST_DRAGGABLE;
     }
   }

@@ -113,7 +113,7 @@ inline constexpr std::array<ShortcutSpec, 15> kShortcutSpecs = {{
     {"Navigation", "Settings", {"Ctrl", ",", ""}, 2},
     {"Navigation", "Chats", {"Ctrl", "1", ""}, 2},
     {"Navigation", "Tasks (Threads & Routines)", {"Ctrl", "2", ""}, 2},
-    {"Navigation", "Agents & Usage", {"Ctrl", "3", ""}, 2},
+    {"Navigation", "Agents", {"Ctrl", "3", ""}, 2},
     {"Navigation", "Library (Workspace & Memory)", {"Ctrl", "4", ""}, 2},
     {"Workspace", "New Chat", {"Ctrl", "N", ""}, 2},
     {"Workspace", "Toggle Sidebar", {"Ctrl", "B", ""}, 2},

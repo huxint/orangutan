@@ -63,7 +63,7 @@ struct StatusVisual {
   switch (status) {
     case AgentOnlineStatus::online:
       return {"Ready", th.panel, th.subtext};
-    case AgentOnlineStatus::working: return {"Working", th.accent_soft, th.accent};
+    case AgentOnlineStatus::working: return {"Working", th.blue_soft, th.blue};
     case AgentOnlineStatus::waiting: return {"Waiting", th.amber_soft, th.amber};
     case AgentOnlineStatus::idle: return {"Idle", th.panel, th.muted};
   }
@@ -135,7 +135,7 @@ struct ThreadStatusMeta {
 [[nodiscard]] ThreadStatusMeta thread_status_meta(const Theme& th, CodingThreadStatus status) noexcept {
   switch (status) {
     case CodingThreadStatus::waiting_on_you: return {"Waiting", IconKind::alert_circle, th.amber, th.amber_soft};
-    case CodingThreadStatus::running: return {"Running", IconKind::play, th.accent, th.accent_soft};
+    case CodingThreadStatus::running: return {"Running", IconKind::play, th.blue, th.blue_soft};
     case CodingThreadStatus::settled: return {"Settled", IconKind::check_circle, th.green, th.green_soft};
   }
   return {"Settled", IconKind::check_circle, th.green, th.green_soft};
@@ -560,8 +560,8 @@ void render_agents_view(UiCtx& ctx,
         const bool hov = ctx.is_hovered(chip_rect);
         const float chip_hov =
             ctx.smooth(widget_id("agents.model.chip", widget_id(models[mi])), (!active_m && hov) ? 1.0F : 0.0F, 18.0F);
-        const Color bg = active_m ? th.accent_soft : th.fill(0.95F + 0.70F * chip_hov);
-        const Color fg = active_m ? th.accent : lerp_color(th.subtext, th.text, chip_hov);
+        const Color bg = active_m ? th.accent : th.fill(0.95F + 0.70F * chip_hov);
+        const Color fg = active_m ? th.on_accent : lerp_color(th.subtext, th.text, chip_hov);
         ctx.dl.rect(chip_rect, 8.0F, bg);
         ctx.atlas.draw_text_centered_y(ctx.dl,
                                        chip_rect.x + 10.0F,

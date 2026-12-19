@@ -82,7 +82,7 @@ struct ThreadStatusMeta {
 [[nodiscard]] ThreadStatusMeta thread_status_meta(const Theme& th, CodingThreadStatus status) noexcept {
   switch (status) {
     case CodingThreadStatus::waiting_on_you: return {"Waiting", IconKind::alert_circle, th.amber, th.amber_soft};
-    case CodingThreadStatus::running: return {"Running", IconKind::play, th.accent, th.accent_soft};
+    case CodingThreadStatus::running: return {"Running", IconKind::play, th.blue, th.blue_soft};
     case CodingThreadStatus::settled: return {"Settled", IconKind::check_circle, th.green, th.green_soft};
   }
   return {"Settled", IconKind::check_circle, th.green, th.green_soft};
