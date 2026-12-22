@@ -144,10 +144,7 @@ void render_routines_view(UiCtx& ctx,
   }
   const float divider_x = split_res.divider_x;
   const Rect left_pane{area.x, area.y, std::max(0.0F, divider_x - area.x), area.h};
-  const Rect right_pane{divider_x + 4.0F,
-                        area.y + 4.0F,
-                        std::max(0.0F, area.x + area.w - (divider_x + 14.0F)),
-                        std::max(0.0F, area.h - 14.0F)};
+  const Rect right_pane{divider_x + 4.0F, area.y, std::max(0.0F, area.x + area.w - (divider_x + 4.0F)), area.h};
 
   // -------------------------------------------------------------------------
   // Left Pane (56%): Triggers (fluid margins on narrow windows, centered max 760px on ultrawide)
@@ -255,7 +252,10 @@ void render_routines_view(UiCtx& ctx,
   } else {
     constexpr float kRowH = 66.0F;
     constexpr float kIconWell = 30.0F;
-    constexpr float kRightCtrlW = 114.0F;
+    constexpr float kBtnW = 24.0F;
+    constexpr float kSwitchHalfW = 18.0F;
+    constexpr float kCtrlGap = 10.0F;
+    constexpr float kRightCtrlW = kBtnW + kCtrlGap + (kSwitchHalfW * 2.0F) + kCtrlGap + kBtnW + 12.0F;
 
     for (std::size_t i = 0U; i < snap.routines.size(); ++i) {
       const RoutineView& r = snap.routines[i];
@@ -291,9 +291,14 @@ void render_routines_view(UiCtx& ctx,
         }
 
         const float switch_cy = row.center_y();
+        const float right_edge = left_x + left_w;
+        const float trash_x = right_edge - kBtnW;
+        const float switch_cx = trash_x - kCtrlGap - kSwitchHalfW;
+        const float play_x = switch_cx - kSwitchHalfW - kCtrlGap - kBtnW;
+
         draw_icon_button(
             ctx,
-            Rect{left_x + left_w - 104.0F, switch_cy - 12.0F, 24.0F, 24.0F},
+            Rect{play_x, switch_cy - 12.0F, kBtnW, 24.0F},
             IconKind::play,
             [&intents, id = r.id, title = r.title]() {
               intents.push(RunRoutineNowIntent{.routine_id = id, .title = title});
@@ -304,7 +309,6 @@ void render_routines_view(UiCtx& ctx,
             7.0F,
             widget_id("routines.run", i));
 
-        const float switch_cx = left_x + left_w - 50.0F;
         draw_toggle_row_switch(ctx, switch_cx, switch_cy, r.enabled, [&intents, id = r.id, title = r.title](bool next) {
           intents.push(ToggleRoutineIntent{.routine_id = id, .enabled = next});
           intents.push(ShowToastIntent{
@@ -314,7 +318,7 @@ void render_routines_view(UiCtx& ctx,
 
         draw_icon_button(
             ctx,
-            Rect{left_x + left_w - 22.0F, switch_cy - 12.0F, 24.0F, 24.0F},
+            Rect{trash_x, switch_cy - 12.0F, kBtnW, 24.0F},
             IconKind::trash,
             [&intents, id = r.id]() { intents.push(DeleteRoutineIntent{.routine_id = id}); },
             "Delete",
@@ -453,7 +457,7 @@ void render_routines_view(UiCtx& ctx,
             CursorKind::pointer);
 
         const float text_x = cb_rect.x + cb_rect.w + 10.0F;
-        const float text_max_w = std::max(40.0F, (qa_x + qa_w - 28.0F) - text_x);
+        const float text_max_w = std::max(40.0F, (qa_x + qa_w - 30.0F) - text_x);
         const float drawn_tw = ctx.atlas.draw_text_ellipsis(ctx.dl,
                                                             text_x,
                                                             row.y + 9.0F,
@@ -463,7 +467,9 @@ void render_routines_view(UiCtx& ctx,
                                                             rem.completed ? th.muted : th.text,
                                                             rem.completed ? FontStyle::regular : FontStyle::medium);
         if (rem.completed) {
-          ctx.dl.divider(text_x, row.y + 18.5F, std::min(drawn_tw, text_max_w), th.muted, 1.0F);
+          const FontMetrics fm = ctx.atlas.metrics(type::ui, FontStyle::regular);
+          const float strike_y = std::round(row.y + 9.0F + fm.ascent - fm.cap_height * 0.42F);
+          ctx.dl.divider(text_x, strike_y, std::min(drawn_tw, text_max_w), th.muted, 1.0F);
         }
 
         const std::string due = format_due_label(rem.due_at_ms, rem.completed);
@@ -472,7 +478,7 @@ void render_routines_view(UiCtx& ctx,
 
         draw_icon_button(
             ctx,
-            Rect{qa_x + qa_w - 22.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
+            Rect{qa_x + qa_w - 24.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
             [&intents, id = rem.id]() { intents.push(DeleteReminderIntent{.reminder_id = id}); },
             "Delete",

@@ -8,6 +8,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 "${repo_root}/scripts/check-docs-sync.sh"
 "${repo_root}/scripts/check-deps.sh"
 "${repo_root}/scripts/check-includes.sh"
+"${repo_root}/scripts/check-lib-parity.sh"
+"${repo_root}/scripts/check-secret-logs.sh"
 "${repo_root}/scripts/check-prompt-preamble.sh"
 "${repo_root}/scripts/check-action-pinning.sh"
 

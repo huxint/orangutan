@@ -449,17 +449,19 @@ void VkRenderer::destroy_atlas_resources() {
   if (device_ == VK_NULL_HANDLE) {
     return;
   }
-  if (atlas_staging_mapped_ != nullptr && atlas_staging_mem_ != VK_NULL_HANDLE) {
-    vk_.unmap_memory(device_, atlas_staging_mem_);
-    atlas_staging_mapped_ = nullptr;
-  }
-  if (atlas_staging_buf_ != VK_NULL_HANDLE) {
-    vk_.destroy_buffer(device_, atlas_staging_buf_, nullptr);
-    atlas_staging_buf_ = VK_NULL_HANDLE;
-  }
-  if (atlas_staging_mem_ != VK_NULL_HANDLE) {
-    vk_.free_memory(device_, atlas_staging_mem_, nullptr);
-    atlas_staging_mem_ = VK_NULL_HANDLE;
+  for (auto& f : frames_) {
+    if (f.atlas_staging_mapped != nullptr && f.atlas_staging_mem != VK_NULL_HANDLE) {
+      vk_.unmap_memory(device_, f.atlas_staging_mem);
+      f.atlas_staging_mapped = nullptr;
+    }
+    if (f.atlas_staging_buf != VK_NULL_HANDLE) {
+      vk_.destroy_buffer(device_, f.atlas_staging_buf, nullptr);
+      f.atlas_staging_buf = VK_NULL_HANDLE;
+    }
+    if (f.atlas_staging_mem != VK_NULL_HANDLE) {
+      vk_.free_memory(device_, f.atlas_staging_mem, nullptr);
+      f.atlas_staging_mem = VK_NULL_HANDLE;
+    }
   }
   if (atlas_view_ != VK_NULL_HANDLE) {
     vk_.destroy_image_view(device_, atlas_view_, nullptr);
@@ -545,14 +547,17 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
   }
 
   const VkDeviceSize atlas_bytes = static_cast<VkDeviceSize>(clamped_w) * clamped_h;
-  if (!create_buffer(atlas_bytes,
-                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     atlas_staging_buf_,
-                     atlas_staging_mem_) ||
-      vk_.map_memory(device_, atlas_staging_mem_, 0, atlas_bytes, 0, &atlas_staging_mapped_) != VK_SUCCESS) {
-    err = "failed to create glyph atlas staging buffer";
-    return false;
+  for (auto& f : frames_) {
+    if (!create_buffer(atlas_bytes,
+                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                       f.atlas_staging_buf,
+                       f.atlas_staging_mem) ||
+        vk_.map_memory(device_, f.atlas_staging_mem, 0, atlas_bytes, 0, &f.atlas_staging_mapped) != VK_SUCCESS) {
+      destroy_atlas_resources();
+      err = "failed to create per-frame glyph atlas staging buffer";
+      return false;
+    }
   }
 
   atlas_width_ = clamped_w;
@@ -1268,9 +1273,12 @@ bool VkRenderer::init_offscreen(std::uint32_t width,
   return create_offscreen_target(width, height, error_out);
 }
 
-bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
+bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas) {
   if (!atlas.dirty() && atlas_initialized_) {
     return true;
+  }
+  if (f.atlas_staging_mapped == nullptr || f.atlas_staging_buf == VK_NULL_HANDLE) {
+    return false;
   }
   const auto& px = atlas.pixels();
   const std::uint32_t y0 = atlas_initialized_ ? std::min(atlas.dirty_row_start(), atlas_height_) : 0U;
@@ -1291,7 +1299,8 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
     atlas.clear_dirty();
     return true;
   }
-  std::memcpy(static_cast<std::uint8_t*>(atlas_staging_mapped_) + row_offset, px.data() + row_offset, copy_bytes);
+  // Safe without vkQueueWaitIdle: caller waited on f.in_flight fence, and the image barrier chains GPU order.
+  std::memcpy(static_cast<std::uint8_t*>(f.atlas_staging_mapped) + row_offset, px.data() + row_offset, copy_bytes);
 
   VkImageMemoryBarrier to_dst{};
   to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1304,7 +1313,7 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
   to_dst.srcAccessMask = atlas_initialized_ ? VK_ACCESS_SHADER_READ_BIT : 0;
   to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 
-  vk_.cmd_pipeline_barrier(cmd,
+  vk_.cmd_pipeline_barrier(f.cmd,
                            atlas_initialized_ ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                                               : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1321,7 +1330,7 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
   region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   region.imageOffset = VkOffset3D{0, static_cast<std::int32_t>(y0), 0};
   region.imageExtent = VkExtent3D{atlas_width_, y1 - y0, 1U};
-  vk_.cmd_copy_buffer_to_image(cmd, atlas_staging_buf_, atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  vk_.cmd_copy_buffer_to_image(f.cmd, f.atlas_staging_buf, atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
   VkImageMemoryBarrier to_read{};
   to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1334,7 +1343,7 @@ bool VkRenderer::upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas) {
   to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
   to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
-  vk_.cmd_pipeline_barrier(cmd,
+  vk_.cmd_pipeline_barrier(f.cmd,
                            VK_PIPELINE_STAGE_TRANSFER_BIT,
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                            0,
@@ -1390,10 +1399,6 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
   if (!ensure_atlas_resources(atlas)) {
     return PresentStatus::error;
   }
-  if (atlas.dirty() && atlas_initialized_) {
-    // Synchronize the other in-flight frame before overwriting the shared atlas staging buffer.
-    vk_.queue_wait_idle(graphics_queue_);
-  }
 
   std::uint32_t img_index = 0;
   VkResult acq = vk_.acquire_next_image_khr(device_,
@@ -1438,7 +1443,7 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vk_.begin_command_buffer(f.cmd, &bi);
 
-  upload_atlas_if_dirty(f.cmd, atlas);
+  upload_atlas_if_dirty(f, atlas);
 
   VkClearValue clear{};
   clear.color.float32[0] = target_is_srgb_ ? srgb_to_linear_channel(clear_color.r) : clear_color.r;
@@ -1590,7 +1595,7 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl,
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vk_.begin_command_buffer(f.cmd, &bi);
 
-  upload_atlas_if_dirty(f.cmd, atlas);
+  upload_atlas_if_dirty(f, atlas);
 
   VkClearValue clear{};
   clear.color.float32[0] = clear_color.r;

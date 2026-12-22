@@ -34,7 +34,8 @@ namespace {
   return hash == 0ULL ? 1ULL : hash;
 }
 
-[[nodiscard]] std::size_t find_caret_line(const std::vector<WrappedLine>& lines, std::size_t caret_byte) noexcept {
+[[nodiscard]] std::size_t
+find_caret_line(const std::vector<TextEditor::CachedWrappedLine>& lines, std::size_t caret_byte) noexcept {
   if (lines.empty()) {
     return 0;
   }
@@ -45,6 +46,30 @@ namespace {
     }
   }
   return lines.size() - 1U;
+}
+
+[[nodiscard]] const std::vector<TextEditor::CachedWrappedLine>& resolve_wrapped_lines(FontAtlas& atlas,
+                                                                                      const TextEditor& editor,
+                                                                                      std::string_view display,
+                                                                                      bool has_ime,
+                                                                                      float max_width,
+                                                                                      float font_size) {
+  const float dpr = atlas.dpr();
+  if (const auto* cached = editor.cached_wrap(has_ime, max_width, font_size, dpr); cached != nullptr) {
+    return *cached;
+  }
+  auto wrapped = atlas.wrap_text(display, font_size, max_width, FontStyle::regular);
+  std::vector<TextEditor::CachedWrappedLine> cached_lines;
+  cached_lines.reserve(wrapped.size());
+  for (auto& ln : wrapped) {
+    cached_lines.push_back(TextEditor::CachedWrappedLine{
+        .text = std::move(ln.text),
+        .byte_start = ln.byte_start,
+        .byte_end = ln.byte_end,
+        .width = ln.width,
+    });
+  }
+  return editor.store_wrap_cache(has_ime, max_width, font_size, dpr, std::move(cached_lines));
 }
 
 }  // namespace
@@ -351,11 +376,17 @@ void draw_button(UiCtx& ctx,
 
   switch (variant) {
     case ButtonVariant::primary: {
-      const Color bg_hover = lerp_color(th.accent, th.accent_hover, hover_t);
-      const Color bg_press = lerp_color(th.accent_hover, th.text, 0.10F);
-      bg = lerp_color(bg_hover, bg_press, press_t);
-      fg = th.on_accent;
-      style = FontStyle::semibold;
+      if (!enabled) {
+        bg = th.fill(1.15F);
+        fg = th.muted;
+        style = FontStyle::medium;
+      } else {
+        const Color bg_hover = lerp_color(th.accent, th.accent_hover, hover_t);
+        const Color bg_press = lerp_color(th.accent_hover, th.text, 0.10F);
+        bg = lerp_color(bg_hover, bg_press, press_t);
+        fg = th.on_accent;
+        style = FontStyle::semibold;
+      }
       break;
     }
 
@@ -391,7 +422,8 @@ void draw_button(UiCtx& ctx,
   const Rect draw_rect = inset_px > 0.01F ? rect.inset(inset_px, inset_px) : rect;
   const float radius = std::min(8.0F, draw_rect.h * 0.5F);
   const float prev_opacity = ctx.dl.opacity();
-  if (!enabled) {
+  const bool dim_disabled = (!enabled && variant != ButtonVariant::primary);
+  if (dim_disabled) {
     ctx.dl.set_opacity(prev_opacity * 0.45F);
   }
 
@@ -421,9 +453,10 @@ void draw_button(UiCtx& ctx,
         .draw_text_centered_y(ctx.dl, x, draw_rect.y, draw_rect.h, label, font_size, fg, style, avail_text_w, true);
   }
 
-  if (!enabled) {
+  if (dim_disabled) {
     ctx.dl.set_opacity(prev_opacity);
-  } else {
+  }
+  if (enabled) {
     ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
   }
 }
@@ -613,14 +646,16 @@ void draw_toggle_row_switch(UiCtx& ctx,
   const float press_t = ctx.smooth(hash_mix(base_id, 2ULL), pressed ? 1.0F : 0.0F, 28.0F);
 
   const Theme& th = ctx.theme;
+  const Color active_base = th.dark ? lerp_color(th.green, th.green_soft, 0.30F) : th.accent;
+  const Color active_hover = th.dark ? lerp_color(th.green, th.green_soft, 0.18F) : th.accent_hover;
   if (hover_t > 0.005F) {
-    const Color halo = lerp_color(th.line_strong, th.accent, knob_t).with_alpha((th.dark ? 0.26F : 0.16F) * hover_t);
+    const Color halo = lerp_color(th.line_strong, active_base, knob_t).with_alpha((th.dark ? 0.24F : 0.16F) * hover_t);
     ctx.dl.rect(track.expanded(2.0F, 2.0F), (kSwitchH + 4.0F) * 0.5F, halo);
   }
 
-  const Color on_col = lerp_color(th.accent, th.accent_hover, hover_t);
+  const Color on_col = lerp_color(active_base, active_hover, hover_t);
   const Color off_col = lerp_color(th.toggle_off, lerp_color(th.toggle_off, th.muted, 0.22F), hover_t);
-  const Color knob_col = lerp_color(hex(0xFFFFFF), th.on_accent, knob_t);
+  const Color knob_col = hex(0xFFFFFF);
   const Rect draw_track = press_t > 0.01F ? track.inset(0.35F * press_t, 0.35F * press_t) : track;
   ctx.dl.toggle_switch(draw_track, on, on_col, off_col, knob_col, knob_t);
 
@@ -706,8 +741,9 @@ void draw_text_box(UiCtx& ctx,
                    std::max(1.0F, rect.h - pad_y * 2.0F)};
 
   const FontMetrics fm = ctx.atlas.metrics(font_size, FontStyle::regular);
-  const std::string display = focused ? editor.display_text() : std::string{editor.text()};
   const bool has_ime = focused && editor.has_composition();
+  const std::string ime_display = has_ime ? editor.display_text() : std::string{};
+  const std::string_view display = has_ime ? std::string_view{ime_display} : editor.text();
   const ByteRange ime_range = has_ime ? editor.composition_range() : ByteRange{};
   const std::size_t caret_byte = focused ? editor.display_cursor() : editor.cursor();
   const ByteRange sel_range = (!has_ime && focused && editor.has_selection()) ? editor.selection_range() : ByteRange{};
@@ -736,7 +772,16 @@ void draw_text_box(UiCtx& ctx,
 
     // Text or placeholder
     if (display.empty()) {
-      ctx.atlas.draw_text_baseline(ctx.dl, inner.x, baseline_y, placeholder, font_size, th.muted, FontStyle::regular);
+      const float ph_x = focused ? (inner.x + 3.0F) : inner.x;
+      ctx.atlas.draw_text_baseline(ctx.dl,
+                                   ph_x,
+                                   baseline_y,
+                                   placeholder,
+                                   font_size,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   std::max(0.0F, inner.w - (ph_x - inner.x)),
+                                   true);
     } else {
       ctx.atlas.draw_text_baseline(ctx.dl, tx, baseline_y, display, font_size, th.text, FontStyle::regular);
     }
@@ -774,7 +819,7 @@ void draw_text_box(UiCtx& ctx,
       }
     }
   } else {
-    const std::vector<WrappedLine> lines = ctx.atlas.wrap_text(display, font_size, inner.w, FontStyle::regular);
+    const auto& lines = resolve_wrapped_lines(ctx.atlas, editor, display, has_ime, inner.w, font_size);
     const std::size_t caret_line = find_caret_line(lines, caret_byte);
     const float total_h = static_cast<float>(lines.size()) * fm.line_height;
 
@@ -791,14 +836,15 @@ void draw_text_box(UiCtx& ctx,
     }
 
     if (display.empty()) {
+      const float ph_x = focused ? (inner.x + 3.0F) : inner.x;
       ctx.atlas.draw_text_baseline(ctx.dl,
-                                   inner.x,
+                                   ph_x,
                                    origin_y + fm.ascent,
                                    placeholder,
                                    font_size,
                                    th.muted,
                                    FontStyle::regular,
-                                   inner.w,
+                                   std::max(0.0F, inner.w - (ph_x - inner.x)),
                                    true);
     } else {
       if (!sel_range.empty()) {
@@ -814,7 +860,7 @@ void draw_text_box(UiCtx& ctx,
         const float min_px = 1.0F / dpr;
         const auto snap_px = [dpr](float v) noexcept -> float { return std::round(v * dpr) / dpr; };
         for (std::size_t li = 0; li < lines.size(); ++li) {
-          const WrappedLine& ln = lines[li];
+          const auto& ln = lines[li];
           const float line_y0 = origin_y + static_cast<float>(li) * fm.line_height;
           const float line_y1 = origin_y + static_cast<float>(li + 1U) * fm.line_height;
           if (line_y1 < inner.y - fm.line_height - 2.0F || line_y0 > inner.y + inner.h + fm.line_height + 2.0F) {
@@ -871,7 +917,7 @@ void draw_text_box(UiCtx& ctx,
       }
 
       for (std::size_t li = 0; li < lines.size(); ++li) {
-        const WrappedLine& ln = lines[li];
+        const auto& ln = lines[li];
         const float line_y = origin_y + static_cast<float>(li) * fm.line_height;
         const float baseline_y = line_y + fm.ascent;
         if (line_y + fm.line_height < inner.y - 2.0F || line_y > inner.y + inner.h + 2.0F) {
@@ -894,7 +940,7 @@ void draw_text_box(UiCtx& ctx,
     }
 
     if (caret_visible && caret_line < lines.size()) {
-      const WrappedLine& cl = lines[caret_line];
+      const auto& cl = lines[caret_line];
       const std::size_t local_off = caret_byte >= cl.byte_start ? (caret_byte - cl.byte_start) : 0U;
       const float cx = inner.x + ctx.atlas.caret_x_for_offset(cl.text, local_off, font_size, FontStyle::regular);
       const float cy = origin_y + static_cast<float>(caret_line) * fm.line_height;
@@ -907,7 +953,7 @@ void draw_text_box(UiCtx& ctx,
       }
       const int max_row = static_cast<int>(lines.size()) - 1;
       const int row = std::clamp(static_cast<int>(std::floor((my - origin_y) / fm.line_height)), 0, max_row);
-      const WrappedLine& ln = lines[static_cast<std::size_t>(row)];
+      const auto& ln = lines[static_cast<std::size_t>(row)];
       const std::size_t local = ctx.atlas.hit_test_x(ln.text, font_size, FontStyle::regular, mx - inner.x);
       return std::min(ln.byte_start + local, editor.size());
     };

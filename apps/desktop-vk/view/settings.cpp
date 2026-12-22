@@ -1,5 +1,6 @@
 #include "view/settings.hpp"
 #include "view/draw.hpp"
+#include "view/window_chrome.hpp"
 
 #include <algorithm>
 #include <array>
@@ -594,26 +595,28 @@ void render_page_chat(UiCtx& ctx,
       false);
 
   // Live Markdown Preview reflecting the live toggles above
-  y += 14.0F;
+  y += 6.0F;
   draw_section_label(ctx, x, y, "Live rendering preview");
   md::MarkdownStyle style = md::MarkdownStyle::for_agent(th);
   style.code_line_numbers = prefs.code_line_numbers;
   style.collapse_long_code = prefs.collapse_long_code;
   style.upgraded_tables = true;
+  style.paragraph_spacing = 7.0F;
+  style.block_spacing = 9.0F;
   style.canvas_bg = th.panel;
   const float inner_w = std::max(120.0F, w - 28.0F);
   const float md_h = md::measure_markdown(ctx.atlas, md_cache, kChatPreviewMarkdown, style, inner_w);
-  const Rect preview_card{x, y, w, md_h + 24.0F};
+  const Rect preview_card{x, y, w, md_h + 20.0F};
   draw_card(ctx, preview_card, 10.0F, false);
   static_cast<void>(md::render_markdown(ctx,
                                         md_cache,
                                         kChatPreviewMarkdown,
                                         style,
                                         preview_card.x + 14.0F,
-                                        preview_card.y + 12.0F,
+                                        preview_card.y + 10.0F,
                                         inner_w,
                                         md::PaintOptions{.doc_key = widget_id("settings.chat.preview_md")}));
-  y += preview_card.h + 12.0F;
+  y += preview_card.h + 10.0F;
 }
 
 void render_page_providers(UiCtx& ctx,
@@ -906,10 +909,18 @@ void render_page_models(UiCtx& ctx,
       s.context_budget,
       [&intents](std::uint64_t next_budget) { intents.push(SetContextBudgetIntent{.tokens = next_budget}); });
 
-  // Stop labels under slider (start / mid / end)
+  // Stop labels aligned with the exact logarithmic track geometry used by `draw_log_slider`.
+  constexpr float kSliderThumbR = 7.0F;
+  const float track_x = slider_rect.x + kSliderThumbR;
+  const float track_w = std::max(8.0F, slider_rect.w - kSliderThumbR * 2.0F);
+  const double min_log = std::log2(static_cast<double>(kContextStops.front()));
+  const double max_log = std::log2(static_cast<double>(kContextStops.back()));
+  const float norm_200k = static_cast<float>((std::log2(200000.0) - min_log) / std::max(0.001, max_log - min_log));
+  const float mid_x = track_x + track_w * norm_200k;
+
   ctx.atlas.draw_text(ctx.dl, x, y + 81.0F, "16K", type::meta, th.muted, FontStyle::mono);
   const float mid_w = ctx.atlas.measure_text("200K", type::meta, FontStyle::mono);
-  ctx.atlas.draw_text(ctx.dl, x + w * 0.51F - mid_w * 0.5F, y + 81.0F, "200K", type::meta, th.muted, FontStyle::mono);
+  ctx.atlas.draw_text(ctx.dl, std::round(mid_x - mid_w * 0.5F), y + 81.0F, "200K", type::meta, th.muted, FontStyle::mono);
   const float end_w = ctx.atlas.measure_text("2M", type::meta, FontStyle::mono);
   ctx.atlas.draw_text(ctx.dl, x + w - end_w, y + 81.0F, "2M", type::meta, th.muted, FontStyle::mono);
   y += 108.0F;
@@ -1122,8 +1133,8 @@ void render_page_memory(UiCtx& ctx,
   y += 14.0F;
   draw_button(
       ctx,
-      Rect{x, y, 196.0F, 30.0F},
-      "Open Files › Memory",
+      Rect{x, y, 204.0F, 30.0F},
+      "Open Library › Memory",
       ButtonVariant::secondary,
       [cb = cbs.on_open_memory_view]() {
         if (cb) {
@@ -1374,8 +1385,7 @@ void render_page_about(UiCtx& ctx,
   const Rect hero{x, y, w, 66.0F};
   draw_card(ctx, hero, 10.0F, false);
   const Rect brand{hero.x + 14.0F, hero.center_y() - 17.0F, 34.0F, 34.0F};
-  ctx.dl.rect(brand, 9.0F, th.accent);
-  ctx.dl.ring(brand.center_x(), brand.center_y(), 9.2F, 3.2F, th.on_accent);
+  draw_brand_mark(ctx, brand, 1.0F);
   const float hero_text_w = std::max(60.0F, hero.w - 74.0F);
   ctx.atlas.draw_text_ellipsis(ctx.dl, hero.x + 60.0F, hero.y + 13.0F, hero_text_w, "Orangutan Desktop", type::title, th.text, FontStyle::semibold);
   ctx.atlas.draw_text_ellipsis(ctx.dl,
@@ -1467,12 +1477,13 @@ void render_page_about(UiCtx& ctx,
 
   const Rect plot{chart_card.x + 14.0F, chart_card.y + 32.0F, chart_card.w - 28.0F, 50.0F};
   ctx.dl.rect(plot, 6.0F, th.surface);
-  // Subtle 16.6ms (60fps) ceiling reference line
-  const float ceiling_ms = std::max(16.67F, max_ms * 1.15F);
-  const float ref_y = plot.y + plot.h - (16.67F / ceiling_ms) * (plot.h - 6.0F) - 3.0F;
-  ctx.dl.divider(plot.x + 4.0F, ref_y, plot.w - 8.0F, th.accent_line.with_alpha(0.55F), 1.0F);
 
   if (!cbs.recent_frame_times_ms.empty()) {
+    // Subtle 16.6ms (60fps) ceiling reference line shown alongside active telemetry bars.
+    const float ceiling_ms = std::max(16.67F, max_ms * 1.15F);
+    const float ref_y = plot.y + plot.h - (16.67F / ceiling_ms) * (plot.h - 6.0F) - 3.0F;
+    ctx.dl.divider(plot.x + 4.0F, ref_y, plot.w - 8.0F, th.accent_line.with_alpha(0.55F), 1.0F);
+
     const std::size_t n = cbs.recent_frame_times_ms.size();
     const float bar_step = (plot.w - 8.0F) / static_cast<float>(std::max<std::size_t>(n, 24U));
     const float bar_w = std::max(1.5F, bar_step - 1.0F);
@@ -1489,7 +1500,7 @@ void render_page_about(UiCtx& ctx,
                                    plot.x + 12.0F,
                                    plot.y,
                                    plot.h,
-                                   "Samples populate automatically during interactive frames (16.6 ms line shown).",
+                                   "Samples populate automatically during interactive frames.",
                                    type::meta,
                                    th.muted);
   }
@@ -1839,10 +1850,21 @@ void render_settings_sheet(UiCtx& ctx,
 
   y += 24.0F;
   ctx.dl.set_opacity(body_base_op);
+  const float body_content_h = y - start_y + 18.0F;
+  const float body_max_y = std::max(0.0F, body_content_h - body_vp.h);
   draw_scroll_fade(ctx.dl, body_vp, th.surface, state.body_scroll.scroll_y, 16.0F);
+  const float bottom_rem = body_max_y - state.body_scroll.scroll_y;
+  if (bottom_rem > 2.0F && body_vp.w > 0.0F && body_vp.h > 24.0F) {
+    constexpr float kBotFadeH = 22.0F;
+    const float strength = std::clamp(bottom_rem / 28.0F, 0.0F, 1.0F);
+    ctx.dl.rect_gradient(Rect{body_vp.x, body_vp.y + body_vp.h - kBotFadeH, body_vp.w, kBotFadeH},
+                         0.0F,
+                         th.surface.with_alpha(0.0F),
+                         th.surface.with_alpha(strength));
+  }
   ctx.pop_clip();
 
-  state.body_scroll.set_bounds(y - start_y + 18.0F, body_vp.h);
+  state.body_scroll.set_bounds(body_content_h, body_vp.h);
   if (is_open) {
     ctx.register_scroll_region(body_vp, &state.body_scroll);
     draw_scrollbar(ctx, body_vp, state.body_scroll, kSettingsBodyScrollId);

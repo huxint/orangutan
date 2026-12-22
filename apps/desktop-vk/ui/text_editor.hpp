@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace orangutan::vkui {
 
@@ -66,6 +67,30 @@ public:
   [[nodiscard]] std::size_t size() const noexcept {
     return text_.size();
   }
+  [[nodiscard]] std::uint64_t text_gen() const noexcept {
+    return text_gen_;
+  }
+
+  /// Pure STL cached wrapped-line entry shared between layout measurement and painting.
+  struct CachedWrappedLine {
+    std::string text;
+    std::size_t byte_start{0};
+    std::size_t byte_end{0};
+    float width{0.0F};
+  };
+
+  /// Returns cached wrapped lines when `(text_gen, include_composition, max_width, font_size, dpr)` match.
+  [[nodiscard]] const std::vector<CachedWrappedLine>* cached_wrap(bool include_composition,
+                                                                  float max_width,
+                                                                  float font_size,
+                                                                  float dpr) const noexcept;
+
+  /// Populates the wrapped-line cache for the current `text_gen()` and returns the stored lines.
+  const std::vector<CachedWrappedLine>& store_wrap_cache(bool include_composition,
+                                                         float max_width,
+                                                         float font_size,
+                                                         float dpr,
+                                                         std::vector<CachedWrappedLine> lines) const;
 
   void set_text(std::string_view utf8, bool reset_history = true);
   void clear();
@@ -167,8 +192,18 @@ private:
     insert_char,
   };
 
+  struct WrapCache {
+    std::uint64_t text_gen{0U};
+    bool include_composition{false};
+    float max_width{-1.0F};
+    float font_size{0.0F};
+    float dpr{0.0F};
+    std::vector<CachedWrappedLine> lines;
+  };
+
   [[nodiscard]] std::string normalize_input(std::string_view utf8) const;
   void push_undo_snapshot();
+  void clear_composition_internal() noexcept;
   void erase_range_internal(std::size_t start, std::size_t end);
   void finish_navigation(std::size_t next_cursor, bool extend_selection, bool preserve_preferred_col) noexcept;
 
@@ -179,9 +214,11 @@ private:
   bool single_line_{false};
 
   std::string composition_;
+  std::uint64_t text_gen_{1U};
   EditGroup last_edit_group_{EditGroup::none};
   std::deque<Snapshot> undo_stack_;
   std::deque<Snapshot> redo_stack_;
+  mutable WrapCache wrap_cache_;
 };
 
 }  // namespace orangutan::vkui

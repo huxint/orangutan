@@ -136,6 +136,16 @@ eval_spring(MotionStore* motion, std::uint64_t id, float target, SpringPreset pr
   return IconKind::search;
 }
 
+[[nodiscard]] IconKind step_icon_for_status(RunStepIcon icon, RunStepStatus status) noexcept {
+  if (status == RunStepStatus::waiting_approval) {
+    return IconKind::alert_circle;
+  }
+  if (status == RunStepStatus::failed) {
+    return IconKind::close;
+  }
+  return step_icon_kind(icon);
+}
+
 [[nodiscard]] CompanionMood branch_mood(RunStepStatus status, bool just_finished) noexcept {
   if (just_finished) {
     return CompanionMood::celebrating;
@@ -1212,7 +1222,7 @@ float render_parallel_run_card(UiCtx& ctx,
                 return th.muted;
               }();
 
-              ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff, row_cy, 12.0F, icon_col, 1.40F);
+              ctx.dl.icon(step_icon_for_status(st.icon, st.status), cx0 + kLevel2IconOff, row_cy, 12.0F, icon_col, 1.40F);
 
               const float text_w = std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff));
               if (st.status == RunStepStatus::running) {
@@ -1555,7 +1565,7 @@ float render_trace_steps_tree(UiCtx& ctx,
         return th.muted;
       }();
 
-      ctx.dl.icon(step_icon_kind(step.icon), icon_cx, row_cy, 12.0F, icon_col, 1.40F);
+      ctx.dl.icon(step_icon_for_status(step.icon, step.status), icon_cx, row_cy, 12.0F, icon_col, 1.40F);
 
       float row_right = right_edge;
       const float step_dur = step.done_offset_sec - step.start_offset_sec;

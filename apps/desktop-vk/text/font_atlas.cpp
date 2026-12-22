@@ -206,6 +206,23 @@ struct FontAtlas::Impl {
   std::list<ShapedEntry> shaped_lru;
   std::unordered_map<ShapedKey, std::list<ShapedEntry>::iterator, ShapedKeyHash> shaped_index;
 
+  // Reusable scratch buffers for HarfBuzz shaping and line wrapping (zero hot-path heap churn).
+  struct ShapeRun {
+    std::size_t start{0};
+    std::size_t end{0};
+    std::uint8_t face_key{kNoFace};
+  };
+  struct WrapClusterSpan {
+    std::size_t byte_start{0};
+    std::size_t byte_end{0};
+    float x0{0.0F};
+    float x1{0.0F};
+    char32_t cp{0};
+  };
+  std::vector<ShapeRun> scratch_runs;
+  std::vector<hb_feature_t> scratch_inter_features;
+  std::vector<WrapClusterSpan> scratch_clusters;
+
   Impl() {
     primary.fill(kNoFace);
     primary_display.fill(kNoFace);
@@ -564,18 +581,22 @@ const ShapedLine& FontAtlas::shape_line(std::string_view utf8, float size_pt, Fo
   };
 
   // Segment UTF-8 into runs of identical face_key, skipping CR/LF.
-  struct Run {
-    std::size_t start{0};
-    std::size_t end{0};
-    std::uint8_t face_key{kNoFace};
-  };
-  std::vector<Run> runs;
+  auto& runs = impl_->scratch_runs;
+  runs.clear();
+  bool has_non_ascii = false;
+  bool has_digit = false;
+  bool has_inter_run = false;
   std::size_t pos = 0;
   while (pos < utf8.size()) {
     char32_t cp = 0;
     const std::size_t len = decode_utf8_codepoint(utf8, pos, cp);
     if (len == 0U) {
       break;
+    }
+    if (cp >= 0x80U) {
+      has_non_ascii = true;
+    } else if (cp >= U'0' && cp <= U'9') {
+      has_digit = true;
     }
     if (cp == U'\n' || cp == U'\r') {
       pos += len;
@@ -586,7 +607,10 @@ const ShapedLine& FontAtlas::shape_line(std::string_view utf8, float size_pt, Fo
       if (!runs.empty() && runs.back().face_key == fk && runs.back().end == pos) {
         runs.back().end = pos + len;
       } else {
-        runs.push_back(Run{.start = pos, .end = pos + len, .face_key = fk});
+        runs.push_back(Impl::ShapeRun{.start = pos, .end = pos + len, .face_key = fk});
+        if (const FaceSlot* slot = impl_->face_slot(fk); slot != nullptr && slot->is_inter) {
+          has_inter_run = true;
+        }
       }
     }
     pos += len;
@@ -600,15 +624,20 @@ const ShapedLine& FontAtlas::shape_line(std::string_view utf8, float size_pt, Fo
       hb_feature_t{HB_TAG('l', 'i', 'g', 'a'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END},
   }};
 
-  const std::vector<ByteSpan> tnum_ranges = numeric_tnum_ranges(utf8);
-  std::vector<hb_feature_t> inter_features;
-  inter_features.reserve(1U + tnum_ranges.size());
-  inter_features.push_back(hb_feature_t{HB_TAG('c', 'a', 'l', 't'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END});
-  for (const ByteSpan& span : tnum_ranges) {
-    inter_features.push_back(hb_feature_t{HB_TAG('t', 'n', 'u', 'm'), 1U, span.start, span.end});
+  auto& inter_features = impl_->scratch_inter_features;
+  if (has_inter_run) {
+    inter_features.clear();
+    inter_features.push_back(
+        hb_feature_t{HB_TAG('c', 'a', 'l', 't'), 0U, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END});
+    if (has_digit) {
+      const std::vector<ByteSpan> tnum_ranges = numeric_tnum_ranges(utf8);
+      for (const ByteSpan& span : tnum_ranges) {
+        inter_features.push_back(hb_feature_t{HB_TAG('t', 'n', 'u', 'm'), 1U, span.start, span.end});
+      }
+    }
   }
 
-  const std::vector<std::uint32_t> gaps = cjk_latin_gaps(utf8);
+  const std::vector<std::uint32_t> gaps = has_non_ascii ? cjk_latin_gaps(utf8) : std::vector<std::uint32_t>{};
   std::size_t next_gap_idx = 0U;
   const float gap_logical = 0.20F * size_pt;
   const float tracking_logical = inter_tracking_em(size_pt) * size_pt;
@@ -616,7 +645,7 @@ const ShapedLine& FontAtlas::shape_line(std::string_view utf8, float size_pt, Fo
 
   float pen_x = 0.0F;
   for (std::size_t r = 0U; r < runs.size(); ++r) {
-    const Run& run = runs[r];
+    const Impl::ShapeRun& run = runs[r];
     FaceSlot* slot = impl_->face_slot(run.face_key);
     if (slot == nullptr || slot->hb == nullptr) {
       continue;
@@ -883,35 +912,32 @@ float FontAtlas::draw_text_baseline(DrawList& dl,
   const float ellipsis_w = ellipsis_line != nullptr ? ellipsis_line->width : 0.0F;
   const float limit = std::max(0.0F, max_width - ellipsis_w);
 
-  // Copy shaped glyphs only if ellipsis shaping could have evicted `shaped` (cannot happen at capacity 4096,
-  // but re-fetching or capturing the cutoff index first is clean and zero-risk).
-  const ShapedLine& active = shape_line(utf8, size_pt, style);
+  // `shaped` stays valid in `shaped_lru` (`std::list` node stability; capacity 4096 >= 2).
   float drawn_w = 0.0F;
   std::size_t i = 0U;
-  while (i < active.glyphs.size()) {
-    const std::uint32_t cluster = active.glyphs[i].cluster;
+  while (i < shaped.glyphs.size()) {
+    const std::uint32_t cluster = shaped.glyphs[i].cluster;
     std::size_t j = i;
-    float cluster_end_x = active.glyphs[i].x;
-    while (j < active.glyphs.size() && active.glyphs[j].cluster == cluster) {
-      cluster_end_x = active.glyphs[j].x + active.glyphs[j].advance;
+    float cluster_end_x = shaped.glyphs[i].x;
+    while (j < shaped.glyphs.size() && shaped.glyphs[j].cluster == cluster) {
+      cluster_end_x = shaped.glyphs[j].x + shaped.glyphs[j].advance;
       ++j;
     }
     if (cluster_end_x > limit + 0.01F) {
       break;
     }
     for (std::size_t k = i; k < j; ++k) {
-      emit_shaped_glyph(dl, active.glyphs[k], x, baseline_y, px, color, gamma);
+      emit_shaped_glyph(dl, shaped.glyphs[k], x, baseline_y, px, color, gamma);
     }
     drawn_w = cluster_end_x;
     i = j;
   }
 
   if (ellipsis_line != nullptr) {
-    const ShapedLine& ell = shape_line("…", size_pt, style);
-    for (const auto& g : ell.glyphs) {
+    for (const auto& g : ellipsis_line->glyphs) {
       emit_shaped_glyph(dl, g, x + drawn_w, baseline_y, px, color, gamma);
     }
-    drawn_w += ell.width;
+    drawn_w += ellipsis_line->width;
   }
   return drawn_w;
 }
@@ -1038,15 +1064,9 @@ std::vector<WrappedLine> FontAtlas::wrap_text(std::string_view utf8, float size_
             .width = full_shaped.width,
         });
       } else {
-        // Extract cluster spans once for this hard line.
-        struct ClusterSpan {
-          std::size_t byte_start{0};
-          std::size_t byte_end{0};
-          float x0{0.0F};
-          float x1{0.0F};
-          char32_t cp{0};
-        };
-        std::vector<ClusterSpan> clusters;
+        // Extract cluster spans once for this hard line (reusing Impl scratch storage).
+        auto& clusters = impl_->scratch_clusters;
+        clusters.clear();
         clusters.reserve(full_shaped.glyphs.size());
         std::size_t gi = 0U;
         while (gi < full_shaped.glyphs.size()) {
@@ -1060,7 +1080,8 @@ std::vector<WrappedLine> FontAtlas::wrap_text(std::string_view utf8, float size_
           const float cx1 = (gi < full_shaped.glyphs.size()) ? full_shaped.glyphs[gi].x : full_shaped.width;
           char32_t cp = 0;
           static_cast<void>(decode_utf8_codepoint(hard_line, c_start, cp));
-          clusters.push_back(ClusterSpan{.byte_start = c_start, .byte_end = c_end, .x0 = cx0, .x1 = cx1, .cp = cp});
+          clusters.push_back(Impl::WrapClusterSpan{
+              .byte_start = c_start, .byte_end = c_end, .x0 = cx0, .x1 = cx1, .cp = cp});
         }
 
         std::size_t line_ci = 0U;

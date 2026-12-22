@@ -784,10 +784,11 @@ void render_usage_view(UiCtx& ctx,
                                      std::max(24.0F, left_col_w - 32.0F),
                                      true);
 
-      // Middle: shared-scale vertical-bar sparkline
+      // Middle: shared-scale vertical-bar sparkline with whisper floor baseline
       const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
       constexpr float kSparkH = 22.0F;
       const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
+      ctx.dl.divider(spark_x, spark_bottom, spark_w, th.line_soft, 1.0F);
 
       if (!spark.empty()) {
         const Color bar_col = th.chart_colors[row.color_index % th.chart_colors.size()];

@@ -1,6 +1,7 @@
 #include "ui/text_editor.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <utility>
 
@@ -266,16 +267,48 @@ void TextEditor::set_single_line(bool single_line) {
       cursor_ = utf8_clamp_boundary(text_, std::min(cursor_, text_.size()));
       anchor_ = utf8_clamp_boundary(text_, std::min(anchor_, text_.size()));
       preferred_col_.reset();
+      ++text_gen_;
     }
     if (!composition_.empty()) {
-      composition_ = normalize_input(composition_);
+      const std::string norm_comp = normalize_input(composition_);
+      if (norm_comp != composition_) {
+        composition_ = norm_comp;
+        ++text_gen_;
+      }
     }
   }
 }
 
+const std::vector<TextEditor::CachedWrappedLine>* TextEditor::cached_wrap(bool include_composition,
+                                                                          float max_width,
+                                                                          float font_size,
+                                                                          float dpr) const noexcept {
+  if (wrap_cache_.text_gen != text_gen_ || wrap_cache_.include_composition != include_composition ||
+      wrap_cache_.lines.empty() || std::abs(wrap_cache_.max_width - max_width) >= 0.01F ||
+      std::abs(wrap_cache_.font_size - font_size) >= 0.01F || std::abs(wrap_cache_.dpr - dpr) >= 0.005F) {
+    return nullptr;
+  }
+  return &wrap_cache_.lines;
+}
+
+const std::vector<TextEditor::CachedWrappedLine>& TextEditor::store_wrap_cache(
+    bool include_composition,
+    float max_width,
+    float font_size,
+    float dpr,
+    std::vector<CachedWrappedLine> lines) const {
+  wrap_cache_.text_gen = text_gen_;
+  wrap_cache_.include_composition = include_composition;
+  wrap_cache_.max_width = max_width;
+  wrap_cache_.font_size = font_size;
+  wrap_cache_.dpr = dpr;
+  wrap_cache_.lines = std::move(lines);
+  return wrap_cache_.lines;
+}
+
 void TextEditor::set_text(std::string_view utf8, bool reset_history) {
   const std::string normalized = normalize_input(utf8);
-  composition_.clear();
+  clear_composition_internal();
   preferred_col_.reset();
   last_edit_group_ = EditGroup::none;
   if (reset_history) {
@@ -284,13 +317,16 @@ void TextEditor::set_text(std::string_view utf8, bool reset_history) {
   } else if (normalized != text_) {
     push_undo_snapshot();
   }
-  text_ = normalized;
+  if (normalized != text_) {
+    text_ = normalized;
+    ++text_gen_;
+  }
   cursor_ = text_.size();
   anchor_ = cursor_;
 }
 
 void TextEditor::clear() {
-  composition_.clear();
+  clear_composition_internal();
   preferred_col_.reset();
   last_edit_group_ = EditGroup::none;
   if (text_.empty()) {
@@ -300,11 +336,15 @@ void TextEditor::clear() {
   }
   push_undo_snapshot();
   text_.clear();
+  ++text_gen_;
   cursor_ = 0;
   anchor_ = 0;
 }
 
 void TextEditor::reset() noexcept {
+  if (!text_.empty() || !composition_.empty()) {
+    ++text_gen_;
+  }
   text_.clear();
   cursor_ = 0;
   anchor_ = 0;
@@ -342,7 +382,7 @@ std::size_t TextEditor::line_count() const noexcept {
 }
 
 void TextEditor::insert_text(std::string_view utf8) {
-  composition_.clear();
+  clear_composition_internal();
   const std::string normalized = normalize_input(utf8);
   if (normalized.empty()) {
     return;
@@ -362,6 +402,7 @@ void TextEditor::insert_text(std::string_view utf8) {
   }
 
   text_.insert(cursor_, normalized);
+  ++text_gen_;
   cursor_ += normalized.size();
   anchor_ = cursor_;
   preferred_col_.reset();
@@ -369,7 +410,7 @@ void TextEditor::insert_text(std::string_view utf8) {
 }
 
 void TextEditor::paste(std::string_view utf8) {
-  composition_.clear();
+  clear_composition_internal();
   const std::string normalized = normalize_input(utf8);
   if (normalized.empty()) {
     return;
@@ -379,6 +420,7 @@ void TextEditor::paste(std::string_view utf8) {
     erase_range_internal(selection_start(), selection_end());
   }
   text_.insert(cursor_, normalized);
+  ++text_gen_;
   cursor_ += normalized.size();
   anchor_ = cursor_;
   preferred_col_.reset();
@@ -386,7 +428,7 @@ void TextEditor::paste(std::string_view utf8) {
 }
 
 bool TextEditor::insert_newline() {
-  composition_.clear();
+  clear_composition_internal();
   if (single_line_) {
     return false;
   }
@@ -395,6 +437,7 @@ bool TextEditor::insert_newline() {
     erase_range_internal(selection_start(), selection_end());
   }
   text_.insert(cursor_, 1, '\n');
+  ++text_gen_;
   ++cursor_;
   anchor_ = cursor_;
   preferred_col_.reset();
@@ -403,7 +446,7 @@ bool TextEditor::insert_newline() {
 }
 
 bool TextEditor::delete_selection() {
-  composition_.clear();
+  clear_composition_internal();
   if (!has_selection()) {
     return false;
   }
@@ -415,7 +458,7 @@ bool TextEditor::delete_selection() {
 }
 
 bool TextEditor::backspace() {
-  composition_.clear();
+  clear_composition_internal();
   if (has_selection()) {
     return delete_selection();
   }
@@ -431,7 +474,7 @@ bool TextEditor::backspace() {
 }
 
 bool TextEditor::delete_forward() {
-  composition_.clear();
+  clear_composition_internal();
   if (has_selection()) {
     return delete_selection();
   }
@@ -447,7 +490,7 @@ bool TextEditor::delete_forward() {
 }
 
 bool TextEditor::delete_word_left() {
-  composition_.clear();
+  clear_composition_internal();
   if (has_selection()) {
     return delete_selection();
   }
@@ -466,7 +509,7 @@ bool TextEditor::delete_word_left() {
 }
 
 bool TextEditor::delete_word_right() {
-  composition_.clear();
+  clear_composition_internal();
   if (has_selection()) {
     return delete_selection();
   }
@@ -485,7 +528,7 @@ bool TextEditor::delete_word_right() {
 }
 
 void TextEditor::move_left(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   if (!extend_selection && has_selection()) {
     finish_navigation(selection_start(), false, false);
     return;
@@ -494,7 +537,7 @@ void TextEditor::move_left(bool extend_selection) noexcept {
 }
 
 void TextEditor::move_right(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   if (!extend_selection && has_selection()) {
     finish_navigation(selection_end(), false, false);
     return;
@@ -503,27 +546,27 @@ void TextEditor::move_right(bool extend_selection) noexcept {
 }
 
 void TextEditor::move_word_left(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(find_word_left(text_, cursor_), extend_selection, false);
 }
 
 void TextEditor::move_word_right(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(find_word_right(text_, cursor_), extend_selection, false);
 }
 
 void TextEditor::move_home(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(line_start_of(text_, cursor_), extend_selection, false);
 }
 
 void TextEditor::move_end(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(line_end_of(text_, cursor_), extend_selection, false);
 }
 
 void TextEditor::move_up(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_start() : cursor_;
   const std::size_t cur_ls = line_start_of(text_, base);
   const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, cur_ls, base));
@@ -540,7 +583,7 @@ void TextEditor::move_up(bool extend_selection) noexcept {
 }
 
 void TextEditor::move_down(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_end() : cursor_;
   const std::size_t cur_ls = line_start_of(text_, base);
   const std::size_t cur_le = line_end_of(text_, base);
@@ -558,17 +601,17 @@ void TextEditor::move_down(bool extend_selection) noexcept {
 }
 
 void TextEditor::move_doc_start(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(0, extend_selection, false);
 }
 
 void TextEditor::move_doc_end(bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(text_.size(), extend_selection, false);
 }
 
 void TextEditor::select_all() noexcept {
-  composition_.clear();
+  clear_composition_internal();
   anchor_ = 0;
   cursor_ = text_.size();
   preferred_col_.reset();
@@ -581,12 +624,12 @@ void TextEditor::clear_selection() noexcept {
 }
 
 void TextEditor::set_cursor(std::size_t byte_offset, bool extend_selection) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   finish_navigation(utf8_clamp_boundary(text_, byte_offset), extend_selection, false);
 }
 
 void TextEditor::set_selection(std::size_t anchor_byte, std::size_t cursor_byte) noexcept {
-  composition_.clear();
+  clear_composition_internal();
   anchor_ = utf8_clamp_boundary(text_, anchor_byte);
   cursor_ = utf8_clamp_boundary(text_, cursor_byte);
   preferred_col_.reset();
@@ -602,7 +645,7 @@ void TextEditor::drag_to(std::size_t byte_offset) noexcept {
 }
 
 bool TextEditor::undo() {
-  composition_.clear();
+  clear_composition_internal();
   if (undo_stack_.empty()) {
     return false;
   }
@@ -614,6 +657,7 @@ bool TextEditor::undo() {
   Snapshot snap = std::move(undo_stack_.back());
   undo_stack_.pop_back();
   text_ = std::move(snap.text);
+  ++text_gen_;
   cursor_ = utf8_clamp_boundary(text_, snap.cursor);
   anchor_ = utf8_clamp_boundary(text_, snap.anchor);
   preferred_col_.reset();
@@ -622,7 +666,7 @@ bool TextEditor::undo() {
 }
 
 bool TextEditor::redo() {
-  composition_.clear();
+  clear_composition_internal();
   if (redo_stack_.empty()) {
     return false;
   }
@@ -634,6 +678,7 @@ bool TextEditor::redo() {
   Snapshot snap = std::move(redo_stack_.back());
   redo_stack_.pop_back();
   text_ = std::move(snap.text);
+  ++text_gen_;
   cursor_ = utf8_clamp_boundary(text_, snap.cursor);
   anchor_ = utf8_clamp_boundary(text_, snap.anchor);
   preferred_col_.reset();
@@ -646,11 +691,15 @@ void TextEditor::commit_undo_boundary() noexcept {
 }
 
 void TextEditor::set_composition(std::string_view preedit) {
-  composition_ = normalize_input(preedit);
+  std::string next = normalize_input(preedit);
+  if (next != composition_) {
+    composition_ = std::move(next);
+    ++text_gen_;
+  }
 }
 
 void TextEditor::clear_composition() noexcept {
-  composition_.clear();
+  clear_composition_internal();
 }
 
 std::string TextEditor::display_text() const {
@@ -713,12 +762,20 @@ void TextEditor::push_undo_snapshot() {
   redo_stack_.clear();
 }
 
+void TextEditor::clear_composition_internal() noexcept {
+  if (!composition_.empty()) {
+    composition_.clear();
+    ++text_gen_;
+  }
+}
+
 void TextEditor::erase_range_internal(std::size_t start, std::size_t end) {
   if (start >= end || start >= text_.size()) {
     return;
   }
   end = std::min(end, text_.size());
   text_.erase(start, end - start);
+  ++text_gen_;
   cursor_ = start;
   anchor_ = start;
 }

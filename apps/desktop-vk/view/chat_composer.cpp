@@ -590,10 +590,27 @@ ChatBottomLayout measure_chat_bottom_stack(UiCtx& ctx,
   out.editor_left_pad = 14.0F;
   out.editor_w = std::max(80.0F, col_max_w - out.editor_left_pad * 2.0F);
 
-  const std::string composer_display =
-      composer_focused ? state.composer.display_text() : std::string{state.composer.text()};
-  const auto composer_lines = ctx.atlas.wrap_text(composer_display, type::body, std::max(40.0F, out.editor_w - 4.0F));
-  out.clamped_lines = std::clamp<std::size_t>(composer_lines.size(), 1U, 5U);
+  const bool has_ime = composer_focused && state.composer.has_composition();
+  const float wrap_w = std::max(40.0F, out.editor_w - 4.0F);
+  const float dpr = ctx.atlas.dpr();
+  const auto* cached_lines = state.composer.cached_wrap(has_ime, wrap_w, type::body, dpr);
+  if (cached_lines == nullptr) {
+    const std::string ime_display = has_ime ? state.composer.display_text() : std::string{};
+    const std::string_view composer_display = has_ime ? std::string_view{ime_display} : state.composer.text();
+    auto wrapped = ctx.atlas.wrap_text(composer_display, type::body, wrap_w, FontStyle::regular);
+    std::vector<TextEditor::CachedWrappedLine> cached;
+    cached.reserve(wrapped.size());
+    for (auto& ln : wrapped) {
+      cached.push_back(TextEditor::CachedWrappedLine{
+          .text = std::move(ln.text),
+          .byte_start = ln.byte_start,
+          .byte_end = ln.byte_end,
+          .width = ln.width,
+      });
+    }
+    cached_lines = &state.composer.store_wrap_cache(has_ime, wrap_w, type::body, dpr, std::move(cached));
+  }
+  out.clamped_lines = std::clamp<std::size_t>(cached_lines->size(), 1U, 5U);
   const float composer_line_h = ctx.atlas.line_height(type::body, FontStyle::regular);
   out.editor_h = std::max(32.0F, static_cast<float>(out.clamped_lines) * composer_line_h + 8.0F);
 
@@ -676,7 +693,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     ctx.add_hit(wp, [&state]() { state.scroll.scroll_to_bottom(false); }, CursorKind::pointer);
   }
 
-  if (!state.scroll.is_at_bottom(12.0F)) {
+  if (!state.scroll.pinned_to_bottom && !state.scroll.is_at_bottom(12.0F)) {
     const bool any_streaming = snap.busy || std::ranges::any_of(snap.messages, [](const ChatMessage& m) {
                                  return m.streaming;
                                });

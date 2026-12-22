@@ -101,6 +101,9 @@ private:
     VkDeviceMemory instance_mem{VK_NULL_HANDLE};
     void* instance_mapped{nullptr};
     std::uint32_t instance_capacity{0U};
+    VkBuffer atlas_staging_buf{VK_NULL_HANDLE};
+    VkDeviceMemory atlas_staging_mem{VK_NULL_HANDLE};
+    void* atlas_staging_mapped{nullptr};
     VkDescriptorSet desc_set{VK_NULL_HANDLE};
   };
 
@@ -120,7 +123,7 @@ private:
   void destroy_swapchain_attachments();
   void destroy_swapchain();
   bool create_offscreen_target(std::uint32_t w, std::uint32_t h, std::string& err);
-  bool upload_atlas_if_dirty(VkCommandBuffer cmd, FontAtlas& atlas);
+  bool upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas);
   std::uint32_t find_memory_type(std::uint32_t type_bits, VkFlags required_props) const;
   bool create_buffer(VkDeviceSize size, VkFlags usage, VkFlags mem_props, VkBuffer& buf, VkDeviceMemory& mem);
 
@@ -173,14 +176,11 @@ private:
   VkDescriptorPool desc_pool_{VK_NULL_HANDLE};
   VkCommandPool cmd_pool_{VK_NULL_HANDLE};
 
-  // Glyph atlas GPU resources (dynamically sized to match FontAtlas)
+  // Glyph atlas GPU resources (dynamically sized to match FontAtlas; per-FrameSync staging buffers)
   VkImage atlas_image_{VK_NULL_HANDLE};
   VkDeviceMemory atlas_mem_{VK_NULL_HANDLE};
   VkImageView atlas_view_{VK_NULL_HANDLE};
   VkSampler atlas_sampler_{VK_NULL_HANDLE};
-  VkBuffer atlas_staging_buf_{VK_NULL_HANDLE};
-  VkDeviceMemory atlas_staging_mem_{VK_NULL_HANDLE};
-  void* atlas_staging_mapped_{nullptr};
   std::uint32_t atlas_width_{0U};
   std::uint32_t atlas_height_{0U};
   VkDeviceSize atlas_staging_bytes_{0U};

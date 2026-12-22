@@ -527,20 +527,20 @@ void render_agents_view(UiCtx& ctx,
         const bool inherits_defaults =
             (chosen_model == snap.settings.model_name && state.editing_effort == snap.settings.reasoning_effort);
         const std::string_view badge_lbl =
-            inherits_defaults ? "Inherited from defaults ↗" : "Custom · Global defaults ↗";
-        const float bw = std::ceil(ctx.atlas.measure_text(badge_lbl, type::meta, FontStyle::medium) + 16.0F);
+            inherits_defaults ? "Inherited from defaults" : "Custom · Global defaults";
+        constexpr float kIconSize = 10.5F;
+        constexpr float kIconGap = 5.0F;
+        const float text_w = ctx.atlas.measure_text(badge_lbl, type::meta, FontStyle::medium);
+        const float bw = std::ceil(text_w + kIconGap + kIconSize + 16.0F);
         if (bw + 72.0F < content_w) {
           const Rect link_pill{ix + content_w - bw, iy - 2.0F, bw, 20.0F};
           const bool lhov = ctx.is_hovered(link_pill);
+          const Color fg = lhov ? th.accent : th.muted;
           ctx.dl.pill(link_pill, lhov ? th.accent_soft : th.fill(1.0F));
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         link_pill.x + 8.0F,
-                                         link_pill.y,
-                                         link_pill.h,
-                                         badge_lbl,
-                                         type::meta,
-                                         lhov ? th.accent : th.muted,
-                                         FontStyle::medium);
+          ctx.atlas.draw_text_centered_y(
+              ctx.dl, link_pill.x + 8.0F, link_pill.y, link_pill.h, badge_lbl, type::meta, fg, FontStyle::medium);
+          ctx.dl.icon(
+              IconKind::external_link, link_pill.x + 8.0F + text_w + kIconGap + kIconSize * 0.5F, link_pill.center_y(), kIconSize, fg);
           ctx.add_hit(link_pill, on_open_model_defaults, CursorKind::pointer);
         }
       }

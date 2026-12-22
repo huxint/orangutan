@@ -184,6 +184,12 @@ void DrawList::emit(UiInstance inst) {
   if (c.w <= 0.0F || c.h <= 0.0F || opacity_ <= 0.001F) {
     return;
   }
+  // Every SDF primitive stores its exact physical-pixel AABB in inst.rect[0..3]; cull fully clipped quads.
+  if (inst.rect[2] <= 0.0F || inst.rect[3] <= 0.0F ||
+      inst.rect[0] + inst.rect[2] <= c.x || inst.rect[0] >= c.x + c.w ||
+      inst.rect[1] + inst.rect[3] <= c.y || inst.rect[1] >= c.y + c.h) {
+    return;
+  }
   inst.clip[0] = c.x;
   inst.clip[1] = c.y;
   inst.clip[2] = c.w;

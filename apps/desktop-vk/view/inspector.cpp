@@ -329,13 +329,29 @@ float draw_activity_tab(UiCtx& ctx,
     constexpr float kBtnH = 26.0F;
     const float btn_y = card.y + card.h - kBtnH - 10.0F;
     const float btn_w = std::max(56.0F, (card.w - 30.0F) * 0.5F);
-    draw_button(ctx,
-                Rect{card.x + 12.0F, btn_y, btn_w, kBtnH},
-                "Deny",
-                ButtonVariant::secondary,
-                [&intents, id = appr.id, target = appr.target]() {
-                  intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false, .target = target});
-                });
+    // Crisp neutral surface on amber callout so Deny never muddies against amber_soft.
+    {
+      const Rect deny_rect{card.x + 12.0F, btn_y, btn_w, kBtnH};
+      const bool deny_hov = ctx.is_hovered(deny_rect);
+      const bool deny_prs = deny_hov && ctx.mouse_down;
+      const std::uint64_t deny_id = widget_id("inspector.appr.deny", widget_id(appr.id));
+      const float hov_t = ctx.smooth(hash_mix(deny_id, 1ULL), deny_hov ? 1.0F : 0.0F, 18.0F);
+      const float prs_t = ctx.smooth(hash_mix(deny_id, 2ULL), deny_prs ? 1.0F : 0.0F, 28.0F);
+      const Rect draw_r = prs_t > 0.01F ? deny_rect.inset(0.5F * prs_t, 0.5F * prs_t) : deny_rect;
+      const Color base_bg = th.dark ? th.raised : th.surface;
+      const Color bg = lerp_color(base_bg, th.hover, std::clamp(hov_t * 0.85F + prs_t * 0.35F, 0.0F, 1.0F));
+      const Color border = th.dark ? th.line : th.line_soft;
+      ctx.dl.rect(draw_r, std::min(8.0F, draw_r.h * 0.5F), bg, border, 1.0F);
+      const float tw = ctx.atlas.measure_text("Deny", type::label, FontStyle::medium);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, draw_r.x + (draw_r.w - tw) * 0.5F, draw_r.y, draw_r.h, "Deny", type::label, th.text, FontStyle::medium);
+      ctx.add_hit(
+          deny_rect,
+          [&intents, id = appr.id, target = appr.target]() {
+            intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false, .target = target});
+          },
+          CursorKind::pointer);
+    }
     draw_button(ctx,
                 Rect{card.x + 18.0F + btn_w, btn_y, btn_w, kBtnH},
                 "Approve",
