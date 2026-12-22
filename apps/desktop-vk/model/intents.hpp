@@ -190,6 +190,10 @@ struct RefreshWorkspaceFilesIntent {
   std::string toast_message{};
 };
 
+struct OpenWorkspaceFileIntent {
+  std::string rel_path{};
+};
+
 struct ShowToastIntent {
   std::string text{};
 };

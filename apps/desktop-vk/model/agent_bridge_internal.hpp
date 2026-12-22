@@ -65,6 +65,20 @@ inline constexpr std::size_t kMaxRecentTools = 40U;
 inline constexpr std::int64_t kHourMs = 3600LL * 1000LL;
 inline constexpr std::int64_t kDayMs = 24LL * kHourMs;
 
+inline constexpr std::string_view kDesktopIntelligentUiGuidance =
+    "Desktop Intelligent UI (Orangutan Desktop only):\n"
+    "Standard GFM renders with sortable/filterable tables (automatic % bars, signed +/- deltas, and status badges), "
+    "<details><summary> disclosures, interactive task lists, file-titled/diff code fences, LaTeX math, and Mermaid.\n"
+    "Six optional fenced blocks are also rendered natively when structured visuals improve scannability:\n"
+    "- ```ui:metrics``` JSON: {\"items\":[{\"label\",\"value\",\"delta\",\"trend\":\"good|bad|neutral\",\"sparkline\":[],\"progress\":0..1}]}\n"
+    "- ```ui:chart``` JSON: {\"chart\":\"bar|hbar|line|area|donut\",\"title\",\"unit\",\"labels\":[],\"series\":[{\"name\",\"values\":[]}]}\n"
+    "- ```ui:tabs``` Markdown sections separated by `--- Tab Label` (use 4-backtick fence if containing code blocks)\n"
+    "- ```ui:steps``` JSON: {\"steps\":[{\"title\",\"status\":\"done|active|warn|error|pending\",\"meta\",\"detail\"}]}\n"
+    "- ```ui:cards``` JSON: {\"columns\":2,\"items\":[{\"title\",\"subtitle\",\"badge\",\"recommended\":true,\"points\":[],\"footer\"}]}\n"
+    "- ```ui:actions``` JSON: {\"prompt\",\"items\":[{\"label\",\"kind\":\"send|prefill|open_file|copy|open_url\",\"value\",\"primary\":true}]}\n"
+    "Editorial restraint: keep routine answers in concise prose; use Intelligent UI blocks only for real metrics, "
+    "charts, multi-option comparisons, pipelines, or actionable next steps, and never fabricate data.";
+
 inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
     CompanionId::oran,
     CompanionId::scout,
@@ -107,10 +121,15 @@ struct AgentBridge::Impl {
   mutable std::uint64_t published_revision{0U};
   std::function<void()> wake;
 
+  static constexpr std::chrono::milliseconds kStreamPublishInterval{30};
+  static constexpr std::size_t kStreamCoalesceMaxBytes{512U};
+
   struct StateWrite {
     Impl& impl;
     std::unique_lock<std::mutex> lock;
-    explicit StateWrite(Impl& target) : impl{target}, lock{target.mu} {}
+    explicit StateWrite(Impl& target) : impl{target}, lock{target.mu} {
+      static_cast<void>(impl.flush_pending_stream_locked());
+    }
     StateWrite(const StateWrite&) = delete;
     StateWrite& operator=(const StateWrite&) = delete;
     ~StateWrite() {
@@ -150,7 +169,16 @@ struct AgentBridge::Impl {
   std::string active_turn_thread_id;
   CompanionId active_turn_lead{CompanionId::oran};
   std::int64_t active_turn_start_ms{0};
+  std::string showcase_stream_msg_id;
   std::string showcase_stream_full_text;
+
+  std::optional<asio::steady_timer> stream_flush_timer;
+  std::string pending_stream_conv_id;
+  std::string pending_stream_msg_id;
+  std::string pending_stream_text;
+  std::chrono::steady_clock::time_point last_stream_publish{};
+  bool stream_has_published{false};
+  bool stream_flush_scheduled{false};
 
   struct InflightTool {
     core::Time started_at{core::Time::epoch()};
@@ -265,6 +293,119 @@ struct AgentBridge::Impl {
     enqueue_write([this, conv_id = std::move(conv_id), msgs = std::move(msgs)]() mutable -> async::Awaitable<void> {
       static_cast<void>(co_await desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)));
     });
+  }
+
+  void persist_message_upsert_async(std::string conv_id, std::size_t seq, ChatMessage msg) {
+    enqueue_write(
+        [this, conv_id = std::move(conv_id), seq, msg = std::move(msg)]() mutable -> async::Awaitable<void> {
+          static_cast<void>(co_await desktop_store->upsert_message(std::move(conv_id), seq, std::move(msg)));
+        });
+  }
+
+  void persist_messages_upsert_async(std::string conv_id, std::vector<IndexedChatMessage> msgs) {
+    if (msgs.empty()) {
+      return;
+    }
+    enqueue_write([this, conv_id = std::move(conv_id), msgs = std::move(msgs)]() mutable -> async::Awaitable<void> {
+      static_cast<void>(co_await desktop_store->upsert_messages(std::move(conv_id), std::move(msgs)));
+    });
+  }
+
+  bool flush_pending_stream_locked() {
+    if (pending_stream_text.empty()) {
+      return false;
+    }
+    if (!pending_stream_conv_id.empty() && !pending_stream_msg_id.empty()) {
+      auto& msgs = conv_messages[pending_stream_conv_id];
+      for (auto& m : std::views::reverse(msgs)) {
+        if (m.id == pending_stream_msg_id) {
+          m.text.append(pending_stream_text);
+          break;
+        }
+      }
+      if (state.active_conversation_id == pending_stream_conv_id) {
+        for (auto& m : std::views::reverse(state.messages)) {
+          if (m.id == pending_stream_msg_id) {
+            m.text.append(pending_stream_text);
+            break;
+          }
+        }
+      }
+      state.active_mood = CompanionMood::working;
+    }
+    pending_stream_text.clear();
+    stream_has_published = true;
+    last_stream_publish = std::chrono::steady_clock::now();
+    return true;
+  }
+
+  void flush_pending_stream_now(bool from_timer = false) {
+    std::function<void()> wake_cb;
+    {
+      std::lock_guard lock{mu};
+      if (from_timer) {
+        stream_flush_scheduled = false;
+      }
+      if (!flush_pending_stream_locked()) {
+        return;
+      }
+      revision.fetch_add(1U, std::memory_order_release);
+      wake_cb = wake;
+    }
+    if (wake_cb) {
+      wake_cb();
+    }
+  }
+
+  void enqueue_stream_delta(const std::string& conv_id, const std::string& msg_id, std::string_view delta) {
+    if (delta.empty()) {
+      return;
+    }
+    std::function<void()> wake_cb;
+    std::optional<std::chrono::milliseconds> schedule_delay;
+    {
+      std::lock_guard lock{mu};
+      if (pending_stream_conv_id != conv_id || pending_stream_msg_id != msg_id) {
+        static_cast<void>(flush_pending_stream_locked());
+        pending_stream_conv_id = conv_id;
+        pending_stream_msg_id = msg_id;
+      }
+      pending_stream_text.append(delta);
+      const auto now = std::chrono::steady_clock::now();
+      const bool due = !stream_has_published || (now - last_stream_publish) >= kStreamPublishInterval ||
+                       pending_stream_text.size() >= kStreamCoalesceMaxBytes;
+      if (due) {
+        static_cast<void>(flush_pending_stream_locked());
+        revision.fetch_add(1U, std::memory_order_release);
+        wake_cb = wake;
+      } else if (!stream_flush_scheduled && started && strand.has_value()) {
+        stream_flush_scheduled = true;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_stream_publish);
+        schedule_delay = std::max(std::chrono::milliseconds{1}, kStreamPublishInterval - elapsed);
+      }
+    }
+    if (wake_cb) {
+      wake_cb();
+    }
+    if (schedule_delay.has_value()) {
+      const auto delay = *schedule_delay;
+      asio::post(*strand, [this, delay]() {
+        if (!started || !stream_flush_timer.has_value()) {
+          std::lock_guard lock{mu};
+          stream_flush_scheduled = false;
+          return;
+        }
+        stream_flush_timer->expires_after(delay);
+        stream_flush_timer->async_wait([this](const asio::error_code& ec) {
+          if (ec) {
+            std::lock_guard lock{mu};
+            stream_flush_scheduled = false;
+            return;
+          }
+          flush_pending_stream_now(true);
+        });
+      });
+    }
   }
 
   void persist_delete_conversation_async(std::string conv_id) {
@@ -595,57 +736,69 @@ struct AgentBridge::Impl {
                                  : 0.5F;
     const auto ts_label = bridge_detail::format_clock_12h(now);
 
-    StateWrite lock{*this};
-    if (showcase_pinned) {
-      return;
-    }
-    const auto tool_cnt =
-        static_cast<std::uint32_t>(std::ranges::count_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
-          return e.conversation_id == conv_id;
-        }));
-    const auto& sc = conv_session_context[conv_id];
-    const std::uint64_t tok = sc.last_input_tokens + sc.last_output_tokens + sc.last_cache_read_tokens;
+    std::optional<IndexedChatMessage> team_msg_to_persist;
+    {
+      StateWrite lock{*this};
+      if (showcase_pinned) {
+        return;
+      }
+      const auto tool_cnt =
+          static_cast<std::uint32_t>(std::ranges::count_if(state.computer.recent_tools, [&](const ToolExecutionEntry& e) {
+            return e.conversation_id == conv_id;
+          }));
+      const auto& sc = conv_session_context[conv_id];
+      const std::uint64_t tok = sc.last_input_tokens + sc.last_output_tokens + sc.last_cache_read_tokens;
 
-    ParallelRunView run =
-        project_team_to_parallel_run(team.team_id, team.goal, team.stopped, projected, tool_cnt, tok, elapsed_sec);
-    const std::string msg_id = run.id;
-    const std::string phase = run.phase;
-    const std::string query = run.query;
-    const auto branch_cnt = static_cast<std::uint32_t>(run.branches.size());
+      ParallelRunView run =
+          project_team_to_parallel_run(team.team_id, team.goal, team.stopped, projected, tool_cnt, tok, elapsed_sec);
+      const std::string msg_id = run.id;
+      const std::string phase = run.phase;
+      const std::string query = run.query;
+      const auto branch_cnt = static_cast<std::uint32_t>(run.branches.size());
 
-    conv_team_runs[conv_id] = run;
-    auto& msgs = conv_messages[conv_id];
-    auto it = std::ranges::find(msgs, msg_id, &ChatMessage::id);
-    if (it != msgs.end()) {
-      it->streaming = (phase == "working");
-      it->status = phase;
-      it->turns_count = branch_cnt;
-      it->tool_summary = std::format("{} team tasks", branch_cnt);
-      it->parallel_run = run;
-    } else {
-      auto insert_pos =
-          !active_turn_msg_id.empty()
-              ? std::ranges::find_if(msgs, [&](const ChatMessage& m) { return m.id == active_turn_msg_id; })
-              : msgs.end();
-      msgs.insert(insert_pos,
-                  ChatMessage{
-                      .id = msg_id,
-                      .is_user = false,
-                      .speaker = lead,
-                      .text = query,
-                      .streaming = (phase == "working"),
-                      .kind = ChatItemKind::parallel_run,
-                      .timestamp_label = ts_label,
-                      .tool_name = "Agent team",
-                      .tool_summary = std::format("{} team tasks", branch_cnt),
-                      .turns_count = branch_cnt,
-                      .status = phase,
-                      .parallel_run = run,
-                  });
+      conv_team_runs[conv_id] = run;
+      auto& msgs = conv_messages[conv_id];
+      auto it = std::ranges::find(msgs, msg_id, &ChatMessage::id);
+      std::size_t touched_seq = msgs.size();
+      if (it != msgs.end()) {
+        touched_seq = static_cast<std::size_t>(it - msgs.begin());
+        it->streaming = (phase == "working");
+        it->status = phase;
+        it->turns_count = branch_cnt;
+        it->tool_summary = std::format("{} team tasks", branch_cnt);
+        it->parallel_run = run;
+      } else {
+        auto insert_pos =
+            !active_turn_msg_id.empty()
+                ? std::ranges::find_if(msgs, [&](const ChatMessage& m) { return m.id == active_turn_msg_id; })
+                : msgs.end();
+        touched_seq = static_cast<std::size_t>(insert_pos - msgs.begin());
+        msgs.insert(insert_pos,
+                    ChatMessage{
+                        .id = msg_id,
+                        .is_user = false,
+                        .speaker = lead,
+                        .text = query,
+                        .streaming = (phase == "working"),
+                        .kind = ChatItemKind::parallel_run,
+                        .timestamp_label = ts_label,
+                        .tool_name = "Agent team",
+                        .tool_summary = std::format("{} team tasks", branch_cnt),
+                        .turns_count = branch_cnt,
+                        .status = phase,
+                        .parallel_run = run,
+                    });
+      }
+      if (state.active_conversation_id == conv_id) {
+        state.active_team_run = std::move(run);
+        state.messages = msgs;
+      }
+      if (active_turn_msg_id.empty() && can_persist_locked() && touched_seq < msgs.size()) {
+        team_msg_to_persist = IndexedChatMessage{.seq = touched_seq, .message = msgs[touched_seq]};
+      }
     }
-    if (state.active_conversation_id == conv_id) {
-      state.active_team_run = std::move(run);
-      state.messages = msgs;
+    if (team_msg_to_persist.has_value()) {
+      persist_message_upsert_async(conv_id, team_msg_to_persist->seq, std::move(team_msg_to_persist->message));
     }
   }
 

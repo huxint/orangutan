@@ -582,6 +582,7 @@ bool AgentBridge::start(AgentBridgeOptions opts, std::string& error_out) {
       .cpu_workers = worker_count,
   });
   impl_->strand.emplace(impl_->runtime->make_strand());
+  impl_->stream_flush_timer.emplace(*impl_->strand);
 
   const auto audit_db = (state_dir / "audit.db").string();
   const auto sessions_db = (state_dir / "sessions.db").string();
@@ -792,10 +793,23 @@ void AgentBridge::stop() {
   if (impl_->background_tasks && impl_->strand.has_value()) {
     static_cast<void>(asio::co_spawn(*impl_->strand, impl_->background_tasks->shutdown(), asio::use_future).get());
   }
+  if (impl_->strand.has_value()) {
+    static_cast<void>(asio::co_spawn(
+                          *impl_->strand,
+                          [this]() -> async::Awaitable<void> {
+                            if (impl_->stream_flush_timer.has_value()) {
+                              impl_->stream_flush_timer->cancel();
+                            }
+                            co_return;
+                          },
+                          asio::use_future)
+                          .get());
+  }
   impl_->drain_pending_writes();
   if (impl_->runtime) {
     static_cast<void>(impl_->runtime->stop_and_join());
   }
+  impl_->stream_flush_timer.reset();
   impl_->background_tasks.reset();
   impl_->started = false;
 }
@@ -1207,7 +1221,9 @@ bool AgentBridge::launch_turn(std::string text,
   auto cancel = std::make_shared<asio::cancellation_signal>();
 
   std::optional<ConversationSummary> conv_to_persist;
-  std::optional<std::vector<ChatMessage>> msgs_to_persist;
+  std::optional<std::vector<ChatMessage>> msgs_to_replace;
+  std::vector<IndexedChatMessage> msgs_to_upsert;
+  std::size_t turn_start_assistant_seq = 0U;
 
   {
     AgentBridge::Impl::StateWrite lock{impl};
@@ -1226,6 +1242,10 @@ bool AgentBridge::launch_turn(std::string text,
     impl.active_turn_start_ms = turn_start_ms;
     impl.active_cancel = cancel;
     impl.inflight_tools.clear();
+    impl.pending_stream_conv_id = conv_id;
+    impl.pending_stream_msg_id = assistant_msg_id;
+    impl.pending_stream_text.clear();
+    impl.stream_has_published = false;
 
     for (auto& c : impl.state.conversations) {
       if (c.id == conv_id) {
@@ -1251,6 +1271,7 @@ bool AgentBridge::launch_turn(std::string text,
     impl.active_turn_session_id = conv_session_id;
 
     auto& list = impl.conv_messages[conv_id];
+    const std::size_t user_seq = list.size();
     if (append_user_message) {
       const bool need_date_header = list.empty();
       list.push_back(ChatMessage{
@@ -1267,6 +1288,7 @@ bool AgentBridge::launch_turn(std::string text,
           .attachments = std::move(clean_attachments),
       });
     }
+    turn_start_assistant_seq = list.size();
     list.push_back(ChatMessage{
         .id = assistant_msg_id,
         .is_user = false,
@@ -1286,15 +1308,25 @@ bool AgentBridge::launch_turn(std::string text,
     }
     impl.state.status_line = std::format("{} 正在拆解任务并调度小队协作…", companion_profile(lead).nickname);
     if (impl.can_persist_locked()) {
-      msgs_to_persist = list;
+      if (append_user_message) {
+        msgs_to_upsert.reserve(2U);
+        msgs_to_upsert.push_back(IndexedChatMessage{.seq = user_seq, .message = list[user_seq]});
+        msgs_to_upsert.push_back(
+            IndexedChatMessage{.seq = turn_start_assistant_seq, .message = list[turn_start_assistant_seq]});
+      } else {
+        // Regenerate truncated prior trailing messages, so full replace deletes removed rows cleanly.
+        msgs_to_replace = list;
+      }
     }
   }
 
   if (conv_to_persist.has_value()) {
     impl.persist_conversation_async(std::move(*conv_to_persist), turn_start_ms);
   }
-  if (msgs_to_persist.has_value()) {
-    impl.persist_messages_async(conv_id, std::move(*msgs_to_persist));
+  if (msgs_to_replace.has_value()) {
+    impl.persist_messages_async(conv_id, std::move(*msgs_to_replace));
+  } else if (!msgs_to_upsert.empty()) {
+    impl.persist_messages_upsert_async(conv_id, std::move(msgs_to_upsert));
   }
 
   asio::co_spawn(
@@ -1304,6 +1336,7 @@ bool AgentBridge::launch_turn(std::string text,
        conv_session_id,
        is_dm_conv,
        assistant_msg_id,
+       turn_start_assistant_seq,
        linked_thread_id = std::move(linked_thread_id),
        text = std::move(text),
        prompt_payload = std::move(prompt_payload),
@@ -1316,26 +1349,15 @@ bool AgentBridge::launch_turn(std::string text,
           std::string msg_id;
 
           void on_text_delta(std::string_view delta) override {
-            if (delta.empty()) {
-              return;
-            }
-            AgentBridge::Impl::StateWrite lock{*self};
-            self->state.active_mood = CompanionMood::working;
-            auto& msgs = self->conv_messages[conv_id];
-            for (auto& m : std::views::reverse(msgs)) {
-              if (m.id == msg_id) {
-                m.text.append(delta);
-                break;
-              }
-            }
-            if (self->state.active_conversation_id == conv_id) {
-              for (auto& m : std::views::reverse(self->state.messages)) {
-                if (m.id == msg_id) {
-                  m.text.append(delta);
-                  break;
-                }
-              }
-            }
+            self->enqueue_stream_delta(conv_id, msg_id, delta);
+          }
+
+          void on_tool_start(std::string_view, std::string_view) override {
+            self->flush_pending_stream_now();
+          }
+
+          void on_done(core::StopReason) override {
+            self->flush_pending_stream_now();
           }
         };
 
@@ -1375,6 +1397,8 @@ bool AgentBridge::launch_turn(std::string text,
               break;
             }
           }
+          agent_overlay.append("\n\n");
+          agent_overlay.append(kDesktopIntelligentUiGuidance);
         }
         active_route.primary.thinking_budget = thinking_budget_for_effort(effort);
 
@@ -1427,7 +1451,8 @@ bool AgentBridge::launch_turn(std::string text,
         const auto elapsed_ms = static_cast<std::uint32_t>(std::max<std::int64_t>(1, end_ms - turn_start_ms));
 
         std::optional<ConversationSummary> final_conv;
-        std::optional<std::vector<ChatMessage>> final_msgs;
+        std::optional<std::vector<ChatMessage>> final_replace_msgs;
+        std::vector<IndexedChatMessage> final_upserts;
         std::optional<CodingThreadView> finished_thread;
 
         {
@@ -1494,7 +1519,14 @@ bool AgentBridge::launch_turn(std::string text,
             impl.state.messages = msgs;
           }
           if (impl.can_persist_locked()) {
-            final_msgs = msgs;
+            if (turn_start_assistant_seq < msgs.size()) {
+              final_upserts.reserve(msgs.size() - turn_start_assistant_seq);
+              for (std::size_t seq = turn_start_assistant_seq; seq < msgs.size(); ++seq) {
+                final_upserts.push_back(IndexedChatMessage{.seq = seq, .message = msgs[seq]});
+              }
+            } else {
+              final_replace_msgs = msgs;
+            }
           }
           for (auto& a : impl.state.agents) {
             if (a.id == lead) {
@@ -1511,6 +1543,9 @@ bool AgentBridge::launch_turn(std::string text,
           impl.active_turn_msg_id.clear();
           impl.active_turn_thread_id.clear();
           impl.inflight_tools.clear();
+          impl.pending_stream_conv_id.clear();
+          impl.pending_stream_msg_id.clear();
+          impl.stream_has_published = false;
         }
 
         impl.sync_team_board_on_strand(conv_id, conv_session_id, lead);
@@ -1519,8 +1554,10 @@ bool AgentBridge::launch_turn(std::string text,
         if (final_conv.has_value()) {
           impl.persist_conversation_async(std::move(*final_conv), end_ms);
         }
-        if (final_msgs.has_value()) {
-          impl.persist_messages_async(conv_id, std::move(*final_msgs));
+        if (!final_upserts.empty()) {
+          impl.persist_messages_upsert_async(conv_id, std::move(final_upserts));
+        } else if (final_replace_msgs.has_value()) {
+          impl.persist_messages_async(conv_id, std::move(*final_replace_msgs));
         }
         if (finished_thread.has_value()) {
           impl.persist_coding_thread_async(std::move(*finished_thread), end_ms);
@@ -1565,7 +1602,7 @@ bool AgentBridge::regenerate_last_response() {
         break;
       }
     }
-    if (last_user_idx >= list.size()) {
+    if (last_user_idx >= list.size() || list[last_user_idx].text.empty()) {
       return false;
     }
     text = list[last_user_idx].text;
@@ -1610,18 +1647,23 @@ void AgentBridge::toggle_reaction(std::string msg_id, std::string reaction_key) 
     }
   };
 
-  std::optional<std::pair<std::string, std::vector<ChatMessage>>> to_persist;
+  struct ReactionUpsert {
+    std::string conv_id;
+    std::size_t seq{0U};
+    ChatMessage message{};
+  };
+  std::optional<ReactionUpsert> to_persist;
   {
     Impl::StateWrite lock{*impl_};
     for (auto& [cid, list] : impl_->conv_messages) {
-      for (auto& m : list) {
-        if (m.id == msg_id) {
-          apply_toggle(m);
+      for (std::size_t seq = 0U; seq < list.size(); ++seq) {
+        if (list[seq].id == msg_id) {
+          apply_toggle(list[seq]);
           if (cid == impl_->state.active_conversation_id) {
             impl_->state.messages = list;
           }
           if (impl_->can_persist_locked()) {
-            to_persist.emplace(cid, list);
+            to_persist = ReactionUpsert{.conv_id = cid, .seq = seq, .message = list[seq]};
           }
           break;
         }
@@ -1632,7 +1674,9 @@ void AgentBridge::toggle_reaction(std::string msg_id, std::string reaction_key) 
     }
   }
   if (to_persist.has_value()) {
-    impl_->persist_messages_async(std::move(to_persist->first), std::move(to_persist->second));
+    impl_->persist_message_upsert_async(std::move(to_persist->conv_id),
+                                        to_persist->seq,
+                                        std::move(to_persist->message));
   }
 }
 

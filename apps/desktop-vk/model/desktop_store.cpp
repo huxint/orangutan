@@ -148,6 +148,11 @@ INSERT INTO desktop_messages(conversation_id, seq, payload_json)
 VALUES (?, ?, ?);
 )sql";
 
+constexpr std::string_view kUpsertMessageSql = R"sql(
+INSERT OR REPLACE INTO desktop_messages(conversation_id, seq, payload_json)
+VALUES (?, ?, ?);
+)sql";
+
 constexpr std::string_view kListAgentOverridesSql = R"sql(
 SELECT companion_key, assigned_model, reasoning_effort, handbook_excerpt
 FROM desktop_agents;
@@ -953,6 +958,54 @@ async::Awaitable<core::Result<void>> DesktopStore::save_conversation_messages(st
         co_return std::unexpected(std::move(bound).error());
       }
       if (auto done = stmt.expect_done("insert_message"); !done) {
+        co_return std::unexpected(std::move(done).error());
+      }
+    }
+  }
+  if (auto committed = tx->commit(); !committed) {
+    co_return std::unexpected(std::move(committed).error());
+  }
+  co_return core::Result<void>{};
+}
+
+async::Awaitable<core::Result<void>> DesktopStore::upsert_message(std::string conversation_id,
+                                                                  std::size_t seq,
+                                                                  ChatMessage message) {
+  std::vector<IndexedChatMessage> batch;
+  batch.push_back(IndexedChatMessage{.seq = seq, .message = std::move(message)});
+  co_return co_await upsert_messages(std::move(conversation_id), std::move(batch));
+}
+
+async::Awaitable<core::Result<void>> DesktopStore::upsert_messages(std::string conversation_id,
+                                                                   std::vector<IndexedChatMessage> messages) {
+  if (messages.empty()) {
+    co_return core::Result<void>{};
+  }
+  auto writer = co_await pool_->acquire_writer();
+  if (!writer) {
+    co_return std::unexpected(std::move(writer).error());
+  }
+  auto tx = storage::Transaction::begin(writer->connection());
+  if (!tx) {
+    co_return std::unexpected(std::move(tx).error());
+  }
+  {
+    auto upsert = writer->statement_cache().acquire(writer->connection(), kUpsertMessageSql);
+    if (!upsert) {
+      co_return std::unexpected(std::move(upsert).error());
+    }
+    auto& stmt = upsert->statement();
+    for (const auto& item : messages) {
+      if (auto reset_res = stmt.reset(); !reset_res) {
+        co_return std::unexpected(std::move(reset_res).error());
+      }
+      if (auto bound = stmt.bind_all(conversation_id,
+                                     static_cast<std::int64_t>(item.seq),
+                                     serialize_message(item.message));
+          !bound) {
+        co_return std::unexpected(std::move(bound).error());
+      }
+      if (auto done = stmt.expect_done("upsert_message"); !done) {
         co_return std::unexpected(std::move(done).error());
       }
     }

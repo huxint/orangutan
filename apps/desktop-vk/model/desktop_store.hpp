@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -31,6 +32,12 @@ struct AgentOverrideRecord {
   std::string handbook_excerpt{};
 };
 
+/// Sequence-indexed chat message for incremental upserts in `desktop_messages`.
+struct IndexedChatMessage {
+  std::size_t seq{0U};
+  ChatMessage message{};
+};
+
 /// Durable SQLite persistence for desktop conversations, timelines, routines,
 /// per-agent overrides, coding threads, and usage history inside `personal.db`.
 /// Shares the non-owning `storage::Pool` alongside `personal::ReminderStore`
@@ -59,6 +66,11 @@ public:
   load_all_messages();
   [[nodiscard]] async::Awaitable<core::Result<void>> save_conversation_messages(std::string conversation_id,
                                                                                 std::vector<ChatMessage> messages);
+  [[nodiscard]] async::Awaitable<core::Result<void>> upsert_message(std::string conversation_id,
+                                                                    std::size_t seq,
+                                                                    ChatMessage message);
+  [[nodiscard]] async::Awaitable<core::Result<void>> upsert_messages(std::string conversation_id,
+                                                                     std::vector<IndexedChatMessage> messages);
 
   // Per-agent configuration overrides
   [[nodiscard]] async::Awaitable<core::Result<std::vector<AgentOverrideRecord>>> list_agent_overrides();

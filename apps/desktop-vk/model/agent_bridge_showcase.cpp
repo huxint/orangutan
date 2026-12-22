@@ -176,10 +176,22 @@ void AgentBridge::seed_showcase_state() {
           .kind = ConversationKind::pinned,
           .subtitle = "4 members",
           .avatar_companion = CompanionId::oran,
-          .preview_text = "Fern: Vulkan SDF shaders & GFM tables landed",
+          .preview_text = "Fern: Vulkan SDF shaders & Intelligent UI landed",
           .time_label = "03:47 PM",
           .unread_count = 0U,
           .members = {CompanionId::oran, CompanionId::scout, CompanionId::fern, CompanionId::pebble},
+          .pinned = true,
+      },
+      ConversationSummary{
+          .id = "room-iui",
+          .title = "Intelligent UI Lab",
+          .kind = ConversationKind::pinned,
+          .subtitle = "4 members",
+          .avatar_companion = CompanionId::fern,
+          .preview_text = "Fern: Metrics, charts, tabs, steps, cards & actions",
+          .time_label = "03:52 PM",
+          .unread_count = 0U,
+          .members = {CompanionId::oran, CompanionId::fern, CompanionId::scout, CompanionId::moss},
           .pinned = true,
       },
       ConversationSummary{
@@ -390,6 +402,13 @@ void AgentBridge::seed_showcase_state() {
           .text = "### Native Desktop v2.0 — Two PRs Ready\n\n"
                   "Done! We split the milestone across **4 parallel threads** and published preview artifacts at "
                   "https://orangutan.local/artifacts/vk-desktop-v2 for review:\n\n"
+                  "```ui:metrics\n"
+                  "{\"items\":["
+                  "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
+                  "{\"label\":\"Prompt Cache Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
+                  "{\"label\":\"Runtime RSS\",\"value\":\"68 MB\",\"delta\":\"-24%\",\"trend\":\"good\",\"sparkline\":[92,89,85,80,74,70,68]}"
+                  "]}\n"
+                  "```\n\n"
                   "- **Vulkan SDF & Typography**: Upgraded `FontAtlas` with *regular/medium/bold/italic/mono* + CJK "
                   "fallback, STIX Two Math OpenType `MATH`, and true cap-height optical centering.\n"
                   "- **Markdown & Math Core**: Added streaming-safe GFM AST parsing (tables, task lists, "
@@ -424,21 +443,28 @@ void AgentBridge::seed_showcase_state() {
                   "  Idle : FIFO low-power\n"
                   "  Active --> [*] : done\n"
                   "```\n\n"
-                  "```cpp\n"
+                  "```cpp title=\"apps/desktop-vk/view/usage.cpp:42-48\"\n"
                   "auto series = bridge.snapshot().usage.series(UsageRange::d7);\n"
                   "std::ranges::sort(series.agents, std::ranges::greater{}, &AgentUsageSummary::total_tokens);\n"
-                  "if (auto preview = bridge.read_workspace_file(\"apps/desktop-vk/desktop_model.hpp\"); "
+                  "if (auto preview = bridge.read_workspace_file(\"apps/desktop-vk/model/types.hpp\"); "
                   "!preview.empty()) {\n"
                   "  render_code_inspector(preview);\n"
                   "}\n"
                   "```\n\n"
-                  "| Component | Frame Budget | Memory | Status |\n"
-                  "| :--- | :--- | :--- | ---: |\n"
-                  "| SDF UI + Hatched Bars | 0.9ms | 2.4MB | Ready |\n"
-                  "| HarfBuzz + Inter `tnum` | 0.3ms | 1.3MB | Ready |\n"
-                  "| 2D SDF Mascots (×6) | 0.5ms | 0.2MB | Verified |\n\n"
+                  "| Component | Frame Budget | Delta | Memory | Status |\n"
+                  "| :--- | ---: | ---: | ---: | :--- |\n"
+                  "| SDF UI + Hatched Bars | 0.9ms | -35% | 2.4MB | Ready |\n"
+                  "| HarfBuzz + Inter `tnum` | 0.3ms | -18% | 1.3MB | Ready |\n"
+                  "| 2D SDF Mascots (×6) | 0.5ms | -12% | 0.2MB | Verified |\n\n"
                   "> [!TIP]\n"
                   "> Select any Markdown text across messages, files, or tables and press `Ctrl+C` to copy clean text[^1].\n\n"
+                  "```ui:actions\n"
+                  "{\"prompt\":\"Quick follow-ups\",\"items\":["
+                  "{\"label\":\"Inspect types.hpp\",\"kind\":\"open_file\",\"value\":\"apps/desktop-vk/model/types.hpp\",\"primary\":true},"
+                  "{\"label\":\"Compare light & dark builds\",\"kind\":\"send\",\"value\":\"Run a visual regression pass across light and dark showcase views.\"},"
+                  "{\"label\":\"Copy build command\",\"kind\":\"copy\",\"value\":\"xmake build -j4 orangutan-desktop && xmake test -j4\"}"
+                  "]}\n"
+                  "```\n\n"
                   "[^1]: Table selections preserve tab-separated columns for direct spreadsheet paste.\n",
           .streaming = false,
           .kind = ChatItemKind::message,
@@ -524,6 +550,185 @@ void AgentBridge::seed_showcase_state() {
 
   impl_->state.messages = desktop_timeline;
   impl_->conv_messages[cid] = std::move(desktop_timeline);
+
+  // Dedicated Intelligent UI Lab room exercising all 6 explicit blocks and every implicit upgrade.
+  impl_->conv_messages["room-iui"] = {
+      ChatMessage{
+          .id = "iui-user-1",
+          .is_user = true,
+          .speaker = CompanionId::fern,
+          .text = "整理一份纯 Vulkan Markdown Intelligent UI 工程简报：包含指标卡、分组柱状图/面积图/环图、原生标签页、流水线步骤、方案对比、快捷操作，以及智能表格、任务列表、折叠诊断与代码差异。",
+          .streaming = false,
+          .kind = ChatItemKind::message,
+          .timestamp_label = "03:50 PM",
+          .date_group = "Today",
+          .reply_count = 1U,
+      },
+      ChatMessage{
+          .id = "iui-fern-1",
+          .is_user = false,
+          .speaker = CompanionId::fern,
+          .text =
+              "### Intelligent UI Engine — Pure-Vulkan Engineering Briefing\n\n"
+              "All six declarative blocks and implicit GFM upgrades run inside the single-pass GLSL 450 SDF "
+              "pipeline with zero browser shell and zero shader churn[^1]. See "
+              "[desktop-ui.md](docs/design-docs/desktop-ui.md) for the full contract.\n\n"
+              "```ui:metrics\n"
+              "{\"title\":\"Pure-Vulkan Engine Telemetry\",\"items\":["
+              "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
+              "{\"label\":\"Prompt Cache Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
+              "{\"label\":\"Glyph Atlas Load\",\"value\":\"61%\",\"delta\":\"+4.2%\",\"trend\":\"neutral\",\"progress\":0.61},"
+              "{\"label\":\"SSBO Headroom\",\"value\":\"6.9x\",\"delta\":\"+140%\",\"trend\":\"good\",\"sparkline\":[1.8,2.4,3.1,4.2,5.0,6.1,6.9]}"
+              "]}\n"
+              "```\n\n"
+              "```ui:chart\n"
+              "{\"chart\":\"bar\",\"title\":\"Pipeline Stage Latency (Before vs After)\",\"unit\":\"ms\","
+              "\"labels\":[\"AST Parse\",\"HarfBuzz\",\"Layout\",\"SDF Emit\",\"GPU Draw\"],\"series\":["
+              "{\"name\":\"v1.9 Baseline\",\"values\":[0.62,0.58,0.85,0.44,1.10],\"hatched\":true},"
+              "{\"name\":\"v2.0 Native\",\"values\":[0.21,0.30,0.42,0.18,0.68]}"
+              "]}\n"
+              "```\n\n"
+              "#### Subsystem Matrix (Sortable & Filterable)\n\n"
+              "| Module | Coverage | Delta | Budget | Status |\n"
+              "| :--- | ---: | ---: | ---: | :--- |\n"
+              "| `iui_ast` JSON & Tabs | 98% | +14.2% | 0.12ms | Verified |\n"
+              "| `iui_layout` Charts & KPIs | 94% | +11.8% | 0.28ms | Ready |\n"
+              "| `markdown_layout` Tables | 96% | -22.5% | 0.34ms | 已验证 |\n"
+              "| `markdown_render` SDF Paint | 91% | -31.0% | 0.41ms | Ready |\n"
+              "| `desktop_store` Upsert WAL | 100% | -68.0% | 0.19ms | 就绪 |\n"
+              "| `agent_bridge` Coalescer | 88% | -74.0% | 0.08ms | Running |\n"
+              "| `chat` Action Wiring | 76% | +9.5% | 0.15ms | 进行中 |\n"
+              "| `release_gate` Sign-off | 60% | -5.0% | 0.05ms | Waiting |\n\n"
+              "````ui:tabs\n"
+              "--- C++26 Core | Zero GPU\n"
+              "Pure value transformations inside `desktop-vk-core` keep unit tests instant and deterministic:\n\n"
+              "- `iui_ast.{hpp,cpp}` parses forgiving JSON (`allow_exceptions = false`) and Markdown tab sections.\n"
+              "- `iui_layout.{hpp,cpp}` emits pure `IuiScene` geometry over `TextMeasurer`.\n\n"
+              "```cpp title=\"apps/desktop-vk/doc/iui_ast.hpp:1-12\"\n"
+              "enum class IuiKind : std::uint8_t {\n"
+              "  unknown = 0, metrics, chart, tabs, steps, cards, actions\n"
+              "};\n"
+              "```\n"
+              "--- Vulkan SDF | 112 B\n"
+              "Every Intelligent UI visual maps 1:1 to existing `DrawList` SDF primitives (`rect_gradient`, "
+              "`rect_hatched`, `ring`, `arc`, `triangle`) with zero shader pipeline churn:\n\n"
+              "- `UiInstance` stays locked at **112 bytes** (`std430` aligned).\n"
+              "- Single instanced pass draws rounded tiles, hatched bars, sparklines, and donut arcs.\n"
+              "--- SQLite WAL | Incremental\n"
+              "`DesktopStore` shares the non-owning `storage::Pool` in `personal.db`:\n\n"
+              "- `upsert_message(conv_id, seq, msg)` updates single rows in $\\mathcal{O}(\\log N)$ without "
+              "rewriting conversation history.\n"
+              "- All writes serialize through one strand-owned FIFO queue to preserve row ordering.\n"
+              "````\n\n"
+              "```ui:chart\n"
+              "{\"chart\":\"area\",\"title\":\"Streaming Token Throughput\",\"unit\":\"tok/s\","
+              "\"labels\":[\"0s\",\"2s\",\"4s\",\"6s\",\"8s\",\"10s\",\"12s\"],\"series\":["
+              "{\"name\":\"Provider In\",\"values\":[48,112,165,184,172,190,145]},"
+              "{\"name\":\"UI Coalesced\",\"values\":[48,110,162,180,170,188,145]}"
+              "]}\n"
+              "```\n\n"
+              "```ui:chart\n"
+              "{\"chart\":\"donut\",\"title\":\"Desktop Runtime RSS Breakdown\",\"unit\":\"MB\",\"data\":["
+              "{\"label\":\"Glyph Atlas (R8)\",\"value\":18.4},"
+              "{\"label\":\"Vulkan Swapchain\",\"value\":16.2},"
+              "{\"label\":\"SQLite & FTS5\",\"value\":12.8},"
+              "{\"label\":\"Markdown Cache\",\"value\":9.6},"
+              "{\"label\":\"Agent Runtime\",\"value\":11.0}"
+              "]}\n"
+              "```\n\n"
+              "```ui:steps\n"
+              "{\"title\":\"Release Verification Pipeline\",\"steps\":["
+              "{\"title\":\"AST & Intelligent UI Layout Tests\",\"status\":\"done\",\"meta\":\"1.2s\",\"detail\":\"`test-desktop-core` and `test-desktop-model` passed with **0 warnings**.\"},"
+              "{\"title\":\"Incremental SQLite & Streaming Coalescer\",\"status\":\"done\",\"meta\":\"0.9s\",\"detail\":\"Verified FIFO write ordering and zero lost tokens across burst streams.\"},"
+              "{\"title\":\"Vulkan 1.0 Validation & Offscreen Audit\",\"status\":\"active\",\"meta\":\"running\",\"detail\":\"Capturing Light, Dark, Compact, and `--stream-cut` frames via `VK_LAYER_KHRONOS_validation`.\"},"
+              "{\"title\":\"Tag v2.0.0 & Publish Release Notes\",\"status\":\"pending\",\"meta\":\"queued\",\"detail\":\"Awaiting final visual sign-off on `room-iui` and approval gate.\"}"
+              "]}\n"
+              "```\n\n"
+              "```ui:cards\n"
+              "{\"title\":\"Rendering Architecture Comparison\",\"columns\":2,\"items\":["
+              "{\"title\":\"Pure-Vulkan Native SDF\",\"badge\":\"Recommended\",\"tone\":\"good\",\"recommended\":true,"
+              "\"subtitle\":\"Single-pass instanced GLSL 450 + HarfBuzz\","
+              "\"points\":[\"**1.4 ms** p95 frame time at 1440x900\",\"**68 MB** total RSS with embedded Inter & STIX Math\",\"Streaming-safe `parse_appended` with zero DOM reflow\"],"
+              "\"footer\":\"Zero browser runtime · 112 B UiInstance\"},"
+              "{\"title\":\"Embedded WebView / Electron\",\"badge\":\"Baseline\",\"tone\":\"neutral\","
+              "\"subtitle\":\"Chromium compositor + IPC bridge\","
+              "\"points\":[\"12–18 ms paint latency under dense markdown\",\"~340 MB baseline RSS before workspace load\",\"Requires HTML sanitization and process IPC serialization\"],"
+              "\"footer\":\"Higher memory footprint & cold-start lag\"}"
+              "]}\n"
+              "```\n\n"
+              "#### Rollout Checklist\n\n"
+              "- [x] Register `iui_ast` and `iui_layout` inside `desktop-vk-core`\n"
+              "- [x] Enable incremental `upsert_message` persistence in `personal.db`\n"
+              "- [x] Verify prompt-cache stability (`99.7%`) with static desktop overlay\n"
+              "- [ ] Complete Light, Dark, and Compact visual sign-off on `room-iui`\n\n"
+              "<details>\n"
+              "<summary>Diagnostic Trace — Offscreen Validation Pass (42ms)</summary>\n\n"
+              "- Swapchain target: `1440x900` RGBA8 offscreen capture under `VK_LAYER_KHRONOS_validation`\n"
+              "- Peak `UiInstance` count: `3,184` / `65,536` (**4.9%** utilization)\n"
+              "- Glyph atlas occupancy: `61.2%` across Inter 4.1, JetBrains Mono, STIX Two Math, and Noto Sans CJK\n"
+              "</details>\n\n"
+              "```diff title=\"apps/desktop-vk/shaders/ui.frag:182-194\"\n"
+              "- vec4 hatch = mix(base_col, stripe_col, 0.5);\n"
+              "- out_color = hatch;\n"
+              "+ float phase = fract((local_pos.x + local_pos.y) / stripe_spacing);\n"
+              "+ float aa = max(fwidth(phase), 0.02);\n"
+              "+ float band = smoothstep(ratio - aa, ratio + aa, phase);\n"
+              "+ out_color = mix(stripe_col, base_col, band);\n"
+              "```\n\n"
+              "```ui:actions\n"
+              "{\"prompt\":\"Interactive lab actions\",\"items\":["
+              "{\"label\":\"Open Desktop UI Spec\",\"kind\":\"open_file\",\"value\":\"docs/design-docs/desktop-ui.md\",\"primary\":true},"
+              "{\"label\":\"Run Full Validation\",\"kind\":\"send\",\"value\":\"Run `make ci` and inspect Light/Dark offscreen screenshots for `room-iui`.\"},"
+              "{\"label\":\"Draft Benchmark Prompt\",\"kind\":\"prefill\",\"value\":\"Compare p95 layout times for `room-iui` across 820px and 1440px widths: \"},"
+              "{\"label\":\"Copy Capture Command\",\"kind\":\"copy\",\"value\":\"build/linux/x86_64/release/orangutan-desktop --validate --showcase --conversation room-iui --screenshot /tmp/room-iui.png\"}"
+              "]}\n"
+              "```\n\n"
+              "[^1]: All Intelligent UI components fall back cleanly to syntax-highlighted code if JSON validation fails, "
+              "and display animated skeleton shimmers while streaming unclosed.\n",
+          .streaming = false,
+          .kind = ChatItemKind::message,
+          .timestamp_label = "03:52 PM",
+          .quoted_sender = "You",
+          .quoted_text = "整理一份纯 Vulkan Markdown Intelligent UI 工程简报：包含指标卡、分组柱状图/面积图/环图、原生标签页、流水线步骤、方案对比与快捷操作。",
+          .ctx_used_tokens = 264800U,
+          .ctx_limit_tokens = 1'000'000U,
+          .cache_hit_pct = 99.7,
+          .latency_ms = 1140U,
+          .reactions =
+              {
+                  MessageReaction{.key = "sparkles", .count = 2U, .user_reacted = true},
+                  MessageReaction{.key = "thumbs_up", .count = 1U, .user_reacted = false},
+              },
+      },
+  };
+  impl_->conv_session_context["room-iui"] = SessionContextView{
+      .saved_messages = 4,
+      .summarized_messages = 0,
+      .last_input_tokens = 9800U,
+      .last_output_tokens = 2450U,
+      .last_cache_read_tokens = 9770U,
+      .last_model = "claude-opus-4-6",
+      .served_profile = "anthropic-primary",
+      .valid = true,
+  };
+  impl_->conv_recalled_notes["room-iui"] = {
+      RecalledMemoryHit{
+          .id = "n2",
+          .title = "Orangutan 原生桌面端视觉原则",
+          .scope = "shared",
+          .source = "MemoryRecall",
+          .score = 0.96,
+      },
+  };
+  impl_->conv_touched_files["room-iui"] = {
+      TouchedFileEntry{
+          .rel_path = "apps/desktop-vk/shaders/ui.frag",
+          .action = "edit",
+          .diff_excerpt = "- vec4 hatch = mix(base_col, stripe_col, 0.5);\n+ float aa = max(fwidth(phase), 0.02);",
+          .agent = CompanionId::fern,
+          .time_label = "03:51 PM",
+      },
+  };
 
   // Additional rich channel threads so switching rooms in sidebar feels alive!
   impl_->conv_messages["ch-ci-ops"] = {
@@ -991,16 +1196,24 @@ void AgentBridge::seed_showcase_state() {
 void AgentBridge::apply_showcase_stream_cut(float fraction) {
   const float clamped = std::clamp(fraction, 0.05F, 1.0F);
   Impl::StateWrite lock{*impl_};
-  auto cut_list = [this, clamped](std::vector<ChatMessage>& msgs) -> bool {
-    const auto it = std::ranges::find_if(msgs, [](const ChatMessage& m) { return m.id == "m-fern-1"; });
+  auto cut_list = [this, clamped](std::vector<ChatMessage>& msgs, CompanionId& cut_speaker) -> bool {
+    auto last_assistant = std::ranges::find_last_if(msgs, [](const ChatMessage& m) {
+      return !m.is_user && m.kind == ChatItemKind::message && !m.text.empty();
+    });
+    auto it = last_assistant.begin();
+    if (it == msgs.end()) {
+      it = std::ranges::find_if(msgs, [](const ChatMessage& m) { return m.id == "m-fern-1"; });
+    }
     if (it == msgs.end()) {
       return false;
     }
-    if (impl_->showcase_stream_full_text.empty()) {
+    if (impl_->showcase_stream_msg_id != it->id || impl_->showcase_stream_full_text.empty()) {
+      impl_->showcase_stream_msg_id = it->id;
       impl_->showcase_stream_full_text = it->text;
     }
     const std::string& full = impl_->showcase_stream_full_text;
     ChatMessage target = std::move(*it);
+    cut_speaker = target.speaker;
     msgs.erase(it);
     std::size_t cut_pos = static_cast<std::size_t>(std::floor(static_cast<float>(full.size()) * clamped));
     cut_pos = std::min(cut_pos, full.size());
@@ -1015,11 +1228,12 @@ void AgentBridge::apply_showcase_stream_cut(float fraction) {
     return true;
   };
 
-  if (cut_list(impl_->state.messages)) {
+  CompanionId cut_speaker = CompanionId::fern;
+  if (cut_list(impl_->state.messages, cut_speaker)) {
     impl_->conv_messages[impl_->state.active_conversation_id] = impl_->state.messages;
     impl_->state.busy = true;
     impl_->state.active_mood = CompanionMood::working;
-    impl_->state.status_line = "Fern 正在流式输出技术方案…";
+    impl_->state.status_line = std::format("{} 正在流式输出技术方案…", companion_profile(cut_speaker).name);
   }
 }
 
