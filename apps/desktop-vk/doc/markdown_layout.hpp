@@ -36,8 +36,12 @@ struct MarkdownStyle {
   bool code_line_numbers{true};
   bool collapse_long_code{true};
   bool upgraded_tables{true};
+  bool intelligent_ui{true};
+  bool smart_table_cells{true};
 
   Color canvas_bg{};
+  Color panel_bg{};
+  Color hover_bg{};
   Color text{};
   Color muted{};
   Color link{};
@@ -49,6 +53,16 @@ struct MarkdownStyle {
   Color checkbox_checked_bg{};
   Color checkbox_checked_fg{};
   Color checkbox_border{};
+  Color green{};
+  Color green_soft{};
+  Color blue{};
+  Color blue_soft{};
+  Color amber{};
+  Color amber_soft{};
+  Color red{};
+  Color red_soft{};
+  Color chart_hatch{};
+  std::array<Color, 8> chart_colors{};
   SyntaxPalette syntax{};
 
   /// Stable content hash of layout- and appearance-relevant style fields for BlockLayoutCache keys.
@@ -124,10 +138,13 @@ struct LaidDecor {
     dashed_line,
     triangle,
     arc,
+    rect_gradient,
+    rect_hatched,
+    ring,
   };
   Kind kind{Kind::rect};
   Rect rect{};
-  std::array<float, 6> aux{};  ///< Per-kind local payload (line/triangle coords, arc angles, dash lengths).
+  std::array<float, 6> aux{};  ///< Per-kind local payload (line/triangle coords, arc angles, dash/hatch params).
   float radius{0.0F};
   Color fill{};
   Color border{};
@@ -148,6 +165,17 @@ struct LaidAction {
     jump_footnote,
     copy_math,
     toggle_mermaid_source,
+    toggle_details,
+    toggle_task_item,
+    sort_table_col,
+    toggle_table_filter,
+    select_tab,
+    toggle_iui_source,
+    hover_tooltip,
+    iui_send_prompt,
+    iui_prefill_prompt,
+    iui_open_file,
+    iui_copy_text,
   };
   Kind kind{Kind::open_url};
   Rect rect{};
@@ -155,6 +183,9 @@ struct LaidAction {
   std::string label{};
   std::uint8_t scroll_group{0};
   bool hover_only{false};
+  std::uint32_t aux_index{0U};
+  Color hover_fill{};
+  bool primary{false};
 };
 
 struct LaidBlock {
@@ -166,6 +197,10 @@ struct LaidBlock {
   bool is_paragraph{false};
   bool is_streaming_code{false};
   std::string footnote_label{};      ///< Non-empty for FootnoteDef target blocks.
+  Rect table_filter_rect{};          ///< Non-empty when an interactive table filter input is open.
+  std::string table_filter_count{};  ///< Compact match ratio (e.g. "4 / 12") when table filter is active.
+  std::uint16_t active_tab{0U};      ///< Active tab index inside `ui:tabs` blocks.
+  Rect active_tab_rect{};            ///< Local rect of active tab header for paint-time underline spring glide.
   std::vector<LaidRun> runs{};
   std::vector<LaidMathGlyph> math_glyphs{};
   std::vector<LaidDecor> decor{};
@@ -182,6 +217,18 @@ struct DocLayout {
   float height{0.0F};
 };
 
+/// Per-block interactive UI state (code expand, Mermaid/IUI Source view, details, table sort/filter, tabs, tasks).
+struct BlockUiState {
+  bool expanded{false};
+  std::int16_t sort_col{-1};
+  std::int8_t sort_dir{0};  ///< 0 = natural order, +1 = ascending, -1 = descending.
+  bool filter_open{false};
+  std::string filter_query{};
+  std::uint16_t active_tab{0U};
+  std::uint64_t task_toggle_mask{0ULL};
+  bool operator==(const BlockUiState&) const = default;
+};
+
 /// Bounded O(1) LRU cache mapping individual Markdown blocks + layout context to immutable `LaidBlock` trees.
 class BlockLayoutCache {
 public:
@@ -191,6 +238,7 @@ public:
     std::uint64_t block_h1{0};
     std::uint64_t block_h2{0};
     std::uint64_t style_hash{0};
+    std::uint64_t state_hash{0};
     std::uint32_t width_half_px{0};
     std::uint32_t context_bits{0};
     bool operator==(const Key&) const noexcept = default;
@@ -200,6 +248,7 @@ public:
     [[nodiscard]] std::size_t operator()(const Key& k) const noexcept {
       std::uint64_t h = k.block_h1 ^ (k.block_h2 * 0x9E3779B97F4A7C15ULL);
       h ^= k.style_hash * 0xBF58476D1CE4E5B9ULL;
+      h ^= k.state_hash * 0x94D049BB133111EBULL;
       h ^= (static_cast<std::uint64_t>(k.width_half_px) << 32U) | k.context_bits;
       h ^= h >> 33U;
       h *= 0xFF51AFD7ED558CCDULL;
@@ -239,8 +288,10 @@ private:
 };
 
 struct LayoutOptions {
-  /// Optional predicate returning whether a collapsible code block at top-level index `idx` is expanded.
+  /// Optional predicate returning whether a collapsible code/Mermaid block at top-level index `idx` is expanded.
   std::function<bool(std::size_t)> is_code_expanded{};
+  /// Optional lookup returning full interactive UI state for top-level block `idx` (takes precedence when present).
+  std::function<const BlockUiState*(std::size_t)> block_ui_state{};
 };
 
 /// Pure value layout: builds a `DocLayout` from a parsed `Document`, caching per top-level block.
@@ -250,6 +301,12 @@ struct LayoutOptions {
                                         TextMeasurer& measurer,
                                         BlockLayoutCache& cache,
                                         const LayoutOptions& options = {});
+
+/// Pure helper: parse a numeric table cell (including currency, %, and SI units ns/us/ms/s, B/KB/MB/GB, k/M/B).
+[[nodiscard]] std::optional<double> parse_sortable_number(std::string_view text) noexcept;
+
+/// Pure helper: compare two table cell strings numerically when both parse as numbers, else case-insensitively.
+[[nodiscard]] int compare_table_cell_text(std::string_view a, std::string_view b) noexcept;
 
 /// Pure helper: true if >= 80% of non-empty cells in column `col` look numeric (digits, currency, %, units).
 [[nodiscard]] bool is_numeric_column(const Table& table, std::size_t col) noexcept;

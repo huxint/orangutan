@@ -101,6 +101,8 @@ struct Paragraph {
 
 struct CodeBlock {
   std::string language;
+  std::string meta;
+  std::string title;
   std::string code;
   std::vector<CodeLine> lines;
   bool closed{true};
@@ -150,8 +152,24 @@ struct MathBlock {
   bool operator==(const MathBlock&) const = default;
 };
 
-using BlockVariant =
-    std::variant<Heading, Paragraph, CodeBlock, Blockquote, List, Table, ThematicBreak, FootnoteDef, MathBlock>;
+struct DetailsBlock {
+  std::vector<InlineSpan> summary;
+  std::vector<BlockNode> blocks;
+  bool default_open{false};
+  bool closed{true};
+  bool operator==(const DetailsBlock&) const = default;
+};
+
+using BlockVariant = std::variant<Heading,
+                                  Paragraph,
+                                  CodeBlock,
+                                  Blockquote,
+                                  List,
+                                  Table,
+                                  ThematicBreak,
+                                  FootnoteDef,
+                                  MathBlock,
+                                  DetailsBlock>;
 
 /// Value-typed Markdown block AST node supporting std::visit and typed accessors.
 struct BlockNode {

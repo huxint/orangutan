@@ -125,7 +125,6 @@ constexpr auto HTML_BLOCK_WRAPPER_TAGS = std::to_array<std::string_view>({
     "article",
     "aside",
     "center",
-    "details",
     "div",
     "figcaption",
     "figure",
@@ -548,7 +547,11 @@ enum class LangId : std::uint8_t {
   if (lang == "sh" || lang == "bash" || lang == "zsh" || lang == "shell" || lang == "fish" || lang == "console") {
     return LangId::shell;
   }
-  if (lang == "json" || lang == "jsonc") {
+  if (lang == "json" || lang == "jsonc" || lang == "ui" || lang == "ui:metrics" || lang == "ui:chart" ||
+      lang == "ui:steps" || lang == "ui:cards" || lang == "ui:actions" || lang == "ui-metrics" ||
+      lang == "ui-chart" || lang == "ui-steps" || lang == "ui-cards" || lang == "ui-actions" ||
+      lang == "metrics" || lang == "kpi" || lang == "chart" || lang == "steps" || lang == "timeline" ||
+      lang == "cards" || lang == "compare" || lang == "actions" || lang == "choices") {
     return LangId::json;
   }
   if (lang == "yaml" || lang == "yml") {
@@ -2391,7 +2394,70 @@ struct FenceOpen {
   std::size_t length{0};
   std::size_t indent{0};
   std::string language;
+  std::string meta;
+  std::string title;
 };
+
+[[nodiscard]] std::string extract_code_block_title(std::string_view meta) {
+  const std::string_view trimmed = trim_spaces(meta);
+  if (trimmed.empty()) {
+    return {};
+  }
+
+  // Match explicit `title="..."`, `file="..."`, `path="..."`, or `filename="..."` (quoted or unquoted).
+  constexpr std::array<std::string_view, 4> kKeys = {"title=", "file=", "path=", "filename="};
+  for (std::size_t pos = 0U; pos < trimmed.size();) {
+    while (pos < trimmed.size() && is_ascii_space(trimmed[pos])) {
+      ++pos;
+    }
+    if (pos >= trimmed.size()) {
+      break;
+    }
+    const std::size_t tok_start = pos;
+    bool matched_key = false;
+    for (const std::string_view key : kKeys) {
+      if (trimmed.size() - pos > key.size() && to_lower_ascii(trimmed.substr(pos, key.size())) == key) {
+        pos += key.size();
+        if (pos < trimmed.size() && (trimmed[pos] == '"' || trimmed[pos] == '\'')) {
+          const char q = trimmed[pos++];
+          const std::size_t vstart = pos;
+          while (pos < trimmed.size() && trimmed[pos] != q) {
+            ++pos;
+          }
+          const std::string_view val = trim_spaces(trimmed.substr(vstart, pos - vstart));
+          if (!val.empty()) {
+            return std::string{val};
+          }
+          if (pos < trimmed.size() && trimmed[pos] == q) {
+            ++pos;
+          }
+        } else {
+          const std::size_t vstart = pos;
+          while (pos < trimmed.size() && !is_ascii_space(trimmed[pos])) {
+            ++pos;
+          }
+          const std::string_view val = trim_spaces(trimmed.substr(vstart, pos - vstart));
+          if (!val.empty()) {
+            return std::string{val};
+          }
+        }
+        matched_key = true;
+        break;
+      }
+    }
+    if (matched_key) {
+      continue;
+    }
+    while (pos < trimmed.size() && !is_ascii_space(trimmed[pos])) {
+      ++pos;
+    }
+    const std::string_view tok = trimmed.substr(tok_start, pos - tok_start);
+    if (!tok.contains('=') && (tok.contains('/') || tok.contains('.'))) {
+      return std::string{tok};
+    }
+  }
+  return {};
+}
 
 [[nodiscard]] std::optional<FenceOpen> match_fence_open(std::string_view line) {
   const std::size_t indent = count_leading_spaces(line);
@@ -2419,11 +2485,14 @@ struct FenceOpen {
   while (lang_end < info.size() && !is_ascii_space(info[lang_end])) {
     ++lang_end;
   }
+  const std::string_view meta = trim_spaces(info.substr(lang_end));
   return FenceOpen{
       .marker = marker,
       .length = len,
       .indent = indent,
       .language = std::string(info.substr(0, lang_end)),
+      .meta = std::string(meta),
+      .title = extract_code_block_title(meta),
   };
 }
 
@@ -3038,9 +3107,83 @@ struct MathBlockOpen {
   return std::nullopt;
 }
 
+struct DetailsOpenMatch {
+  bool default_open{false};
+  std::string_view remainder{};
+};
+
+[[nodiscard]] bool html_attrs_has_open(std::string_view attrs) {
+  std::size_t pos = 0U;
+  while (pos < attrs.size()) {
+    while (pos < attrs.size() && is_ascii_space(attrs[pos])) {
+      ++pos;
+    }
+    const std::size_t start = pos;
+    while (pos < attrs.size() && (is_ascii_alnum(attrs[pos]) || attrs[pos] == '-' || attrs[pos] == '_')) {
+      ++pos;
+    }
+    const std::string_view key = attrs.substr(start, pos - start);
+    if (key.empty()) {
+      if (pos < attrs.size()) {
+        ++pos;
+      }
+      continue;
+    }
+    if (to_lower_ascii(key) == "open") {
+      return true;
+    }
+    while (pos < attrs.size() && is_ascii_space(attrs[pos])) {
+      ++pos;
+    }
+    if (pos < attrs.size() && attrs[pos] == '=') {
+      ++pos;
+      while (pos < attrs.size() && is_ascii_space(attrs[pos])) {
+        ++pos;
+      }
+      if (pos < attrs.size() && (attrs[pos] == '"' || attrs[pos] == '\'')) {
+        const char q = attrs[pos++];
+        while (pos < attrs.size() && attrs[pos] != q) {
+          ++pos;
+        }
+        if (pos < attrs.size()) {
+          ++pos;
+        }
+      } else {
+        while (pos < attrs.size() && !is_ascii_space(attrs[pos])) {
+          ++pos;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+[[nodiscard]] std::optional<DetailsOpenMatch> match_details_open(std::string_view line) {
+  const std::size_t indent = count_leading_spaces(line);
+  if (indent > 3U) {
+    return std::nullopt;
+  }
+  const std::string_view trimmed = trim_spaces(strip_indent(line, indent));
+  const auto tag = match_html_tag(trimmed, 0U);
+  if (!tag.has_value() || tag->closing || tag->self_closing || tag->name != "details") {
+    return std::nullopt;
+  }
+  return DetailsOpenMatch{
+      .default_open = html_attrs_has_open(tag->attrs),
+      .remainder = trim_spaces(trimmed.substr(tag->end)),
+  };
+}
+
+[[nodiscard]] bool is_details_close_line(std::string_view line) {
+  const std::string_view trimmed = trim_spaces(line);
+  const auto tag = match_html_tag(trimmed, 0U);
+  return tag.has_value() && tag->closing && tag->name == "details" && trim_spaces(trimmed.substr(tag->end)).empty();
+}
+
 [[nodiscard]] bool starts_non_paragraph_block(const std::vector<std::string_view>& lines, std::size_t idx) {
   const std::string_view line = lines[idx];
   if (is_blank_line(line) || is_thematic_break(line) || is_html_hr_line(line) || is_pure_html_wrapper_line(line) ||
+      match_details_open(line).has_value() || is_details_close_line(line) ||
       match_atx_heading(line).has_value() || match_fence_open(line).has_value() ||
       match_math_block_open(line).has_value() || is_blockquote_line(line) || match_footnote_def(line).has_value()) {
     return true;
@@ -3157,6 +3300,148 @@ parse_blocks(const std::vector<std::string_view>& lines,
       emit_block(ThematicBreak{}, block_start, i);
       continue;
     }
+    // Collapsible <details [open]><summary>...</summary> ... </details> disclosure block.
+    if (depth < MAX_BLOCK_DEPTH) {
+      if (const auto dopen = match_details_open(lines[i]); dopen.has_value()) {
+        std::vector<std::string_view> inner_lines;
+        bool closed = false;
+        int nested = 1;
+
+        auto consume_line_tail = [&](std::string_view sv) -> bool {
+          if (sv.empty()) {
+            return false;
+          }
+          std::size_t cur = 0U;
+          while (cur < sv.size()) {
+            const std::size_t lt = sv.find('<', cur);
+            if (lt == std::string_view::npos) {
+              break;
+            }
+            if (const auto tag = match_html_tag(sv, lt); tag.has_value() && tag->name == "details") {
+              if (tag->closing) {
+                --nested;
+                if (nested == 0) {
+                  const std::string_view before = trim_spaces(sv.substr(0U, lt));
+                  if (!before.empty()) {
+                    inner_lines.push_back(before);
+                  }
+                  closed = true;
+                  return true;
+                }
+              } else if (!tag->self_closing) {
+                ++nested;
+              }
+              cur = tag->end;
+              continue;
+            }
+            cur = lt + 1U;
+          }
+          inner_lines.push_back(sv);
+          return false;
+        };
+
+        ++i;
+        if (!dopen->remainder.empty()) {
+          consume_line_tail(dopen->remainder);
+        }
+        while (!closed && i < lines.size()) {
+          consume_line_tail(lines[i]);
+          ++i;
+        }
+
+        // Extract optional leading <summary>...</summary> from inner_lines.
+        std::vector<InlineSpan> summary_spans;
+        std::vector<std::string_view> body_lines;
+        bool found_summary = false;
+        bool in_summary = false;
+        std::string summary_raw;
+
+        for (std::size_t li = 0U; li < inner_lines.size(); ++li) {
+          const std::string_view ln = inner_lines[li];
+          if (!found_summary && !in_summary) {
+            if (is_blank_line(ln)) {
+              continue;
+            }
+            const std::string_view tr = trim_spaces(ln);
+            if (const auto stag = match_html_tag(tr, 0U);
+                stag.has_value() && !stag->closing && !stag->self_closing && stag->name == "summary") {
+              const std::string_view after = tr.substr(stag->end);
+              if (const auto cspan = find_matching_html_close(after, 0U, "summary"); cspan.has_value()) {
+                summary_raw = std::string(trim_spaces(after.substr(0U, cspan->start)));
+                found_summary = true;
+                const std::string_view tail = trim_spaces(after.substr(cspan->end));
+                if (!tail.empty()) {
+                  body_lines.push_back(tail);
+                }
+              } else {
+                summary_raw = std::string(trim_spaces(after));
+                in_summary = true;
+              }
+              continue;
+            }
+            found_summary = true;
+            body_lines.push_back(ln);
+          } else if (in_summary) {
+            if (const auto cspan = find_matching_html_close(ln, 0U, "summary"); cspan.has_value()) {
+              const std::string_view pre = trim_spaces(ln.substr(0U, cspan->start));
+              if (!pre.empty()) {
+                if (!summary_raw.empty()) {
+                  summary_raw.push_back(' ');
+                }
+                summary_raw.append(pre);
+              }
+              in_summary = false;
+              found_summary = true;
+              const std::string_view tail = trim_spaces(ln.substr(cspan->end));
+              if (!tail.empty()) {
+                body_lines.push_back(tail);
+              }
+            } else {
+              const std::string_view piece = trim_spaces(ln);
+              if (!piece.empty()) {
+                if (!summary_raw.empty()) {
+                  summary_raw.push_back(' ');
+                }
+                summary_raw.append(piece);
+              }
+            }
+          } else {
+            body_lines.push_back(ln);
+          }
+        }
+
+        const bool is_final = streaming_tail && is_all_blank_from(lines, i);
+        if (!summary_raw.empty()) {
+          summary_spans = parse_inlines_opts(summary_raw, is_final && body_lines.empty());
+        }
+        std::vector<BlockNode> body_blocks = parse_blocks(body_lines, {}, depth + 1, is_final);
+
+        if (closed && body_blocks.empty()) {
+          // Closed <details> whose body contained only stripped HTML banners collapses cleanly to its summary.
+          if (!is_whitespace_only_spans(summary_spans)) {
+            emit_block(Paragraph{.spans = std::move(summary_spans)}, block_start, i);
+          }
+        } else {
+          if (is_whitespace_only_spans(summary_spans)) {
+            summary_spans = {InlineSpan{.kind = InlineKind::text, .text = "Details", .url = {}}};
+          }
+          emit_block(DetailsBlock{
+                         .summary = std::move(summary_spans),
+                         .blocks = std::move(body_blocks),
+                         .default_open = dopen->default_open,
+                         .closed = closed,
+                     },
+                     block_start,
+                     i);
+        }
+        continue;
+      }
+    }
+    if (is_details_close_line(lines[i])) {
+      ++i;
+      continue;
+    }
+
     if (is_pure_html_wrapper_line(lines[i])) {
       ++i;
       continue;
@@ -3186,6 +3471,8 @@ parse_blocks(const std::vector<std::string_view>& lines,
       } else {
         CodeBlock cb{
             .language = fence->language,
+            .meta = fence->meta,
+            .title = fence->title,
             .code = std::move(code),
             .lines = {},
             .closed = closed,
@@ -3565,6 +3852,14 @@ void append_blocks_plain_text(std::span<const BlockNode> blocks, std::string& ou
             append_blocks_plain_text(node.blocks, out);
           } else if constexpr (std::is_same_v<T, MathBlock>) {
             out.append(node.tex);
+          } else if constexpr (std::is_same_v<T, DetailsBlock>) {
+            out.append(plain_text(node.summary));
+            if (!node.blocks.empty()) {
+              if (!out.empty() && out.back() != '\n') {
+                out.push_back('\n');
+              }
+              append_blocks_plain_text(node.blocks, out);
+            }
           }
         },
         blocks[idx].value);

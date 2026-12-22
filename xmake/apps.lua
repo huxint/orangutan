@@ -35,6 +35,8 @@ target("desktop-vk-core")
         path.join(vk_root, "doc/math_layout.cpp"),
         path.join(vk_root, "doc/mermaid_ast.cpp"),
         path.join(vk_root, "doc/mermaid_layout.cpp"),
+        path.join(vk_root, "doc/iui_ast.cpp"),
+        path.join(vk_root, "doc/iui_layout.cpp"),
         path.join(vk_root, "doc/markdown_ast.cpp"),
         path.join(vk_root, "doc/markdown_layout.cpp"),
         path.join(vk_root, "model/companion.cpp"),
