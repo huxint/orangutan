@@ -24,10 +24,13 @@
 #include <oran/core/turn_id.hpp>
 #include <oran/storage/pool.hpp>
 
+#include "doc/iui_ast.hpp"
+#include "doc/markdown_ast.hpp"
 #include "model/agent_bridge.hpp"
 #include "model/agent_bridge_internal.hpp"
 #include "model/desktop_store.hpp"
 #include "reminders.hpp"
+#include "text/text_shaping.hpp"
 
 namespace {
 
@@ -87,7 +90,8 @@ struct BridgeWatcher {
 
 }  // namespace
 
-TEST_CASE("DesktopStore coexists with ReminderStore and persists conversations, messages, agents, threads, routines, and usage",
+TEST_CASE("DesktopStore coexists with ReminderStore and persists conversations, messages, agents, threads, routines, "
+          "and usage",
           "[unit][desktop-model][sqlite]") {
   TempDir tmp{"desktop-store"};
   async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 2}};
@@ -200,9 +204,8 @@ TEST_CASE("DesktopStore coexists with ReminderStore and persists conversations, 
       },
   };
   REQUIRE(run(store.save_conversation_messages("conv-a", msgs_a)).has_value());
-  REQUIRE(run(store.save_conversation_messages(
-                  "conv-b",
-                  {ChatMessage{.id = "mb-1", .is_user = true, .text = "hi channel"}}))
+  REQUIRE(run(store.save_conversation_messages("conv-b",
+                                               {ChatMessage{.id = "mb-1", .is_user = true, .text = "hi channel"}}))
               .has_value());
 
   auto convs = run(store.list_conversations());
@@ -291,11 +294,15 @@ TEST_CASE("DesktopStore coexists with ReminderStore and persists conversations, 
   REQUIRE_FALSE((*routines)[0].enabled);
 
   // Usage events filter strictly by since_ms.
-  REQUIRE(run(store.insert_usage_event(UsageEventRecord{
-                  .timestamp_ms = 1000LL, .companion = CompanionId::oran, .tokens = 100U, .cost_usd = 0.01}))
+  REQUIRE(run(store.insert_usage_event(UsageEventRecord{.timestamp_ms = 1000LL,
+                                                        .companion = CompanionId::oran,
+                                                        .tokens = 100U,
+                                                        .cost_usd = 0.01}))
               .has_value());
-  REQUIRE(run(store.insert_usage_event(UsageEventRecord{
-                  .timestamp_ms = 9000LL, .companion = CompanionId::scout, .tokens = 500U, .cost_usd = 0.05}))
+  REQUIRE(run(store.insert_usage_event(UsageEventRecord{.timestamp_ms = 9000LL,
+                                                        .companion = CompanionId::scout,
+                                                        .tokens = 500U,
+                                                        .cost_usd = 0.05}))
               .has_value());
   auto recent_usage = run(store.list_usage_events(5000LL));
   REQUIRE(recent_usage.has_value());
@@ -383,7 +390,10 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
     REQUIRE_FALSE(channel_id.empty());
 
     // Update Fern's per-agent config (persisted to desktop_agents).
-    bridge.update_agent_config(CompanionId::fern, "claude-opus-4-6", ReasoningEffort::xhigh, "Keep shaders branch-lean.");
+    bridge.update_agent_config(CompanionId::fern,
+                               "claude-opus-4-6",
+                               ReasoningEffort::xhigh,
+                               "Keep shaders branch-lean.");
 
     // Add and then edit a Memory note (moving scope from personal -> shared).
     bridge.add_memory_note("Design Rule", "Keep generous whitespace.", "personal");
@@ -401,7 +411,8 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
     const std::string thread_id = bridge.snapshot()->coding_threads.front().id;
     REQUIRE(bridge.run_coding_thread(thread_id));
     REQUIRE(watcher.wait_until(bridge, [&](const AgentSnapshot& s) {
-      if (s.busy) return false;
+      if (s.busy)
+        return false;
       const auto it = std::ranges::find(s.coding_threads, thread_id, &CodingThreadView::id);
       return it != s.coding_threads.end() && it->status == CodingThreadStatus::settled && !it->detail_markdown.empty();
     }));
@@ -429,8 +440,8 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
         err));
 
     REQUIRE(watcher.wait_until(bridge, [&](const AgentSnapshot& s) {
-      const bool has_conv = std::ranges::any_of(s.conversations,
-                                                [&](const ConversationSummary& c) { return c.id == custom_conv_id; });
+      const bool has_conv =
+          std::ranges::any_of(s.conversations, [&](const ConversationSummary& c) { return c.id == custom_conv_id; });
       const bool has_note = !s.notes.empty();
       const bool has_routine = !s.routines.empty();
       return has_conv && has_note && has_routine;
@@ -556,4 +567,275 @@ TEST_CASE("extract_file_diff_excerpt and companion_for_team_member project real 
   const CompanionId spec_a = bridge_detail::companion_for_team_member("shader-auditor", CompanionId::oran);
   const CompanionId spec_b = bridge_detail::companion_for_team_member("shader-auditor", CompanionId::oran);
   REQUIRE(spec_a == spec_b);
+}
+
+TEST_CASE("kDesktopIntelligentUiGuidance documents all six canonical ui:* blocks with editorial restraint",
+          "[unit][desktop-model][prompt]") {
+  const std::string_view guidance = bridge_detail::kDesktopIntelligentUiGuidance;
+  REQUIRE_FALSE(guidance.empty());
+  REQUIRE(guidance.contains("ui:metrics"));
+  REQUIRE(guidance.contains("ui:chart"));
+  REQUIRE(guidance.contains("ui:tabs"));
+  REQUIRE(guidance.contains("ui:steps"));
+  REQUIRE(guidance.contains("ui:cards"));
+  REQUIRE(guidance.contains("ui:actions"));
+  REQUIRE(guidance.contains("bar|hbar|line|area|donut"));
+  REQUIRE(guidance.contains("send|prefill|open_file|copy|open_url"));
+  REQUIRE(guidance.contains("Editorial restraint"));
+  REQUIRE(guidance.contains("never fabricate"));
+  REQUIRE(guidance.contains("<details><summary>"));
+}
+
+TEST_CASE("Showcase room-iui covers all six ui:* kinds, implicit upgrades, and lossless apply_showcase_stream_cut",
+          "[unit][desktop-model][showcase]") {
+  AgentBridge bridge;
+  bridge.seed_showcase_state();
+
+  const auto snap0 = bridge.snapshot();
+  const auto room_it = std::ranges::find(snap0->conversations, std::string{"room-iui"}, &ConversationSummary::id);
+  REQUIRE(room_it != snap0->conversations.end());
+  REQUIRE(room_it->title == "Intelligent UI Lab");
+  REQUIRE(room_it->pinned);
+  REQUIRE(room_it->kind == ConversationKind::pinned);
+
+  bridge.select_conversation("room-iui");
+  const auto snap_iui = bridge.snapshot();
+  REQUIRE(snap_iui->active_conversation_id == "room-iui");
+  REQUIRE(snap_iui->messages.size() >= 2U);
+  REQUIRE(snap_iui->active_session_context.valid);
+  REQUIRE_FALSE(snap_iui->recalled_notes.empty());
+  REQUIRE_FALSE(snap_iui->touched_files.empty());
+
+  const ChatMessage& briefing = snap_iui->messages.back();
+  REQUIRE(briefing.id == "iui-fern-1");
+  REQUIRE_FALSE(briefing.is_user);
+  REQUIRE_FALSE(briefing.text.empty());
+
+  const md::Document doc = md::parse(briefing.text);
+  std::unordered_set<iui::IuiKind> seen_iui_kinds;
+  std::unordered_set<iui::ChartKind> seen_chart_kinds;
+  bool has_filterable_table = false;
+  bool has_task_list = false;
+  bool has_details = false;
+  bool has_titled_diff = false;
+  bool has_footnote_def = false;
+
+  for (const md::BlockNode& bn : doc.blocks) {
+    if (const auto* cb = bn.as<md::CodeBlock>()) {
+      if (iui::is_iui_fence_language(cb->language)) {
+        const iui::IuiBlock parsed = iui::parse_iui(cb->language, cb->code);
+        REQUIRE(parsed.valid());
+        seen_iui_kinds.insert(parsed.kind);
+        if (const auto* ch = std::get_if<iui::ChartBlock>(&parsed.data)) {
+          seen_chart_kinds.insert(ch->chart_kind);
+        }
+      } else if (cb->language == "diff" && !cb->title.empty()) {
+        has_titled_diff = true;
+      }
+    } else if (const auto* tbl = bn.as<md::Table>()) {
+      if (tbl->rows.size() >= 6U) {
+        has_filterable_table = true;
+      }
+    } else if (const auto* lst = bn.as<md::List>()) {
+      const auto task_items =
+          std::ranges::count_if(lst->items, [](const md::ListItem& it) { return it.checked.has_value(); });
+      if (task_items >= 2) {
+        has_task_list = true;
+      }
+    } else if (bn.is<md::DetailsBlock>()) {
+      has_details = true;
+    } else if (bn.is<md::FootnoteDef>()) {
+      has_footnote_def = true;
+    }
+  }
+
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::metrics));
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::chart));
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::tabs));
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::steps));
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::cards));
+  REQUIRE(seen_iui_kinds.contains(iui::IuiKind::actions));
+  REQUIRE(seen_chart_kinds.contains(iui::ChartKind::bar));
+  REQUIRE(seen_chart_kinds.contains(iui::ChartKind::area));
+  REQUIRE(seen_chart_kinds.contains(iui::ChartKind::donut));
+  REQUIRE(has_filterable_table);
+  REQUIRE(has_task_list);
+  REQUIRE(has_details);
+  REQUIRE(has_titled_diff);
+  REQUIRE(has_footnote_def);
+
+  // apply_showcase_stream_cut truncates active conversation ("room-iui") cleanly on UTF-8 boundaries and restores
+  // at 1.0F.
+  const std::string full_text = briefing.text;
+
+  auto is_valid_utf8 = [](std::string_view sv) noexcept {
+    std::size_t pos = 0U;
+    while (pos < sv.size()) {
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      if (len == 0U || pos + len > sv.size()) {
+        return false;
+      }
+      pos += len;
+    }
+    return true;
+  };
+
+  bridge.apply_showcase_stream_cut(0.35F);
+  const auto snap_cut1 = bridge.snapshot();
+  REQUIRE(snap_cut1->active_conversation_id == "room-iui");
+  REQUIRE(snap_cut1->busy);
+  REQUIRE(snap_cut1->messages.back().id == "iui-fern-1");
+  REQUIRE(snap_cut1->messages.back().streaming);
+  const std::string cut1_text = snap_cut1->messages.back().text;
+  REQUIRE_FALSE(cut1_text.empty());
+  REQUIRE(cut1_text.size() < full_text.size());
+  REQUIRE(full_text.starts_with(cut1_text));
+  REQUIRE(is_valid_utf8(cut1_text));
+
+  bridge.apply_showcase_stream_cut(0.68F);
+  const auto snap_cut2 = bridge.snapshot();
+  const std::string cut2_text = snap_cut2->messages.back().text;
+  REQUIRE(cut2_text.size() > cut1_text.size());
+  REQUIRE(cut2_text.size() < full_text.size());
+  REQUIRE(full_text.starts_with(cut2_text));
+  REQUIRE(is_valid_utf8(cut2_text));
+
+  bridge.apply_showcase_stream_cut(1.0F);
+  const auto snap_restored = bridge.snapshot();
+  REQUIRE(snap_restored->messages.back().id == "iui-fern-1");
+  REQUIRE(snap_restored->messages.back().text == full_text);
+}
+
+TEST_CASE("DesktopStore upsert_message and upsert_messages persist incrementally without erasing siblings",
+          "[unit][desktop-model][sqlite]") {
+  TempDir tmp{"desktop-store-incremental"};
+  const std::string db_path = (tmp.path / "personal.db").string();
+
+  // Phase 1: open DB, seed two conversations, and perform single & batch incremental upserts.
+  {
+    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 2}};
+    REQUIRE(rt.start().has_value());
+
+    auto pool = storage::Pool::open(rt.cpu_executor(),
+                                    storage::PoolOptions{
+                                        .path = db_path,
+                                        .reader_count = 1,
+                                        .statement_cache_capacity = 32,
+                                    });
+    REQUIRE(pool.has_value());
+
+    DesktopStore store{*pool};
+    auto run = [&rt](auto awaitable) {
+      return asio::co_spawn(rt.cpu_executor(), std::move(awaitable), asio::use_future).get();
+    };
+
+    REQUIRE(run(store.migrate()).has_value());
+    const std::string sid_a = core::format_turn_id_hex(*core::generate_turn_id());
+    const std::string sid_b = core::format_turn_id_hex(*core::generate_turn_id());
+    REQUIRE(run(store.upsert_conversation(ConversationSummary{.id = "conv-inc", .session_id = sid_a, .title = "Inc"},
+                                          1000LL))
+                .has_value());
+    REQUIRE(run(store.upsert_conversation(ConversationSummary{.id = "conv-sib", .session_id = sid_b, .title = "Sib"},
+                                          1000LL))
+                .has_value());
+
+    REQUIRE(run(store.save_conversation_messages("conv-inc",
+                                                 {
+                                                     ChatMessage{.id = "m-0", .is_user = true, .text = "initial 0"},
+                                                     ChatMessage{.id = "m-1", .is_user = false, .text = "initial 1"},
+                                                     ChatMessage{.id = "m-2", .is_user = false, .text = "initial 2"},
+                                                 }))
+                .has_value());
+    REQUIRE(run(store.save_conversation_messages(
+                    "conv-sib",
+                    {ChatMessage{.id = "sib-0", .is_user = true, .text = "sibling stays intact"}}))
+                .has_value());
+
+    // Single-row in-place upsert on seq 1 updates only row 1 and normalizes streaming=true -> false.
+    REQUIRE(run(store.upsert_message(
+                    "conv-inc",
+                    1U,
+                    ChatMessage{
+                        .id = "m-1",
+                        .is_user = false,
+                        .text = "updated 1",
+                        .streaming = true,
+                        .reactions = {MessageReaction{.key = "sparkles", .count = 2U, .user_reacted = true}},
+                    }))
+                .has_value());
+
+    auto after_single = run(store.load_all_messages());
+    REQUIRE(after_single.has_value());
+    REQUIRE(after_single->at("conv-inc").size() == 3U);
+    REQUIRE(after_single->at("conv-inc")[0].text == "initial 0");
+    REQUIRE(after_single->at("conv-inc")[1].text == "updated 1");
+    REQUIRE_FALSE(after_single->at("conv-inc")[1].streaming);
+    REQUIRE(after_single->at("conv-inc")[1].reactions.size() == 1U);
+    REQUIRE(after_single->at("conv-inc")[1].reactions[0].key == "sparkles");
+    REQUIRE(after_single->at("conv-inc")[2].text == "initial 2");
+    REQUIRE(after_single->at("conv-sib").size() == 1U);
+    REQUIRE(after_single->at("conv-sib")[0].text == "sibling stays intact");
+
+    // Append seq 3 via upsert_message without touching seqs 0..2.
+    REQUIRE(run(store.upsert_message("conv-inc", 3U, ChatMessage{.id = "m-3", .is_user = true, .text = "appended 3"}))
+                .has_value());
+
+    // Batch upsert updates seq 0 & seq 2 and appends seq 4 in one transaction while leaving seq 1 & seq 3 untouched.
+    REQUIRE(run(store.upsert_messages(
+                    "conv-inc",
+                    {
+                        IndexedChatMessage{.seq = 0U,
+                                           .message = ChatMessage{.id = "m-0", .is_user = true, .text = "batch 0"}},
+                        IndexedChatMessage{.seq = 2U,
+                                           .message = ChatMessage{.id = "m-2", .is_user = false, .text = "batch 2"}},
+                        IndexedChatMessage{.seq = 4U,
+                                           .message = ChatMessage{.id = "m-4", .is_user = false, .text = "batch 4"}},
+                    }))
+                .has_value());
+
+    // Empty batch is a clean no-op.
+    REQUIRE(run(store.upsert_messages("conv-inc", {})).has_value());
+
+    REQUIRE(rt.stop_and_join().has_value());
+  }
+
+  // Phase 2: reopen SQLite pool from disk and verify every incremental write survived reload.
+  {
+    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
+    REQUIRE(rt.start().has_value());
+
+    auto pool = storage::Pool::open(rt.cpu_executor(),
+                                    storage::PoolOptions{
+                                        .path = db_path,
+                                        .reader_count = 1,
+                                        .statement_cache_capacity = 16,
+                                    });
+    REQUIRE(pool.has_value());
+
+    DesktopStore store{*pool};
+    auto loaded = asio::co_spawn(rt.cpu_executor(), store.load_all_messages(), asio::use_future).get();
+    REQUIRE(loaded.has_value());
+
+    const auto& inc = loaded->at("conv-inc");
+    REQUIRE(inc.size() == 5U);
+    REQUIRE(inc[0].id == "m-0");
+    REQUIRE(inc[0].text == "batch 0");
+    REQUIRE(inc[1].id == "m-1");
+    REQUIRE(inc[1].text == "updated 1");
+    REQUIRE(inc[1].reactions.size() == 1U);
+    REQUIRE(inc[2].id == "m-2");
+    REQUIRE(inc[2].text == "batch 2");
+    REQUIRE(inc[3].id == "m-3");
+    REQUIRE(inc[3].text == "appended 3");
+    REQUIRE(inc[4].id == "m-4");
+    REQUIRE(inc[4].text == "batch 4");
+
+    const auto& sib = loaded->at("conv-sib");
+    REQUIRE(sib.size() == 1U);
+    REQUIRE(sib[0].id == "sib-0");
+    REQUIRE(sib[0].text == "sibling stays intact");
+
+    REQUIRE(rt.stop_and_join().has_value());
+  }
 }

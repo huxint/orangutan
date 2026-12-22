@@ -16,6 +16,8 @@
 
 #include <catch2/catch_all.hpp>
 
+#include "doc/iui_ast.hpp"
+#include "doc/iui_layout.hpp"
 #include "doc/markdown_ast.hpp"
 #include "doc/markdown_layout.hpp"
 #include "doc/math_ast.hpp"
@@ -33,6 +35,7 @@
 #include "ui/stream_reveal.hpp"
 #include "ui/text_editor.hpp"
 
+namespace iui = orangutan::vkui::iui;
 namespace md = orangutan::vkui::md;
 using orangutan::vkui::ByteRange;
 using orangutan::vkui::LineCol;
@@ -1004,6 +1007,95 @@ TEST_CASE("TextEditor empty-buffer boundary safety, multiline Shift selection, a
   }
 }
 
+TEST_CASE("TextEditor text_gen increments on mutations and stays constant on cursor movement",
+          "[unit][desktop-core][text-editor]") {
+  TextEditor ed;
+  std::uint64_t g = ed.text_gen();
+  REQUIRE(g > 0U);
+
+  ed.insert_text("alpha");
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  ed.paste(" beta");
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  REQUIRE(ed.insert_newline());
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  ed.insert_text("gamma");
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  // Populate wrap cache and verify cursor/selection navigation never bumps text_gen or invalidates cache.
+  std::vector<TextEditor::CachedWrappedLine> cached{
+      TextEditor::CachedWrappedLine{.text = "alpha beta", .byte_start = 0U, .byte_end = 10U, .width = 80.0F},
+  };
+  static_cast<void>(ed.store_wrap_cache(false, 240.0F, 14.0F, 1.0F, std::move(cached)));
+  REQUIRE(ed.cached_wrap(false, 240.0F, 14.0F, 1.0F) != nullptr);
+
+  ed.move_left();
+  ed.move_right();
+  ed.move_word_left();
+  ed.move_word_right();
+  ed.move_home();
+  ed.move_end();
+  ed.move_up();
+  ed.move_down();
+  ed.move_doc_start();
+  ed.move_doc_end();
+  ed.select_all();
+  ed.clear_selection();
+  ed.set_cursor(3U);
+  ed.set_selection(1U, 4U);
+  ed.click_at(2U);
+  ed.drag_to(5U);
+  REQUIRE(ed.text_gen() == g);
+  REQUIRE(ed.cached_wrap(false, 240.0F, 14.0F, 1.0F) != nullptr);
+
+  // Erase operations bump text_gen and invalidate cached_wrap.
+  REQUIRE(ed.delete_selection());
+  REQUIRE(ed.text_gen() > g);
+  REQUIRE(ed.cached_wrap(false, 240.0F, 14.0F, 1.0F) == nullptr);
+  g = ed.text_gen();
+
+  REQUIRE(ed.backspace());
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  REQUIRE(ed.delete_forward());
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  // Undo and redo both increment text_gen monotonically.
+  REQUIRE(ed.undo());
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  REQUIRE(ed.redo());
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  // IME composition changes increment text_gen; setting identical preedit is a no-op.
+  ed.set_composition("ni");
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+  ed.set_composition("ni");
+  REQUIRE(ed.text_gen() == g);
+  ed.clear_composition();
+  REQUIRE(ed.text_gen() > g);
+  g = ed.text_gen();
+
+  // No-op set_text with identical content keeps text_gen constant; different content increments it.
+  const std::string same{ed.text()};
+  ed.set_text(same, false);
+  REQUIRE(ed.text_gen() == g);
+  ed.set_text("replaced", false);
+  REQUIRE(ed.text_gen() > g);
+}
+
 // ===========================================================================
 // Parallel Run Visualization & CodingThread Trace tests
 // ===========================================================================
@@ -1768,7 +1860,8 @@ TEST_CASE("shaped_caret_x and shaped_hit_test_x respect UTF-8 clusters and gaps"
 TEST_CASE("Markdown AST parses setext headings, GFM alerts, footnotes, and streaming inline closure",
           "[unit][desktop-core][markdown]") {
   SECTION("setext headings === and --- without breaking thematic breaks or lists") {
-    const md::Document doc = md::parse("Main Title\n===\n\nSection Two\n---\n\nParagraph\n\n---\n\nText\n- list item\n");
+    const md::Document doc =
+        md::parse("Main Title\n===\n\nSection Two\n---\n\nParagraph\n\n---\n\nText\n- list item\n");
     REQUIRE(doc.blocks.size() == 6U);
     REQUIRE(doc.blocks[0].is<md::Heading>());
     REQUIRE(doc.blocks[0].as<md::Heading>()->level == 1);
@@ -1851,11 +1944,13 @@ TEST_CASE("Markdown AST extracts inline and display math safely while protecting
           "[unit][desktop-core][markdown][math]") {
   SECTION("Pandoc single-dollar rules protect currency and escaped dollars while allowing real inline math") {
     const auto currency = md::parse_inlines("Price is $5 and $10, or $5.00 to $10.00.");
-    REQUIRE(std::ranges::none_of(currency, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
+    REQUIRE(
+        std::ranges::none_of(currency, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
     REQUIRE(md::plain_text(currency) == "Price is $5 and $10, or $5.00 to $10.00.");
 
     const auto escaped = md::parse_inlines("Literal \\$x\\$ not math.");
-    REQUIRE(std::ranges::none_of(escaped, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
+    REQUIRE(
+        std::ranges::none_of(escaped, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
     REQUIRE(md::plain_text(escaped) == "Literal $x$ not math.");
 
     // Currency followed by valid inline math on the same line must still parse the math and ignore underscores inside.
@@ -1891,16 +1986,15 @@ TEST_CASE("Markdown AST extracts inline and display math safely while protecting
   }
 
   SECTION("Display math supports $$, \\[...\\], and fenced math blocks while distinguishing inline $$") {
-    const md::Document doc = md::parse(
-        "$$E = mc^2$$\n\n"
-        "$$\n"
-        "a^2 + b^2 = c^2\n"
-        "$$\n\n"
-        "\\[\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}\\]\n\n"
-        "```math\n"
-        "\\det(A - \\lambda I) = 0\n"
-        "```\n\n"
-        "$$x+1$$ stays inline when followed by prose.\n");
+    const md::Document doc = md::parse("$$E = mc^2$$\n\n"
+                                       "$$\n"
+                                       "a^2 + b^2 = c^2\n"
+                                       "$$\n\n"
+                                       "\\[\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}\\]\n\n"
+                                       "```math\n"
+                                       "\\det(A - \\lambda I) = 0\n"
+                                       "```\n\n"
+                                       "$$x+1$$ stays inline when followed by prose.\n");
     REQUIRE(doc.blocks.size() == 5U);
     for (std::size_t i = 0; i < 4U; ++i) {
       const auto* mb = doc.blocks[i].as<md::MathBlock>();
@@ -1924,9 +2018,8 @@ TEST_CASE("Markdown AST extracts inline and display math safely while protecting
     REQUIRE(inline_open.blocks.size() == 1U);
     const auto* p = inline_open.blocks[0].as<md::Paragraph>();
     REQUIRE(p != nullptr);
-    REQUIRE(std::ranges::none_of(p->spans, [](const md::InlineSpan& s) {
-      return s.kind == md::InlineKind::math_inline;
-    }));
+    REQUIRE(
+        std::ranges::none_of(p->spans, [](const md::InlineSpan& s) { return s.kind == md::InlineKind::math_inline; }));
     REQUIRE(md::plain_text(p->spans) == "Partial $x + \\frac{1");
 
     const md::Document block_open = md::parse("Intro\n$$\n\\sum_{i=1}^n", {.streaming = true});
@@ -1946,38 +2039,37 @@ TEST_CASE("Markdown AST extracts inline and display math safely while protecting
 
 TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary across rich documents",
           "[unit][desktop-core][markdown][streaming]") {
-  const std::string corpus =
-      "# Release Summary\n\n"
-      "Setext Heading\n"
-      "===\n\n"
-      "Intro with **bold**, `inline_code`, and footnote[^1].\n\n"
-      "> [!IMPORTANT]\n"
-      "> 已接入 `personal.db`，支持增量解析与实时流式渲染。\n\n"
-      "| Metric | Before | After |\n"
-      "| :--- | ---: | ---: |\n"
-      "| Idle CPU | 28.4% | 0.2% |\n"
-      "| Frame p95 | 14.2ms | 1.8ms |\n\n"
-      "- [x] Incremental AST reuse\n"
-      "- [ ] LayoutTree block cache\n"
-      "  - Nested bullet\n\n"
-      "```cpp\n"
-      "auto doc = md::parse_appended(prev, text, {.streaming = true});\n"
-      "```\n\n"
-      "Subheading\n"
-      "---\n\n"
-      "Final paragraph with [link](https://oran.dev) and ~~strike~~.\n\n"
-      "Inline math $x_1 + x_2 = \\alpha$ and \\(\\beta^2\\), plus $5 and $10 currency.\n\n"
-      "$$E = mc^2$$\n\n"
-      "$$\n"
-      "\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n"
-      "$$\n\n"
-      "\\[\n"
-      "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n"
-      "\\]\n\n"
-      "```math\n"
-      "A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n"
-      "```\n\n"
-      "[^1]: Benchmarked on 1440x900 release build.\n";
+  const std::string corpus = "# Release Summary\n\n"
+                             "Setext Heading\n"
+                             "===\n\n"
+                             "Intro with **bold**, `inline_code`, and footnote[^1].\n\n"
+                             "> [!IMPORTANT]\n"
+                             "> 已接入 `personal.db`，支持增量解析与实时流式渲染。\n\n"
+                             "| Metric | Before | After |\n"
+                             "| :--- | ---: | ---: |\n"
+                             "| Idle CPU | 28.4% | 0.2% |\n"
+                             "| Frame p95 | 14.2ms | 1.8ms |\n\n"
+                             "- [x] Incremental AST reuse\n"
+                             "- [ ] LayoutTree block cache\n"
+                             "  - Nested bullet\n\n"
+                             "```cpp\n"
+                             "auto doc = md::parse_appended(prev, text, {.streaming = true});\n"
+                             "```\n\n"
+                             "Subheading\n"
+                             "---\n\n"
+                             "Final paragraph with [link](https://oran.dev) and ~~strike~~.\n\n"
+                             "Inline math $x_1 + x_2 = \\alpha$ and \\(\\beta^2\\), plus $5 and $10 currency.\n\n"
+                             "$$E = mc^2$$\n\n"
+                             "$$\n"
+                             "\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n"
+                             "$$\n\n"
+                             "\\[\n"
+                             "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n"
+                             "\\]\n\n"
+                             "```math\n"
+                             "A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n"
+                             "```\n\n"
+                             "[^1]: Benchmarked on 1440x900 release build.\n";
 
   // Collect every valid UTF-8 codepoint boundary in `corpus`.
   std::vector<std::size_t> boundaries;
@@ -2176,12 +2268,10 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
       return d.kind == md::LaidDecor::Kind::rect;
     });
     REQUIRE(surface_count == 3);
-    REQUIRE(std::ranges::all_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.border_w == 0.0F;
-    }));
-    REQUIRE(std::ranges::none_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::divider;
-    }));
+    REQUIRE(
+        std::ranges::all_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) { return d.border_w == 0.0F; }));
+    REQUIRE(std::ranges::none_of(diff_layout.blocks[0]->decor,
+                                 [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::divider; }));
     REQUIRE_FALSE(std::ranges::any_of(diff_layout.blocks[0]->decor, [](const md::LaidDecor& d) {
       return d.kind == md::LaidDecor::Kind::rect && d.rect.w > 0.0F && d.rect.w < 6.0F;
     }));
@@ -2229,12 +2319,10 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     // numeric column 1.
     const auto& tbl_blk = *laid.blocks[4];
     REQUIRE(tbl_blk.width == Catch::Approx(420.0F).margin(1.0F));
-    REQUIRE(std::ranges::none_of(tbl_blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::rect;
-    }));
-    REQUIRE(std::ranges::count_if(tbl_blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::divider;
-    }) == 3);
+    REQUIRE(std::ranges::none_of(tbl_blk.decor,
+                                 [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::rect; }));
+    REQUIRE(std::ranges::count_if(tbl_blk.decor,
+                                  [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::divider; }) == 3);
     REQUIRE(tbl_blk.decor.back().kind == md::LaidDecor::Kind::divider);
     REQUIRE(tbl_blk.decor.back().rect.y == Catch::Approx(tbl_blk.height - 1.0F).margin(0.5F));
     REQUIRE(tbl_blk.actions.size() == 1U);
@@ -2259,13 +2347,16 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
 
   SECTION("footnote references glue cleanly to preceding words and trailing punctuation without orphan wraps") {
     // FixedAdvanceMeasurer uses ~0.55*pt per char -> at 14pt, 1 char ~= 7.7px.
-    // Pick a width where "copy clean text" fits on line 1, but "copy clean text[1]." overflows so "text[1]." wraps together.
+    // Pick a width where "copy clean text" fits on line 1, but "copy clean text[1]." overflows so "text[1]." wraps
+    // together.
     const md::Document doc = md::parse("Press Ctrl+C to copy clean text[^1].\n\n[^1]: Tab-separated.");
-    const float w_without_fn = measurer.advance("Press Ctrl+C to copy clean text", style.base_font_size, FontStyle::regular);
+    const float w_without_fn =
+        measurer.advance("Press Ctrl+C to copy clean text", style.base_font_size, FontStyle::regular);
     const md::DocLayout laid = md::layout_markdown(doc, style, w_without_fn + 2.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 2U);
     const auto& p_runs = laid.blocks[0]->runs;
-    const auto it_fn = std::ranges::find_if(p_runs, [](const md::LaidRun& r) { return r.role == md::RunRole::footnote_ref; });
+    const auto it_fn =
+        std::ranges::find_if(p_runs, [](const md::LaidRun& r) { return r.role == md::RunRole::footnote_ref; });
     const auto it_dot = std::ranges::find_if(p_runs, [](const md::LaidRun& r) { return r.text == "."; });
     REQUIRE(it_fn != p_runs.end());
     REQUIRE(it_dot != p_runs.end());
@@ -2279,7 +2370,8 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
   }
 
   SECTION("headings bind tightly to following content and soft-mist user bubble styles preserve contrast") {
-    const md::Document h_doc = md::parse("### Section Title\n\nBody paragraph.\n\n| A | B |\n| :--- | :--- |\n| 1 | 2 |\n");
+    const md::Document h_doc =
+        md::parse("### Section Title\n\nBody paragraph.\n\n| A | B |\n| :--- | :--- |\n| 1 | 2 |\n");
     const md::DocLayout h_laid = md::layout_markdown(h_doc, style, 420.0F, measurer, cache);
     REQUIRE(h_laid.blocks.size() == 3U);
     const float gap_after_heading = h_laid.block_y[1] - (h_laid.block_y[0] + h_laid.blocks[0]->height);
@@ -2328,18 +2420,18 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
   }
 
   SECTION("selection merges multi-token code lines into one continuous rect per visual line with joined corners") {
-    const md::Document doc = md::parse(
-        "```cpp\n"
-        "auto series = bridge.snapshot().usage;\n"
-        "std::ranges::sort(series.agents, std::ranges::greater{}, &AgentUsageSummary::total_tokens);\n"
-        "}\n"
-        "```\n");
+    const md::Document doc =
+        md::parse("```cpp\n"
+                  "auto series = bridge.snapshot().usage;\n"
+                  "std::ranges::sort(series.agents, std::ranges::greater{}, &AgentUsageSummary::total_tokens);\n"
+                  "}\n"
+                  "```\n");
     const md::DocLayout laid = md::layout_markdown(doc, style, 540.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 1U);
     const md::LaidBlock& blk = *laid.blocks[0];
     // Syntax tokenizer emits many runs per line, and line 2 wraps at 540px onto a continuation line.
-    const std::size_t selectable_runs = static_cast<std::size_t>(
-        std::ranges::count_if(blk.runs, [](const md::LaidRun& r) { return r.selectable; }));
+    const std::size_t selectable_runs =
+        static_cast<std::size_t>(std::ranges::count_if(blk.runs, [](const md::LaidRun& r) { return r.selectable; }));
     REQUIRE(selectable_runs > 15U);
 
     std::vector<float> distinct_y;
@@ -2356,8 +2448,7 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     auto caret_x = [&measurer](const md::LaidRun& run, std::uint32_t off) {
       return measurer.advance(std::string_view{run.text}.substr(0U, off), run.pt, run.font);
     };
-    const auto rects = md::compute_block_selection_rects(
-        blk, 0U, 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    const auto rects = md::compute_block_selection_rects(blk, 0U, 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
     // Exactly 1 merged rect per visual line (line 1, line 2, wrapped continuation, line 3 = 4 lines).
     REQUIRE(rects.size() == distinct_y.size());
     // Flush vertical left edge across all 4 touching lines: outer corners rounded, inner left corners 0.
@@ -2369,7 +2460,8 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(rects[2].bl == Catch::Approx(0.0F));
     REQUIRE(rects.back().tl == Catch::Approx(0.0F));
     REQUIRE(rects.back().bl == Catch::Approx(3.0F));
-    // Line 1 is narrower than line 2 -> line 1's bottom-right is covered (br == 0) and line 2's exposed top-right rounds.
+    // Line 1 is narrower than line 2 -> line 1's bottom-right is covered (br == 0) and line 2's exposed top-right
+    // rounds.
     REQUIRE(rects[0].rect.w + 3.0F < rects[1].rect.w);
     REQUIRE(rects[0].br == Catch::Approx(0.0F));
     REQUIRE(rects[1].tr == Catch::Approx(3.0F));
@@ -2387,14 +2479,13 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     const std::size_t pos_snap = full.find("snapshot");
     REQUIRE(pos_series != std::string::npos);
     REQUIRE(pos_snap != std::string::npos);
-    const auto partial = md::compute_block_selection_rects(
-        blk,
-        0U,
-        static_cast<std::uint32_t>(pos_series + 2U),
-        static_cast<std::uint32_t>(pos_snap + 4U),
-        0U,
-        caret_x,
-        3.0F);
+    const auto partial = md::compute_block_selection_rects(blk,
+                                                           0U,
+                                                           static_cast<std::uint32_t>(pos_series + 2U),
+                                                           static_cast<std::uint32_t>(pos_snap + 4U),
+                                                           0U,
+                                                           caret_x,
+                                                           3.0F);
     REQUIRE(partial.size() == 1U);
     REQUIRE(partial[0].tl == Catch::Approx(3.0F));
     REQUIRE(partial[0].tr == Catch::Approx(3.0F));
@@ -2402,17 +2493,18 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     REQUIRE(partial[0].bl == Catch::Approx(3.0F));
   }
 
-  SECTION("selection merges inline code, links, and footnote superscripts at uniform line height and keeps table columns distinct") {
-    const md::Document doc = md::parse(
-        "Press `Ctrl+C` or click [docs](https://example.com) on text[^1].\n\n"
-        "| Component | Latency |\n"
-        "| :--- | ---: |\n"
-        "| HarfBuzz + Inter `tnum` | 0.3ms |\n\n"
-        "[^1]: Footnote.\n");
+  SECTION("selection merges inline code, links, and footnote superscripts at uniform line height and keeps table "
+          "columns distinct") {
+    const md::Document doc = md::parse("Press `Ctrl+C` or click [docs](https://example.com) on text[^1].\n\n"
+                                       "| Component | Latency |\n"
+                                       "| :--- | ---: |\n"
+                                       "| HarfBuzz + Inter `tnum` | 0.3ms |\n\n"
+                                       "[^1]: Footnote.\n");
     const md::DocLayout laid = md::layout_markdown(doc, style, 640.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 3U);
 
-    // Every selectable run on the single-line paragraph (prose, inline_code, link, footnote_ref, ".") shares line box Y & H.
+    // Every selectable run on the single-line paragraph (prose, inline_code, link, footnote_ref, ".") shares line box Y
+    // & H.
     const md::LaidBlock& p_blk = *laid.blocks[0];
     REQUIRE(p_blk.runs.size() >= 6U);
     const float line_y = p_blk.runs.front().box.y;
@@ -2425,17 +2517,26 @@ TEST_CASE("Markdown LayoutTree caches per block, wraps Latin/CJK cleanly, and ex
     auto caret_x = [&measurer](const md::LaidRun& run, std::uint32_t off) {
       return measurer.advance(std::string_view{run.text}.substr(0U, off), run.pt, run.font);
     };
-    const auto p_rects = md::compute_block_selection_rects(
-        p_blk, laid.block_plain_offset[0], 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    const auto p_rects = md::compute_block_selection_rects(p_blk,
+                                                           laid.block_plain_offset[0],
+                                                           0U,
+                                                           laid.total_plain_bytes,
+                                                           0U,
+                                                           caret_x,
+                                                           3.0F);
     REQUIRE(p_rects.size() == 1U);
     REQUIRE(p_rects[0].rect.x == Catch::Approx(p_blk.runs.front().box.x));
-    REQUIRE(p_rects[0].rect.x + p_rects[0].rect.w ==
-            Catch::Approx(p_blk.runs.back().box.x + p_blk.runs.back().box.w));
+    REQUIRE(p_rects[0].rect.x + p_rects[0].rect.w == Catch::Approx(p_blk.runs.back().box.x + p_blk.runs.back().box.w));
 
     // Table: cell "HarfBuzz + Inter `tnum`" merges into 1 rect, while "0.3ms" in the next column stays a separate rect.
     const md::LaidBlock& tbl_blk = *laid.blocks[1];
-    const auto tbl_rects = md::compute_block_selection_rects(
-        tbl_blk, laid.block_plain_offset[1], 0U, laid.total_plain_bytes, 0U, caret_x, 3.0F);
+    const auto tbl_rects = md::compute_block_selection_rects(tbl_blk,
+                                                             laid.block_plain_offset[1],
+                                                             0U,
+                                                             laid.total_plain_bytes,
+                                                             0U,
+                                                             caret_x,
+                                                             3.0F);
     // 2 header cells + 2 body cells = 4 distinct cell rects (never merged across '\t', merged inside cell 0).
     REQUIRE(tbl_rects.size() == 4U);
   }
@@ -2564,7 +2665,8 @@ TEST_CASE("SettingsRegistry parses all 9 page slugs and ranks cross-page search 
     REQUIRE(kSettingSpecs[code_hits[0]].id == "code_line_numbers");
     REQUIRE(kSettingSpecs[code_hits[1]].id == "collapse_long_code");
 
-    // "session": "Session permission policy" (prefix, rank 0) must precede "State databases" (keyword "sessions", rank 2).
+    // "session": "Session permission policy" (prefix, rank 0) must precede "State databases" (keyword "sessions", rank
+    // 2).
     const auto session_hits = search_settings("session");
     REQUIRE(session_hits.size() >= 2U);
     REQUIRE(kSettingSpecs[session_hits.front()].id == "session_policy");
@@ -2765,15 +2867,26 @@ public:
     return FixedAdvanceMeasurer::math_glyph_variants(glyph_id, pt, vertical);
   }
 
-  orangutan::vkui::MathGlyphAssembly
-  math_glyph_assembly(std::uint32_t glyph_id, float pt, bool vertical) override {
+  orangutan::vkui::MathGlyphAssembly math_glyph_assembly(std::uint32_t glyph_id, float pt, bool vertical) override {
     if (vertical && (glyph_id == U'(' || glyph_id == U')' || glyph_id == U'\u221A')) {
       return orangutan::vkui::MathGlyphAssembly{
           .parts =
               {
-                  {.glyph_id = kAssemblyBase + 1U, .start_connector = 0.0F, .end_connector = pt * 0.25F, .full_advance = pt * 1.2F, .is_extender = false},
-                  {.glyph_id = kAssemblyBase + 2U, .start_connector = pt * 0.50F, .end_connector = pt * 0.50F, .full_advance = pt * 1.0F, .is_extender = true},
-                  {.glyph_id = kAssemblyBase + 3U, .start_connector = pt * 0.25F, .end_connector = 0.0F, .full_advance = pt * 1.2F, .is_extender = false},
+                  {.glyph_id = kAssemblyBase + 1U,
+                   .start_connector = 0.0F,
+                   .end_connector = pt * 0.25F,
+                   .full_advance = pt * 1.2F,
+                   .is_extender = false},
+                  {.glyph_id = kAssemblyBase + 2U,
+                   .start_connector = pt * 0.50F,
+                   .end_connector = pt * 0.50F,
+                   .full_advance = pt * 1.0F,
+                   .is_extender = true},
+                  {.glyph_id = kAssemblyBase + 3U,
+                   .start_connector = pt * 0.25F,
+                   .end_connector = 0.0F,
+                   .full_advance = pt * 1.2F,
+                   .is_extender = false},
               },
           .italic_correction = 0.0F,
       };
@@ -2784,10 +2897,26 @@ public:
   orangutan::vkui::MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float pt) override {
     if (glyph_id >= kAssemblyBase) {
       const float h = (glyph_id == kAssemblyBase + 2U) ? (pt * 1.0F) : (pt * 1.2F);
-      return {.glyph_id = glyph_id, .advance = pt * 0.5F, .ascent = h, .descent = 0.0F, .ink_top = h, .ink_bottom = 0.0F, .x_min = 0.0F, .x_max = pt * 0.5F, .top_accent_x = pt * 0.25F};
+      return {.glyph_id = glyph_id,
+              .advance = pt * 0.5F,
+              .ascent = h,
+              .descent = 0.0F,
+              .ink_top = h,
+              .ink_bottom = 0.0F,
+              .x_min = 0.0F,
+              .x_max = pt * 0.5F,
+              .top_accent_x = pt * 0.25F};
     }
     if (glyph_id >= kVariantBase) {
-      return {.glyph_id = glyph_id, .advance = pt * 0.55F, .ascent = pt * 1.25F, .descent = pt * 0.55F, .ink_top = pt * 1.25F, .ink_bottom = -pt * 0.55F, .x_min = 0.0F, .x_max = pt * 0.55F, .top_accent_x = pt * 0.275F};
+      return {.glyph_id = glyph_id,
+              .advance = pt * 0.55F,
+              .ascent = pt * 1.25F,
+              .descent = pt * 0.55F,
+              .ink_top = pt * 1.25F,
+              .ink_bottom = -pt * 0.55F,
+              .x_min = 0.0F,
+              .x_max = pt * 0.55F,
+              .top_accent_x = pt * 0.275F};
     }
     return FixedAdvanceMeasurer::math_glyph_metrics(glyph_id, pt);
   }
@@ -2868,7 +2997,8 @@ TEST_CASE("TeX math box-model layout satisfies OpenType MATH geometry, spacing, 
   }
 
   SECTION("Tall matrices trigger multi-part vertical glyph assembly and radicals draw covering vinculum") {
-    const MathLayoutResult mat = layout_math("\\begin{pmatrix} a \\\\ b \\\\ c \\\\ d \\end{pmatrix}", kPt, true, measurer);
+    const MathLayoutResult mat =
+        layout_math("\\begin{pmatrix} a \\\\ b \\\\ c \\\\ d \\end{pmatrix}", kPt, true, measurer);
     // 4 inner glyphs + assembled left & right parens (each >= 3 parts) -> >= 10 total glyphs.
     REQUIRE(mat.body.glyphs.size() >= 10U);
     REQUIRE(mat.body.height() > kPt * 3.5F);
@@ -2904,7 +3034,8 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
   const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
 
   SECTION("Tall inline math expands line height cleanly and stays selectable in plain text") {
-    const md::DocLayout plain_doc = md::layout_markdown(md::parse("Compute value now."), style, 420.0F, measurer, cache);
+    const md::DocLayout plain_doc =
+        md::layout_markdown(md::parse("Compute value now."), style, 420.0F, measurer, cache);
     const md::DocLayout math_doc =
         md::layout_markdown(md::parse("Compute $\\dfrac{a}{b}$ now."), style, 420.0F, measurer, cache);
 
@@ -2915,8 +3046,7 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
   }
 
   SECTION("Closed display math emits Copy TeX action, scrolls when overflowing, and preserves TeX plain text") {
-    const md::Document doc = md::parse(
-        "$$\\sum_{i=1}^{n} x_i + \\frac{a+b+c+d+e+f+g}{h+i+j+k+l+m+n} \\tag{1}$$");
+    const md::Document doc = md::parse("$$\\sum_{i=1}^{n} x_i + \\frac{a+b+c+d+e+f+g}{h+i+j+k+l+m+n} \\tag{1}$$");
     const md::DocLayout wide = md::layout_markdown(doc, style, 600.0F, measurer, cache);
     REQUIRE(wide.blocks.size() == 1U);
     const auto& blk = *wide.blocks[0];
@@ -2935,9 +3065,8 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
     // Narrow viewport forces horizontal scroll_group == 1 overflow.
     const md::DocLayout narrow = md::layout_markdown(doc, style, 110.0F, measurer, cache);
     REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
-    REQUIRE(std::ranges::any_of(narrow.blocks[0]->math_glyphs, [](const md::LaidMathGlyph& g) {
-      return g.scroll_group == 1U;
-    }));
+    REQUIRE(std::ranges::any_of(narrow.blocks[0]->math_glyphs,
+                                [](const md::LaidMathGlyph& g) { return g.scroll_group == 1U; }));
   }
 
   SECTION("Unclosed streaming MathBlock renders shimmer placeholder and inline math propagates inside GFM tables") {
@@ -2945,9 +3074,8 @@ TEST_CASE("Markdown layout integrates inline math, display math blocks, streamin
     const md::DocLayout laid = md::layout_markdown(stream_doc, style, 420.0F, measurer, cache);
     REQUIRE(laid.blocks.size() == 1U);
     REQUIRE(laid.blocks[0]->math_glyphs.empty());
-    REQUIRE(std::ranges::any_of(laid.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::math_shimmer;
-    }));
+    REQUIRE(std::ranges::any_of(laid.blocks[0]->decor,
+                                [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::math_shimmer; }));
 
     const md::Document table_doc = md::parse("| Metric | Formula |\n| --- | --- |\n| L2 | $\\|x\\|_2$ |\n");
     const md::DocLayout tlaid = md::layout_markdown(table_doc, style, 420.0F, measurer, cache);
@@ -2961,20 +3089,19 @@ TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagr
   using namespace orangutan::vkui::mermaid;
 
   SECTION("Flowchart parses directions, shapes, quoted labels, CJK, chained/& edges, subgraphs, and ignores styles") {
-    const MermaidDiagram diag = parse_mermaid(
-        "---\n"
-        "title: Ignored frontmatter\n"
-        "---\n"
-        "%% Leading comment\n"
-        "flowchart LR\n"
-        "  subgraph core[\"核心管线 (Core)\"]\n"
-        "    api-gw([API Gateway]) --> |JSON| auth{Auth?}\n"
-        "    auth -- \"Yes\" --> worker[Worker<br/>Pool]:::highlight\n"
-        "    auth -. retry .-> api-gw\n"
-        "  end\n"
-        "  worker & audit[(SQLite DB)] ==> done(((Finished)))\n"
-        "  classDef highlight fill:#eef,stroke:#33f\n"
-        "  style done stroke-width:2px\n");
+    const MermaidDiagram diag = parse_mermaid("---\n"
+                                              "title: Ignored frontmatter\n"
+                                              "---\n"
+                                              "%% Leading comment\n"
+                                              "flowchart LR\n"
+                                              "  subgraph core[\"核心管线 (Core)\"]\n"
+                                              "    api-gw([API Gateway]) --> |JSON| auth{Auth?}\n"
+                                              "    auth -- \"Yes\" --> worker[Worker<br/>Pool]:::highlight\n"
+                                              "    auth -. retry .-> api-gw\n"
+                                              "  end\n"
+                                              "  worker & audit[(SQLite DB)] ==> done(((Finished)))\n"
+                                              "  classDef highlight fill:#eef,stroke:#33f\n"
+                                              "  style done stroke-width:2px\n");
 
     REQUIRE(diag.valid());
     REQUIRE(diag.kind == DiagramKind::flowchart);
@@ -3041,22 +3168,22 @@ TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagr
     REQUIRE(fc->edges[4].style == EdgeStyle::thick);
   }
 
-  SECTION("Sequence diagram parses actors, implicit participants, activations, notes, autonumber, and nested fragments") {
-    const MermaidDiagram diag = parse_mermaid(
-        "sequenceDiagram\n"
-        "  autonumber\n"
-        "  actor U as 用户\n"
-        "  participant A as Oran Agent\n"
-        "  U->>+A: Run tool\n"
-        "  alt Allowed\n"
-        "    A->>Tool: execute()\n"
-        "    Note right of Tool: Sandboxed\n"
-        "    Tool-->>A: stdout\n"
-        "  else Needs approval\n"
-        "    A->>A: pause\n"
-        "    A--xU: cancelled\n"
-        "  end\n"
-        "  A-->>-U: Done\n");
+  SECTION(
+      "Sequence diagram parses actors, implicit participants, activations, notes, autonumber, and nested fragments") {
+    const MermaidDiagram diag = parse_mermaid("sequenceDiagram\n"
+                                              "  autonumber\n"
+                                              "  actor U as 用户\n"
+                                              "  participant A as Oran Agent\n"
+                                              "  U->>+A: Run tool\n"
+                                              "  alt Allowed\n"
+                                              "    A->>Tool: execute()\n"
+                                              "    Note right of Tool: Sandboxed\n"
+                                              "    Tool-->>A: stdout\n"
+                                              "  else Needs approval\n"
+                                              "    A->>A: pause\n"
+                                              "    A--xU: cancelled\n"
+                                              "  end\n"
+                                              "  A-->>-U: Done\n");
 
     REQUIRE(diag.valid());
     REQUIRE(diag.kind == DiagramKind::sequence);
@@ -3105,19 +3232,18 @@ TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagr
   }
 
   SECTION("State diagram parses [*], labels, descriptions, composite states, and notes") {
-    const MermaidDiagram diag = parse_mermaid(
-        "stateDiagram-v2\n"
-        "  direction LR\n"
-        "  [*] --> Idle\n"
-        "  state \"Active Run\" as Active {\n"
-        "    [*] --> Streaming\n"
-        "    Streaming --> Waiting : tool_call\n"
-        "    Waiting --> Streaming : tool_result\n"
-        "  }\n"
-        "  Idle --> Active : submit\n"
-        "  Idle : Ready for input\n"
-        "  Active --> [*] : complete\n"
-        "  note right of Idle : Low power FIFO\n");
+    const MermaidDiagram diag = parse_mermaid("stateDiagram-v2\n"
+                                              "  direction LR\n"
+                                              "  [*] --> Idle\n"
+                                              "  state \"Active Run\" as Active {\n"
+                                              "    [*] --> Streaming\n"
+                                              "    Streaming --> Waiting : tool_call\n"
+                                              "    Waiting --> Streaming : tool_result\n"
+                                              "  }\n"
+                                              "  Idle --> Active : submit\n"
+                                              "  Idle : Ready for input\n"
+                                              "  Active --> [*] : complete\n"
+                                              "  note right of Idle : Low power FIFO\n");
 
     REQUIRE(diag.valid());
     REQUIRE(diag.kind == DiagramKind::state);
@@ -3173,8 +3299,9 @@ TEST_CASE("Mermaid AST parser handles flowcharts, sequence diagrams, state diagr
   }
 }
 
-TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed subgraphs, and clean sequence diagrams",
-          "[unit][desktop-core][mermaid][layout]") {
+TEST_CASE(
+    "Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed subgraphs, and clean sequence diagrams",
+    "[unit][desktop-core][mermaid][layout]") {
   using namespace orangutan::vkui;
   using namespace orangutan::vkui::mermaid;
 
@@ -3216,16 +3343,15 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
   };
 
   SECTION("Flowchart TD & LR respect flow direction, cycles, self-loops, diamond sizing, and subgraph enclosure") {
-    const MermaidDiagram td_diag = parse_mermaid(
-        "flowchart TD\n"
-        "  subgraph pipeline[\"Execution Pipeline\"]\n"
-        "    A([Prompt]) --> B{Need Tool?}\n"
-        "    B -->|Yes| C[Run Shell]\n"
-        "    B -->|No| D([Reply])\n"
-        "    C --> C\n"
-        "    C -. retry .-> B\n"
-        "  end\n"
-        "  A --> D\n");
+    const MermaidDiagram td_diag = parse_mermaid("flowchart TD\n"
+                                                 "  subgraph pipeline[\"Execution Pipeline\"]\n"
+                                                 "    A([Prompt]) --> B{Need Tool?}\n"
+                                                 "    B -->|Yes| C[Run Shell]\n"
+                                                 "    B -->|No| D([Reply])\n"
+                                                 "    C --> C\n"
+                                                 "    C -. retry .-> B\n"
+                                                 "  end\n"
+                                                 "  A --> D\n");
     const DiagramScene td = layout_mermaid(td_diag, pal, measurer);
     check_scene_well_formed(td);
     REQUIRE(td.node_boxes.size() == 4U);
@@ -3263,15 +3389,14 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
 
     // Cycle back-edge (`E -. cache .-> A`) routes along a dedicated outer bus cleanly above subgraph borders
     // without distorting inner node symmetry.
-    const MermaidDiagram cyc_diag = parse_mermaid(
-        "flowchart LR\n"
-        "  subgraph p[Pipeline]\n"
-        "    A([In]) --> B{Check}\n"
-        "    B -->|Yes| C[Fast]\n"
-        "    B -->|No| D[Slow]\n"
-        "  end\n"
-        "  C & D --> E[(GPU)]\n"
-        "  E -. cache .-> A\n");
+    const MermaidDiagram cyc_diag = parse_mermaid("flowchart LR\n"
+                                                  "  subgraph p[Pipeline]\n"
+                                                  "    A([In]) --> B{Check}\n"
+                                                  "    B -->|Yes| C[Fast]\n"
+                                                  "    B -->|No| D[Slow]\n"
+                                                  "  end\n"
+                                                  "  C & D --> E[(GPU)]\n"
+                                                  "  E -. cache .-> A\n");
     const DiagramScene cyc = layout_mermaid(cyc_diag, pal, measurer);
     check_scene_well_formed(cyc);
     REQUIRE(cyc.container_boxes.size() == 1U);
@@ -3283,18 +3408,17 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
   }
 
   SECTION("State diagram lays out composite state enclosure and start/end pseudostates cleanly") {
-    const MermaidDiagram st_diag = parse_mermaid(
-        "stateDiagram-v2\n"
-        "  [*] --> Idle\n"
-        "  state \"Active Run\" as Active {\n"
-        "    [*] --> Streaming\n"
-        "    Streaming --> Waiting : tool\n"
-        "    Waiting --> Streaming : result\n"
-        "  }\n"
-        "  Idle --> Active : submit\n"
-        "  Idle : Waiting for prompt\n"
-        "  Active --> [*]\n"
-        "  note right of Idle : Event-driven FIFO\n");
+    const MermaidDiagram st_diag = parse_mermaid("stateDiagram-v2\n"
+                                                 "  [*] --> Idle\n"
+                                                 "  state \"Active Run\" as Active {\n"
+                                                 "    [*] --> Streaming\n"
+                                                 "    Streaming --> Waiting : tool\n"
+                                                 "    Waiting --> Streaming : result\n"
+                                                 "  }\n"
+                                                 "  Idle --> Active : submit\n"
+                                                 "  Idle : Waiting for prompt\n"
+                                                 "  Active --> [*]\n"
+                                                 "  note right of Idle : Event-driven FIFO\n");
     const DiagramScene st = layout_mermaid(st_diag, pal, measurer);
     check_scene_well_formed(st);
     REQUIRE(st.container_boxes.size() == 1U);
@@ -3308,21 +3432,20 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
   }
 
   SECTION("Sequence diagram orders participants left-to-right and encloses fragments around messages") {
-    const MermaidDiagram seq_diag = parse_mermaid(
-        "sequenceDiagram\n"
-        "  autonumber\n"
-        "  actor U as User\n"
-        "  participant A as Oran\n"
-        "  participant T as Tool\n"
-        "  U->>+A: Ask question\n"
-        "  alt Allowed\n"
-        "    A->>T: ShellExec\n"
-        "    Note right of T: Bounded\n"
-        "    T-->>A: Output\n"
-        "  else Denied\n"
-        "    A->>A: Fallback\n"
-        "  end\n"
-        "  A-->>-U: Final answer\n");
+    const MermaidDiagram seq_diag = parse_mermaid("sequenceDiagram\n"
+                                                  "  autonumber\n"
+                                                  "  actor U as User\n"
+                                                  "  participant A as Oran\n"
+                                                  "  participant T as Tool\n"
+                                                  "  U->>+A: Ask question\n"
+                                                  "  alt Allowed\n"
+                                                  "    A->>T: ShellExec\n"
+                                                  "    Note right of T: Bounded\n"
+                                                  "    T-->>A: Output\n"
+                                                  "  else Denied\n"
+                                                  "    A->>A: Fallback\n"
+                                                  "  end\n"
+                                                  "  A-->>-U: Final answer\n");
     const DiagramScene seq = layout_mermaid(seq_diag, pal, measurer);
     check_scene_well_formed(seq);
     REQUIRE(seq.node_boxes.size() == 3U);
@@ -3334,9 +3457,8 @@ TEST_CASE("Mermaid layout engine produces overlap-free Sugiyama graphs, enclosed
     REQUIRE(std::ranges::any_of(seq.primitives, [](const DiagramPrimitive& p) {
       return p.kind == DiagramPrimitive::Kind::dashed_line;
     }));
-    REQUIRE(std::ranges::any_of(seq.primitives, [](const DiagramPrimitive& p) {
-      return p.kind == DiagramPrimitive::Kind::triangle;
-    }));
+    REQUIRE(std::ranges::any_of(seq.primitives,
+                                [](const DiagramPrimitive& p) { return p.kind == DiagramPrimitive::Kind::triangle; }));
   }
 }
 
@@ -3348,32 +3470,26 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
   md::BlockLayoutCache cache{64U};
   const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
 
-  SECTION("Closed Mermaid flowchart emits native vector primitives, Source/Copy actions, and toggles cleanly to source") {
-    const std::string src =
-        "```mermaid\n"
-        "flowchart LR\n"
-        "  A([Prompt]) --> B{Check}\n"
-        "  B -->|Yes| C[(SQLite)]\n"
-        "```\n";
+  SECTION(
+      "Closed Mermaid flowchart emits native vector primitives, Source/Copy actions, and toggles cleanly to source") {
+    const std::string src = "```mermaid\n"
+                            "flowchart LR\n"
+                            "  A([Prompt]) --> B{Check}\n"
+                            "  B -->|Yes| C[(SQLite)]\n"
+                            "```\n";
     const md::Document doc = md::parse(src);
 
     // Default view: native rendered vector diagram.
     const md::DocLayout diag_layout = md::layout_markdown(doc, style, 560.0F, measurer, cache);
     REQUIRE(diag_layout.blocks.size() == 1U);
     const auto& blk = *diag_layout.blocks[0];
-    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::triangle;
-    }));
-    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::line;
-    }));
+    REQUIRE(
+        std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::triangle; }));
+    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::line; }));
     // Native frameless embed: zero permanent chrome header badge or divider; node labels render directly.
-    REQUIRE(std::ranges::none_of(blk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::divider;
-    }));
-    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) {
-      return r.text == "Prompt";
-    }));
+    REQUIRE(
+        std::ranges::none_of(blk.decor, [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::divider; }));
+    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) { return r.text == "Prompt"; }));
     REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.hover_only && a.label == "Source" &&
              a.rect.y >= 0.0F;
@@ -3396,18 +3512,17 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     REQUIRE(md::extract_plain_text(diag_layout, 0U, diag_layout.total_plain_bytes).contains("flowchart LR"));
 
     // State diagram with composite container also keeps hover Source/Copy strictly clear of container borders.
-    const md::Document state_doc = md::parse(
-        "```mermaid\n"
-        "stateDiagram-v2\n"
-        "  direction LR\n"
-        "  [*] --> Idle\n"
-        "  state \"Active Turn\" as Active {\n"
-        "    [*] --> Streaming\n"
-        "    Streaming --> ToolWait : tool_call\n"
-        "  }\n"
-        "  Idle --> Active : submit\n"
-        "  Active --> [*] : done\n"
-        "```\n");
+    const md::Document state_doc = md::parse("```mermaid\n"
+                                             "stateDiagram-v2\n"
+                                             "  direction LR\n"
+                                             "  [*] --> Idle\n"
+                                             "  state \"Active Turn\" as Active {\n"
+                                             "    [*] --> Streaming\n"
+                                             "    Streaming --> ToolWait : tool_call\n"
+                                             "  }\n"
+                                             "  Idle --> Active : submit\n"
+                                             "  Active --> [*] : done\n"
+                                             "```\n");
     const md::DocLayout state_layout = md::layout_markdown(state_doc, style, 660.0F, measurer, cache);
     REQUIRE(state_layout.blocks.size() == 1U);
     const auto& st_blk = *state_layout.blocks[0];
@@ -3417,29 +3532,29 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
       st_act_bottom = std::max(st_act_bottom, a.rect.y + a.rect.h);
     }
     REQUIRE(st_act_bottom > 0.0F);
-    REQUIRE(std::ranges::all_of(st_blk.decor, [st_act_bottom](const md::LaidDecor& d) {
-      return d.rect.y >= st_act_bottom + 4.0F;
-    }));
+    REQUIRE(std::ranges::all_of(st_blk.decor,
+                                [st_act_bottom](const md::LaidDecor& d) { return d.rect.y >= st_act_bottom + 4.0F; }));
 
     // Expanded (Source) view: syntax-highlighted code with Diagram button.
     md::LayoutOptions opt{};
-    opt.is_code_expanded = [](std::size_t) { return true; };
+    opt.is_code_expanded = [](std::size_t) {
+      return true;
+    };
     const md::DocLayout src_layout = md::layout_markdown(doc, style, 560.0F, measurer, cache, opt);
     const auto& sblk = *src_layout.blocks[0];
-    REQUIRE(std::ranges::none_of(sblk.decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::triangle;
-    }));
+    REQUIRE(std::ranges::none_of(sblk.decor,
+                                 [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::triangle; }));
     REQUIRE(std::ranges::any_of(sblk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::toggle_mermaid_source && a.label == "Diagram";
     }));
   }
 
   SECTION("Wide Mermaid diagram enables horizontal scroll_group == 1 with frameless full-height clip") {
-    const md::Document doc = md::parse(
-        "```mermaid\n"
-        "flowchart LR\n"
-        "  N1[Stage One] --> N2[Stage Two] --> N3[Stage Three] --> N4[Stage Four] --> N5[Stage Five]\n"
-        "```\n");
+    const md::Document doc =
+        md::parse("```mermaid\n"
+                  "flowchart LR\n"
+                  "  N1[Stage One] --> N2[Stage Two] --> N3[Stage Three] --> N4[Stage Four] --> N5[Stage Five]\n"
+                  "```\n");
     const md::DocLayout narrow = md::layout_markdown(doc, style, 260.0F, measurer, cache);
     REQUIRE(narrow.blocks.size() == 1U);
     REQUIRE(narrow.blocks[0]->scroll_content_w > narrow.blocks[0]->scroll_viewport_w + 1.0F);
@@ -3455,19 +3570,17 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     const md::DocLayout slaid = md::layout_markdown(stream_doc, style, 480.0F, measurer, cache);
     REQUIRE(slaid.blocks.size() == 1U);
     REQUIRE(slaid.blocks[0]->is_streaming_code);
-    REQUIRE(std::ranges::any_of(slaid.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::math_shimmer;
-    }));
-    REQUIRE(std::ranges::none_of(slaid.blocks[0]->decor, [](const md::LaidDecor& d) {
-      return d.kind == md::LaidDecor::Kind::triangle;
-    }));
+    REQUIRE(std::ranges::any_of(slaid.blocks[0]->decor,
+                                [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::math_shimmer; }));
+    REQUIRE(std::ranges::none_of(slaid.blocks[0]->decor,
+                                 [](const md::LaidDecor& d) { return d.kind == md::LaidDecor::Kind::triangle; }));
     // Streaming preview text stays selectable so the live breathing caret anchors to the streaming tail.
-    REQUIRE(std::ranges::any_of(slaid.blocks[0]->runs, [](const md::LaidRun& r) {
-      return r.selectable && r.text.contains("A --> B");
-    }));
+    REQUIRE(std::ranges::any_of(slaid.blocks[0]->runs,
+                                [](const md::LaidRun& r) { return r.selectable && r.text.contains("A --> B"); }));
 
     // Moderately wide diagram vector-scales smoothly to fit without clipping or horizontal overflow.
-    const md::Document mid_doc = md::parse("```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma] --> D[Delta]\n```\n");
+    const md::Document mid_doc =
+        md::parse("```mermaid\nflowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma] --> D[Delta]\n```\n");
     const md::DocLayout fit = md::layout_markdown(mid_doc, style, 440.0F, measurer, cache);
     REQUIRE(fit.blocks.size() == 1U);
     REQUIRE(fit.blocks[0]->scroll_content_w == Catch::Approx(fit.blocks[0]->scroll_viewport_w));
@@ -3475,9 +3588,8 @@ TEST_CASE("Markdown layout integrates native Mermaid diagrams, Source toggle, st
     const md::Document unsup_doc = md::parse("```mermaid\npie\n  \"A\" : 60\n  \"B\" : 40\n```\n");
     const md::DocLayout ulaid = md::layout_markdown(unsup_doc, style, 480.0F, measurer, cache);
     REQUIRE(ulaid.blocks.size() == 1U);
-    REQUIRE(std::ranges::any_of(ulaid.blocks[0]->runs, [](const md::LaidRun& r) {
-      return r.text == "mermaid · diagram";
-    }));
+    REQUIRE(
+        std::ranges::any_of(ulaid.blocks[0]->runs, [](const md::LaidRun& r) { return r.text == "mermaid · diagram"; }));
     REQUIRE(std::ranges::none_of(ulaid.blocks[0]->actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::toggle_mermaid_source;
     }));
@@ -3514,7 +3626,8 @@ TEST_CASE("Markdown AST regressions: streaming finalize, images, brackets, backt
     REQUIRE(img_spans[2].text == " now");
 
     const auto badge_spans =
-        md::parse_inlines("![CI](https://img.shields.io/badge/ci-ok-green) [![Build](https://img.shields.io/badge/b-1-blue)](https://github.com/o/r) ok");
+        md::parse_inlines("![CI](https://img.shields.io/badge/ci-ok-green) "
+                          "[![Build](https://img.shields.io/badge/b-1-blue)](https://github.com/o/r) ok");
     REQUIRE(md::plain_text(badge_spans) == "  ok");
 
     const auto bang_link = md::parse_inlines("Hello! [world](https://example.com)");
@@ -3564,7 +3677,8 @@ TEST_CASE("Markdown AST regressions: streaming finalize, images, brackets, backt
     REQUIRE(s2[1].text == " bold");
   }
 
-  SECTION("Table math pipes, inline bracket math, display math trailing text, indented fences, and list sibling indent") {
+  SECTION(
+      "Table math pipes, inline bracket math, display math trailing text, indented fences, and list sibling indent") {
     const md::Document tbl_doc = md::parse("| Expr | Value |\n"
                                            "| --- | --- |\n"
                                            "| \\(|x|\\) | $$|y|$$ |\n");
@@ -3668,9 +3782,8 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     REQUIRE(std::ranges::none_of(blk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::toggle_mermaid_source;
     }));
-    REQUIRE(std::ranges::any_of(blk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::copy_code;
-    }));
+    REQUIRE(std::ranges::any_of(blk.actions,
+                                [](const md::LaidAction& a) { return a.kind == md::LaidAction::Kind::copy_code; }));
   }
 
   SECTION("Streaming unclosed MathBlock truncates preview on UTF-8 boundary while keeping full plain text") {
@@ -3800,7 +3913,8 @@ TEST_CASE("StreamRevealTracker settles history on session switch, converges on s
           "[unit][desktop-core][stream-reveal]") {
   using namespace orangutan::vkui;
 
-  SECTION("Cold attach to an in-progress streaming session renders arrived history crisply and animates only new tail") {
+  SECTION(
+      "Cold attach to an in-progress streaming session renders arrived history crisply and animates only new tail") {
     StreamRevealTracker tracker;
     const std::string history(600U, 'a');
     tracker.observe_text(history, /*streaming=*/true, /*stopped=*/false, /*reduce_motion=*/false, /*now=*/5.0F);
@@ -3818,7 +3932,9 @@ TEST_CASE("StreamRevealTracker settles history on session switch, converges on s
     tracker.observe_text(extended, true, false, false, 5.05F);
     REQUIRE(tracker.is_active(5.06F, StreamRevealStyle::blur_in));
     REQUIRE_FALSE(tracker.has_unsettled_in_range(0U, 600U, 5.06F, StreamRevealStyle::blur_in));
-    REQUIRE(tracker.has_unsettled_in_range(600U, static_cast<std::uint32_t>(extended.size()), 5.06F,
+    REQUIRE(tracker.has_unsettled_in_range(600U,
+                                           static_cast<std::uint32_t>(extended.size()),
+                                           5.06F,
                                            StreamRevealStyle::blur_in));
     REQUIRE(tracker.sample(599U, 5.06F, StreamRevealStyle::blur_in).settled);
     REQUIRE_FALSE(tracker.sample(600U, 5.06F, StreamRevealStyle::blur_in).settled);
@@ -3828,8 +3944,8 @@ TEST_CASE("StreamRevealTracker settles history on session switch, converges on s
     const std::string after_return = extended + " accumulated while away in another view";
     tracker.observe_text(after_return, true, false, false, 8.0F);
     REQUIRE_FALSE(tracker.is_active(8.0F, StreamRevealStyle::blur_in));
-    REQUIRE(tracker.sample(static_cast<std::uint32_t>(after_return.size() - 1U), 8.0F, StreamRevealStyle::blur_in)
-                .settled);
+    REQUIRE(
+        tracker.sample(static_cast<std::uint32_t>(after_return.size() - 1U), 8.0F, StreamRevealStyle::blur_in).settled);
   }
 
   SECTION("Stop/cancel and reduce_motion converge immediately with zero remaining animation") {
@@ -3861,7 +3977,8 @@ TEST_CASE("StreamRevealTracker settles history on session switch, converges on s
     tracker.observe_text("Final word", false, false, false, 1.01F);
     REQUIRE(tracker.is_active(1.10F, StreamRevealStyle::blur_in));
 
-    const float after_done = 1.0F + StreamRevealConfig::kMaxFrontierLagSec + StreamRevealConfig::kBlurInDurationSec + 0.05F;
+    const float after_done =
+        1.0F + StreamRevealConfig::kMaxFrontierLagSec + StreamRevealConfig::kBlurInDurationSec + 0.05F;
     tracker.observe_text("Final word", false, false, false, after_done);
     REQUIRE_FALSE(tracker.is_active(after_done, StreamRevealStyle::blur_in));
     REQUIRE(tracker.segments().empty());
@@ -3905,7 +4022,8 @@ TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy o
     REQUIRE(early.effect_param_px > mid.effect_param_px);
     REQUIRE(mid.effect_param_px > late.effect_param_px);
 
-    const GlyphRevealSample done = evaluate_glyph_reveal(StreamRevealConfig::kBlurInDurationSec, StreamRevealStyle::blur_in);
+    const GlyphRevealSample done =
+        evaluate_glyph_reveal(StreamRevealConfig::kBlurInDurationSec, StreamRevealStyle::blur_in);
     REQUIRE(done.settled);
     REQUIRE(done.effect == GlyphRevealEffect::none);
     REQUIRE(done.alpha == Catch::Approx(1.0F));
@@ -3940,7 +4058,8 @@ TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy o
     REQUIRE(done.effect_param_px == Catch::Approx(0.0F));
   }
 
-  SECTION("Pixel trail particles are deterministic by (doc_key, byte_offset), 1-2 square 2-3px dots, drifting and fading") {
+  SECTION(
+      "Pixel trail particles are deterministic by (doc_key, byte_offset), 1-2 square 2-3px dots, drifting and fading") {
     const PixelParticleBatch a = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
     const PixelParticleBatch b = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
     REQUIRE(a.count == b.count);
@@ -3976,7 +4095,8 @@ TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy o
     REQUIRE(saw_distinct_pos);
 
     const PixelParticleBatch other_doc = sample_pixel_trail_particles(43ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.08F);
-    REQUIRE((other_doc.count != a.count || other_doc.items[0].x != a.items[0].x || other_doc.items[0].y != a.items[0].y));
+    REQUIRE(
+        (other_doc.count != a.count || other_doc.items[0].x != a.items[0].x || other_doc.items[0].y != a.items[0].y));
 
     // Particles drift over time and fade out completely by the end of the reveal window.
     const PixelParticleBatch t_early = sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, 0.04F);
@@ -3986,8 +4106,13 @@ TEST_CASE("Glyph reveal curves and deterministic Pixel trail particles satisfy o
     REQUIRE(std::hypot(t_late.items[0].x - t_early.items[0].x, t_late.items[0].y - t_early.items[0].y) > 0.25F);
     REQUIRE(t_late.items[0].alpha < t_early.items[0].alpha);
 
-    const PixelParticleBatch t_end =
-        sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 9.0F, 14.0F, StreamRevealConfig::kPixelTrailDurationSec);
+    const PixelParticleBatch t_end = sample_pixel_trail_particles(42ULL,
+                                                                  17U,
+                                                                  100.0F,
+                                                                  50.0F,
+                                                                  9.0F,
+                                                                  14.0F,
+                                                                  StreamRevealConfig::kPixelTrailDurationSec);
     REQUIRE(t_end.count == 0U);
     REQUIRE(sample_pixel_trail_particles(42ULL, 17U, 100.0F, 50.0F, 0.0F, 14.0F, 0.08F).count == 0U);
   }
@@ -4080,4 +4205,1127 @@ TEST_CASE("project_team_to_parallel_run converts runtime team snapshots into str
       project_team_to_parallel_run("team-42", "Audit desktop UI and docs", false, tasks, 5U, 12400U, 9.4F);
   REQUIRE(finished.phase == "done");
   REQUIRE(finished.answer_points.size() == 2U);
+}
+
+// ===========================================================================
+// Markdown Intelligent UI (iui_ast, iui_layout) & Implicit GFM Upgrade tests
+// ===========================================================================
+
+TEST_CASE("iui_ast parses all six Intelligent UI components with normalization and shorthands",
+          "[unit][desktop-core][iui][ast]") {
+  SECTION("ui:metrics normalizes 0..1 and 0..100 progress, parses sparklines, and infers semantic tones") {
+    const std::string_view src =
+        R"({
+          "title": "Engine Telemetry",
+          "items": [
+            {"label": "Frame p95", "value": "1.4 ms", "delta": "-38%", "trend": "good", "progress": 0.72, "sparkline": [2.4, 2.0, 1.7, 1.4]},
+            {"label": "Cache Hit", "value": "99.7%", "delta": "+18.7%", "progress": 99.7},
+            {"label": "Error Rate", "value": "0.8%", "delta": "-0.4%", "sub": "24h window", "progress": 100},
+            {"label": "Queue", "value": "12", "status": "waiting"}
+          ]
+        })";
+    const iui::IuiBlock blk = iui::parse_iui("ui:metrics", src);
+    REQUIRE(blk.valid());
+    REQUIRE(blk.kind == iui::IuiKind::metrics);
+    const auto* m = std::get_if<iui::MetricsBlock>(&blk.data);
+    REQUIRE(m != nullptr);
+    REQUIRE(m->title == "Engine Telemetry");
+    REQUIRE(m->items.size() == 4U);
+
+    REQUIRE(m->items[0].label == "Frame p95");
+    REQUIRE(m->items[0].value == "1.4 ms");
+    REQUIRE(m->items[0].delta == "-38%");
+    REQUIRE(m->items[0].tone == iui::SemanticTone::good);
+    REQUIRE(m->items[0].progress.has_value());
+    REQUIRE(*m->items[0].progress == Catch::Approx(0.72F));
+    REQUIRE(m->items[0].sparkline == std::vector<float>{2.4F, 2.0F, 1.7F, 1.4F});
+
+    REQUIRE(m->items[1].tone == iui::SemanticTone::good);
+    REQUIRE(m->items[1].progress.has_value());
+    REQUIRE(*m->items[1].progress == Catch::Approx(0.997F));
+
+    REQUIRE(m->items[2].tone == iui::SemanticTone::bad);
+    REQUIRE(m->items[2].sub == "24h window");
+    REQUIRE(m->items[2].progress.has_value());
+    REQUIRE(*m->items[2].progress == Catch::Approx(1.0F));
+
+    REQUIRE(m->items[3].status == "waiting");
+    REQUIRE(m->items[3].tone == iui::SemanticTone::warn);
+    REQUIRE_FALSE(m->items[3].progress.has_value());
+  }
+
+  SECTION("ui:chart parses bar, hbar, line, area, and donut including single-series and data shorthand") {
+    const iui::IuiBlock bar = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"bar","title":"Stage Latency","unit":"ms","stacked":true,"labels":["AST","Layout"],"series":[{"name":"v1","values":[0.6,0.9],"hatched":true,"color_index":2},{"name":"v2","values":[0.2,0.4]}]})");
+    REQUIRE(bar.valid());
+    const auto* c_bar = std::get_if<iui::ChartBlock>(&bar.data);
+    REQUIRE(c_bar != nullptr);
+    REQUIRE(c_bar->chart_kind == iui::ChartKind::bar);
+    REQUIRE(c_bar->stacked);
+    REQUIRE(c_bar->unit == "ms");
+    REQUIRE(c_bar->series.size() == 2U);
+    REQUIRE(c_bar->series[0].hatched);
+    REQUIRE(c_bar->series[0].color_index == std::optional<std::uint8_t>{2U});
+
+    const iui::IuiBlock hbar = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"horizontal_bar","title":"Ranked Files","labels":["ui.frag","layout.cpp"],"values":[142,88]})");
+    REQUIRE(hbar.valid());
+    const auto* c_hbar = std::get_if<iui::ChartBlock>(&hbar.data);
+    REQUIRE(c_hbar != nullptr);
+    REQUIRE(c_hbar->chart_kind == iui::ChartKind::hbar);
+    REQUIRE(c_hbar->series.size() == 1U);
+    REQUIRE(c_hbar->series[0].values == std::vector<double>{142.0, 88.0});
+
+    const iui::IuiBlock line =
+        iui::parse_iui("ui:chart",
+                       R"({"chart":"line","labels":["T0","T1","T2"],"series":[{"name":"FPS","data":[60,120,144]}]})");
+    REQUIRE(line.valid());
+    const auto* c_line = std::get_if<iui::ChartBlock>(&line.data);
+    REQUIRE(c_line != nullptr);
+    REQUIRE(c_line->chart_kind == iui::ChartKind::line);
+    REQUIRE(c_line->series[0].values == std::vector<double>{60.0, 120.0, 144.0});
+
+    // Missing labels are padded deterministically to match series point count.
+    const iui::IuiBlock area = iui::parse_iui("ui:chart", R"({"chart":"area","unit":"tok/s","values":[48,112,165]})");
+    REQUIRE(area.valid());
+    const auto* c_area = std::get_if<iui::ChartBlock>(&area.data);
+    REQUIRE(c_area != nullptr);
+    REQUIRE(c_area->chart_kind == iui::ChartKind::area);
+    REQUIRE(c_area->labels == std::vector<std::string>{"1", "2", "3"});
+
+    // `data` record-array shorthand for donut charts.
+    const iui::IuiBlock donut = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"donut","title":"RSS","unit":"MB","data":[{"label":"Atlas","value":18.4},{"label":"Swapchain","value":16.2}]})");
+    REQUIRE(donut.valid());
+    const auto* c_donut = std::get_if<iui::ChartBlock>(&donut.data);
+    REQUIRE(c_donut != nullptr);
+    REQUIRE(c_donut->chart_kind == iui::ChartKind::donut);
+    REQUIRE(c_donut->labels == std::vector<std::string>{"Atlas", "Swapchain"});
+    REQUIRE(c_donut->series.size() == 1U);
+    REQUIRE(c_donut->series[0].values == std::vector<double>{18.4, 16.2});
+  }
+
+  SECTION("ui:tabs parses both Markdown-native --- Label | Badge and JSON forms without splitting code fences") {
+    const std::string_view md_tabs = "--- C++26 Core | Zero GPU\n"
+                                     "Pure value transforms.\n"
+                                     "```yaml\n"
+                                     "--- not a tab header\n"
+                                     "key: 1\n"
+                                     "```\n"
+                                     "=== Vulkan SDF | 112 B\n"
+                                     "Single-pass instanced draw.\n";
+    const iui::IuiBlock parsed_md = iui::parse_iui("ui:tabs", md_tabs);
+    REQUIRE(parsed_md.valid());
+    const auto* tb_md = std::get_if<iui::TabsBlock>(&parsed_md.data);
+    REQUIRE(tb_md != nullptr);
+    REQUIRE(tb_md->tabs.size() == 2U);
+    REQUIRE(tb_md->tabs[0].label == "C++26 Core");
+    REQUIRE(tb_md->tabs[0].badge == "Zero GPU");
+    REQUIRE(tb_md->tabs[0].content.contains("--- not a tab header"));
+    REQUIRE(tb_md->tabs[1].label == "Vulkan SDF");
+    REQUIRE(tb_md->tabs[1].badge == "112 B");
+    REQUIRE(tb_md->tabs[1].content == "Single-pass instanced draw.");
+
+    const iui::IuiBlock parsed_json = iui::parse_iui(
+        "ui:tabs",
+        R"({"title":"Modes","tabs":[{"label":"Light","badge":"AA","content":"Paper white"},{"name":"Dark","markdown":"Obsidian"}]})");
+    REQUIRE(parsed_json.valid());
+    const auto* tb_json = std::get_if<iui::TabsBlock>(&parsed_json.data);
+    REQUIRE(tb_json != nullptr);
+    REQUIRE(tb_json->title == "Modes");
+    REQUIRE(tb_json->tabs.size() == 2U);
+    REQUIRE(tb_json->tabs[0].label == "Light");
+    REQUIRE(tb_json->tabs[0].badge == "AA");
+    REQUIRE(tb_json->tabs[1].label == "Dark");
+    REQUIRE(tb_json->tabs[1].content == "Obsidian");
+  }
+
+  SECTION("ui:steps maps all step status synonyms") {
+    const iui::IuiBlock blk = iui::parse_iui("ui:steps",
+                                             R"({"title":"Pipeline","steps":[
+          {"title":"Parse","status":"verified","duration":"0.2s","description":"AST ok"},
+          {"title":"Build","status":"in-progress","meta":"running"},
+          {"title":"Approve","status":"blocked","detail":"Needs Pebble"},
+          {"title":"Deploy","status":"failed","detail":"Timeout"},
+          {"title":"Announce","status":"queued"}
+        ]})");
+    REQUIRE(blk.valid());
+    const auto* st = std::get_if<iui::StepsBlock>(&blk.data);
+    REQUIRE(st != nullptr);
+    REQUIRE(st->title == "Pipeline");
+    REQUIRE(st->steps.size() == 5U);
+    REQUIRE(st->steps[0].status == iui::StepStatus::done);
+    REQUIRE(st->steps[0].meta == "0.2s");
+    REQUIRE(st->steps[0].detail == "AST ok");
+    REQUIRE(st->steps[1].status == iui::StepStatus::active);
+    REQUIRE(st->steps[2].status == iui::StepStatus::warn);
+    REQUIRE(st->steps[3].status == iui::StepStatus::error);
+    REQUIRE(st->steps[4].status == iui::StepStatus::pending);
+  }
+
+  SECTION("ui:cards parses columns, recommended highlight promotion, badges, points, and footer") {
+    const iui::IuiBlock blk = iui::parse_iui("ui:cards",
+                                             R"({"title":"Options","columns":2,"items":[
+          {"title":"Native SDF","badge":"Best","recommended":true,"subtitle":"GLSL 450","points":["1.4ms p95","68MB RSS"],"footer":"Zero WebView"},
+          {"title":"WebView","badge":"Legacy","tone":"warn","bullets":["16ms paint","340MB RSS"]}
+        ]})");
+    REQUIRE(blk.valid());
+    const auto* cd = std::get_if<iui::CardsBlock>(&blk.data);
+    REQUIRE(cd != nullptr);
+    REQUIRE(cd->columns == 2);
+    REQUIRE(cd->items.size() == 2U);
+    REQUIRE(cd->items[0].recommended);
+    REQUIRE(cd->items[0].tone == iui::SemanticTone::good);
+    REQUIRE(cd->items[0].points == std::vector<std::string>{"1.4ms p95", "68MB RSS"});
+    REQUIRE(cd->items[0].footer == "Zero WebView");
+    REQUIRE_FALSE(cd->items[1].recommended);
+    REQUIRE(cd->items[1].tone == iui::SemanticTone::warn);
+    REQUIRE(cd->items[1].points == std::vector<std::string>{"16ms paint", "340MB RSS"});
+  }
+
+  SECTION("ui:actions parses all 5 action kinds and primary styling") {
+    const iui::IuiBlock blk = iui::parse_iui("ui:actions",
+                                             R"({"prompt":"Next steps","items":[
+          {"label":"Run CI","kind":"send","value":"make ci","primary":true},
+          {"label":"Draft","kind":"prefill","prompt":"Compare p95: "},
+          {"label":"Open Spec","kind":"open_file","path":"docs/design-docs/desktop-ui.md"},
+          {"label":"Copy Cmd","kind":"copy","text":"xmake test"},
+          {"label":"Docs","kind":"open_url","url":"https://oran.dev"}
+        ]})");
+    REQUIRE(blk.valid());
+    const auto* act = std::get_if<iui::ActionsBlock>(&blk.data);
+    REQUIRE(act != nullptr);
+    REQUIRE(act->prompt == "Next steps");
+    REQUIRE(act->items.size() == 5U);
+    REQUIRE(act->items[0].kind == iui::ActionKind::send);
+    REQUIRE(act->items[0].primary);
+    REQUIRE(act->items[1].kind == iui::ActionKind::prefill);
+    REQUIRE(act->items[1].value == "Compare p95: ");
+    REQUIRE(act->items[2].kind == iui::ActionKind::open_file);
+    REQUIRE(act->items[2].value == "docs/design-docs/desktop-ui.md");
+    REQUIRE(act->items[3].kind == iui::ActionKind::copy);
+    REQUIRE(act->items[3].value == "xmake test");
+    REQUIRE(act->items[4].kind == iui::ActionKind::open_url);
+    REQUIRE(act->items[4].value == "https://oran.dev");
+  }
+}
+
+TEST_CASE("iui_ast supports forgiving JSON, safe unknown fallback, streaming badges, and streaming hints",
+          "[unit][desktop-core][iui][ast]") {
+  SECTION("forgiving JSON strips trailing commas, ignores // and /* */ comments, and accepts synonym keys") {
+    const std::string_view forgiving = R"({
+      // Generic ui fence with synonym component name and trailing commas
+      "type": "kpi",
+      "heading": "Live Stats",
+      "kpis": [
+        {
+          "name": "Tokens",
+          "val": "1,234,", /* comma inside string must stay intact */
+          "change": "+9%",
+          "caption": "7d rolling",
+        },
+      ],
+    })";
+    const iui::IuiBlock blk = iui::parse_iui("ui", forgiving);
+    REQUIRE(blk.valid());
+    REQUIRE(blk.kind == iui::IuiKind::metrics);
+    const auto* m = std::get_if<iui::MetricsBlock>(&blk.data);
+    REQUIRE(m != nullptr);
+    REQUIRE(m->title == "Live Stats");
+    REQUIRE(m->items.size() == 1U);
+    REQUIRE(m->items[0].label == "Tokens");
+    REQUIRE(m->items[0].value == "1,234,");
+    REQUIRE(m->items[0].delta == "+9%");
+    REQUIRE(m->items[0].sub == "7d rolling");
+  }
+
+  SECTION("invalid JSON, unknown component, or empty schema safely falls back to IuiKind::unknown") {
+    const std::array<std::pair<std::string_view, std::string_view>, 7> invalid_cases{{
+        {"ui:metrics", "{malformed json"},
+        {"ui:metrics", R"({"items": []})"},
+        {"ui:metrics", R"({"items": [{}]})"},
+        {"ui:chart", R"({"chart": "bar", "labels": ["A"], "series": []})"},
+        {"ui", R"({"type": "unknown_widget", "items": [{"label": "x"}]})"},
+        {"ui:actions", ""},
+        {"cpp", R"({"items": [{"label": "a", "value": "1"}]})"},
+    }};
+    for (const auto& [lang, body] : invalid_cases) {
+      const iui::IuiBlock blk = iui::parse_iui(lang, body);
+      REQUIRE_FALSE(blk.valid());
+      REQUIRE(blk.kind == iui::IuiKind::unknown);
+    }
+  }
+
+  SECTION("streaming_badge, should_stream_as_iui, and extract_streaming_hints handle partial inputs safely") {
+    REQUIRE(iui::is_iui_fence_language("ui:metrics"));
+    REQUIRE(iui::is_iui_fence_language("ui-cards"));
+    REQUIRE(iui::is_iui_fence_language("ui"));
+    REQUIRE(iui::is_iui_fence_language("chart"));
+    REQUIRE_FALSE(iui::is_iui_fence_language("cpp"));
+
+    REQUIRE(iui::should_stream_as_iui("ui:metrics", ""));
+    REQUIRE_FALSE(iui::should_stream_as_iui("metrics", "plain prose"));
+    REQUIRE(iui::should_stream_as_iui("metrics", "{\"items\":["));
+    REQUIRE(iui::should_stream_as_iui("tabs", "--- Tab A\nbody"));
+    REQUIRE_FALSE(iui::should_stream_as_iui("cpp", "{}"));
+
+    REQUIRE(iui::streaming_badge("ui:metrics", "") == "Metrics · streaming…");
+    REQUIRE(iui::streaming_badge("ui:chart", "") == "Chart · streaming…");
+    REQUIRE(iui::streaming_badge("ui:tabs", "") == "Tabs · streaming…");
+    REQUIRE(iui::streaming_badge("ui:steps", "") == "Steps · streaming…");
+    REQUIRE(iui::streaming_badge("ui:cards", "") == "Cards · streaming…");
+    REQUIRE(iui::streaming_badge("ui:actions", "") == "Actions · streaming…");
+    REQUIRE(iui::streaming_badge("ui", R"({"type": "chart", "labels":[)") == "Chart · streaming…");
+    REQUIRE(iui::streaming_badge("ui", "{") == "UI · streaming…");
+
+    const auto json_hints = iui::extract_streaming_hints(
+        R"({"items":[{"label":"Frame Time","value":"1.4ms"},{"title":"Cache Hit"},{"name":"Frame Time"},{"name":"RSS"},{"label":"Truncated)",
+        4U);
+    REQUIRE(json_hints == std::vector<std::string>{"Frame Time", "Cache Hit", "RSS"});
+
+    const auto tab_hints =
+        iui::extract_streaming_hints("--- C++26 Core | Zero GPU\nline 1\n=== Vulkan SDF | 112 B\nline 2", 4U);
+    REQUIRE(tab_hints == std::vector<std::string>{"C++26 Core", "Vulkan SDF"});
+  }
+}
+
+TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive widths",
+          "[unit][desktop-core][iui][layout]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  const iui::IuiPalette pal = iui::IuiPalette::from_theme(light_theme());
+
+  auto check_scene_invariants = [](const iui::IuiScene& scene, float expected_max_w) {
+    REQUIRE(scene.width > 0.0F);
+    REQUIRE(scene.width <= expected_max_w + 1.0F);
+    REQUIRE(scene.height > 0.0F);
+    for (const iui::IuiPrimitive& p : scene.primitives) {
+      REQUIRE(std::isfinite(p.rect.x));
+      REQUIRE(std::isfinite(p.rect.y));
+      REQUIRE(p.rect.w >= 0.0F);
+      REQUIRE(p.rect.h >= 0.0F);
+    }
+    for (const iui::IuiLabel& lbl : scene.labels) {
+      REQUIRE_FALSE(lbl.text.empty());
+      REQUIRE(lbl.box.w >= 0.0F);
+      REQUIRE(lbl.box.h > 0.0F);
+    }
+  };
+
+  SECTION("metrics emits tiles, sparklines, sparkline tooltips, and stacks into 2 rows at 380px vs 1 row at 760px") {
+    const iui::IuiBlock blk = iui::parse_iui("ui:metrics",
+                                             R"({"title":"Telemetry","items":[
+          {"label":"Frame p95","value":"1.4 ms","delta":"-38%","trend":"good","sparkline":[2.4,2.0,1.7,1.4]},
+          {"label":"Cache Hit","value":"99.7%","delta":"+18%","trend":"good","progress":0.997},
+          {"label":"Atlas Load","value":"61%","progress":0.61},
+          {"label":"RSS","value":"68 MB","delta":"-24%","trend":"good","sparkline":[92,80,72,68]}
+        ]})");
+    REQUIRE(blk.valid());
+
+    const iui::IuiScene wide = iui::layout_iui(blk, pal, measurer, 760.0F);
+    const iui::IuiScene compact = iui::layout_iui(blk, pal, measurer, 380.0F);
+    check_scene_invariants(wide, 760.0F);
+    check_scene_invariants(compact, 380.0F);
+
+    REQUIRE_FALSE(wide.primitives.empty());
+    REQUIRE_FALSE(wide.labels.empty());
+    REQUIRE(wide.tooltips.size() == 2U);
+    REQUIRE(std::ranges::any_of(wide.tooltips, [](const iui::IuiTooltipZone& z) {
+      return z.text.contains("Frame p95") && z.text.contains("latest 1.4");
+    }));
+    REQUIRE(std::ranges::any_of(wide.primitives,
+                                [](const iui::IuiPrimitive& p) { return p.kind == iui::IuiPrimitive::Kind::line; }));
+    REQUIRE(std::ranges::any_of(wide.primitives, [](const iui::IuiPrimitive& p) {
+      return p.kind == iui::IuiPrimitive::Kind::triangle;
+    }));
+    // 4 tiles -> 1 row at 760px, 2 rows at 380px.
+    REQUIRE(compact.height > wide.height * 1.45F);
+  }
+
+  SECTION("chart emits valid primitives, labels, and tooltips across bar, hbar, line, area, and donut") {
+    const std::array<std::string_view, 5> charts{
+        R"({"chart":"bar","title":"Bar","unit":"ms","labels":["A","B","C"],"series":[{"name":"Old","values":[2.0,3.0,1.5],"hatched":true},{"name":"New","values":[1.0,1.4,0.8]}]})",
+        R"({"chart":"hbar","title":"HBar","unit":"ms","labels":["AST","Layout","Draw"],"values":[0.2,0.4,0.7]})",
+        R"({"chart":"line","title":"Line","labels":["0s","2s","4s"],"values":[50,120,180]})",
+        R"({"chart":"area","title":"Area","unit":"tok/s","labels":["0s","2s","4s"],"values":[40,110,160]})",
+        R"({"chart":"donut","title":"Donut","unit":"MB","data":[{"label":"Atlas","value":18.4},{"label":"Swap","value":16.2},{"label":"SQLite","value":12.8}]})",
+    };
+
+    for (const std::string_view src : charts) {
+      const iui::IuiBlock blk = iui::parse_iui("ui:chart", src);
+      REQUIRE(blk.valid());
+      const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 760.0F);
+      check_scene_invariants(scene, 760.0F);
+      REQUIRE_FALSE(scene.primitives.empty());
+      REQUIRE_FALSE(scene.labels.empty());
+      REQUIRE(scene.tooltips.size() == 3U);
+    }
+
+    // Donut stacks legend below the ring at 380px vs side-by-side at 760px.
+    const iui::IuiBlock donut_blk = iui::parse_iui("ui:chart", charts[4]);
+    const iui::IuiScene donut_wide = iui::layout_iui(donut_blk, pal, measurer, 760.0F);
+    const iui::IuiScene donut_compact = iui::layout_iui(donut_blk, pal, measurer, 380.0F);
+    check_scene_invariants(donut_compact, 380.0F);
+    REQUIRE(std::ranges::any_of(donut_wide.primitives,
+                                [](const iui::IuiPrimitive& p) { return p.kind == iui::IuiPrimitive::Kind::arc; }));
+    REQUIRE(donut_compact.height > donut_wide.height + 40.0F);
+  }
+
+  SECTION("steps, cards, and actions emit expected primitives, action buttons, and compact-width reflow") {
+    const iui::IuiBlock steps_blk = iui::parse_iui("ui:steps",
+                                                   R"({"title":"Release","steps":[
+          {"title":"Unit Tests","status":"done","meta":"1.2s","detail":"All desktop core and model assertions passed cleanly without warnings across Linux release mode."},
+          {"title":"Vulkan Audit","status":"active","meta":"running","detail":"Capturing Light, Dark, and Compact frames under validation layers."},
+          {"title":"Gate","status":"warn","meta":"pending"},
+          {"title":"Error Check","status":"error"},
+          {"title":"Publish","status":"pending"}
+        ]})");
+    const iui::IuiScene steps_wide = iui::layout_iui(steps_blk, pal, measurer, 760.0F);
+    const iui::IuiScene steps_compact = iui::layout_iui(steps_blk, pal, measurer, 380.0F);
+    check_scene_invariants(steps_wide, 760.0F);
+    check_scene_invariants(steps_compact, 380.0F);
+    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const iui::IuiPrimitive& p) {
+      return p.kind == iui::IuiPrimitive::Kind::icon && p.icon == IconKind::check;
+    }));
+    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const iui::IuiPrimitive& p) {
+      return p.kind == iui::IuiPrimitive::Kind::icon && p.icon == IconKind::close;
+    }));
+    REQUIRE(steps_compact.height > steps_wide.height);
+
+    const iui::IuiBlock cards_blk = iui::parse_iui("ui:cards",
+                                                   R"({"title":"Compare","items":[
+          {"title":"Vulkan SDF","badge":"Recommended","recommended":true,"points":["1.4ms p95","68MB RSS"],"footer":"Native"},
+          {"title":"WebView","badge":"Baseline","points":["15ms paint","340MB RSS"],"footer":"IPC"},
+          {"title":"Canvas","badge":"Alt","points":["6ms paint","150MB RSS"],"footer":"2D"}
+        ]})");
+    const iui::IuiScene cards_wide = iui::layout_iui(cards_blk, pal, measurer, 760.0F);
+    const iui::IuiScene cards_compact = iui::layout_iui(cards_blk, pal, measurer, 380.0F);
+    check_scene_invariants(cards_wide, 760.0F);
+    check_scene_invariants(cards_compact, 380.0F);
+    // 3 cards -> 1 row at 760px, 3 stacked rows at 380px.
+    REQUIRE(cards_compact.height > cards_wide.height * 2.0F);
+
+    const iui::IuiBlock acts_blk = iui::parse_iui("ui:actions",
+                                                  R"({"prompt":"Actions","items":[
+          {"label":"Open Desktop Spec","kind":"open_file","value":"docs/design-docs/desktop-ui.md","primary":true},
+          {"label":"Run Full Validation","kind":"send","value":"make ci"},
+          {"label":"Draft Benchmark Prompt","kind":"prefill","value":"Compare p95: "},
+          {"label":"Copy Capture Command","kind":"copy","value":"orangutan-desktop --validate"},
+          {"label":"Read Docs","kind":"open_url","value":"https://oran.dev"}
+        ]})");
+    const iui::IuiScene acts_wide = iui::layout_iui(acts_blk, pal, measurer, 760.0F);
+    const iui::IuiScene acts_compact = iui::layout_iui(acts_blk, pal, measurer, 380.0F);
+    check_scene_invariants(acts_wide, 760.0F);
+    check_scene_invariants(acts_compact, 380.0F);
+    REQUIRE(acts_wide.action_buttons.size() == 5U);
+    REQUIRE(acts_wide.action_buttons[0].kind == iui::ActionKind::open_file);
+    REQUIRE(acts_wide.action_buttons[0].primary);
+    REQUIRE(acts_wide.action_buttons[1].kind == iui::ActionKind::send);
+    REQUIRE(acts_wide.action_buttons[2].kind == iui::ActionKind::prefill);
+    REQUIRE(acts_wide.action_buttons[3].kind == iui::ActionKind::copy);
+    REQUIRE(acts_wide.action_buttons[4].kind == iui::ActionKind::open_url);
+    REQUIRE(acts_compact.height > acts_wide.height);
+
+    const iui::IuiScene invalid_scene = iui::layout_iui(iui::IuiBlock{}, pal, measurer, 760.0F);
+    REQUIRE(invalid_scene.height == 0.0F);
+    REQUIRE(invalid_scene.primitives.empty());
+  }
+}
+
+TEST_CASE("Markdown AST parses DetailsBlock disclosures and CodeBlock metadata titles",
+          "[unit][desktop-core][markdown][ast]") {
+  SECTION("DetailsBlock parses closed, default open, formatted summary, nested blocks, and streaming unclosed") {
+    const std::string_view src = "<details>\n"
+                                 "<summary>**Diagnostic** Trace</summary>\n\n"
+                                 "- Peak instances: `3,184`\n\n"
+                                 "```cpp\n"
+                                 "int ok = 1;\n"
+                                 "```\n"
+                                 "</details>\n\n"
+                                 "<details open>\n"
+                                 "<summary>Open by default</summary>\n\n"
+                                 "Visible immediately.\n"
+                                 "</details>\n";
+
+    const md::Document doc = md::parse(src);
+    REQUIRE(doc.blocks.size() == 2U);
+
+    const auto* d0 = doc.blocks[0].as<md::DetailsBlock>();
+    REQUIRE(d0 != nullptr);
+    REQUIRE_FALSE(d0->default_open);
+    REQUIRE(d0->closed);
+    REQUIRE(d0->summary.size() == 2U);
+    REQUIRE(d0->summary[0].kind == md::InlineKind::bold);
+    REQUIRE(d0->summary[0].text == "Diagnostic");
+    REQUIRE(md::plain_text(d0->summary) == "Diagnostic Trace");
+    REQUIRE(d0->blocks.size() == 2U);
+    REQUIRE(d0->blocks[0].is<md::List>());
+    REQUIRE(d0->blocks[1].is<md::CodeBlock>());
+
+    const auto* d1 = doc.blocks[1].as<md::DetailsBlock>();
+    REQUIRE(d1 != nullptr);
+    REQUIRE(d1->default_open);
+    REQUIRE(d1->closed);
+    REQUIRE(md::plain_text(d1->summary) == "Open by default");
+    REQUIRE(d1->blocks.size() == 1U);
+    REQUIRE(md::plain_text(doc).contains("Visible immediately."));
+
+    // Unclosed streaming <details> stays open with closed == false and matches parse_appended.
+    const std::string stream_src = "Intro\n\n"
+                                   "<details>\n"
+                                   "<summary>Live Trace</summary>\n\n"
+                                   "Streaming step 1";
+    const md::Document stream_doc = md::parse(stream_src, {.streaming = true});
+    REQUIRE(stream_doc.blocks.size() == 2U);
+    const auto* sd = stream_doc.blocks[1].as<md::DetailsBlock>();
+    REQUIRE(sd != nullptr);
+    REQUIRE_FALSE(sd->closed);
+    REQUIRE(md::plain_text(sd->summary) == "Live Trace");
+    REQUIRE(sd->blocks.size() == 1U);
+
+    md::Document inc;
+    for (std::size_t cut = 0U; cut <= stream_src.size(); ++cut) {
+      const std::string_view pfx = std::string_view{stream_src}.substr(0U, cut);
+      inc = md::parse_appended(inc, pfx, {.streaming = true});
+      REQUIRE(inc == md::parse(pfx, {.streaming = true}));
+    }
+
+    // Closed <details> whose body contained only stripped GitHub banner HTML collapses cleanly to summary Paragraph.
+    const md::Document banner_doc =
+        md::parse("<details>\n"
+                  "<summary><strong>Show Banner</strong></summary>\n"
+                  "<p align=\"center\"><img src=\"https://img.shields.io/badge/ci-ok-green\" alt=\"CI\"></p>\n"
+                  "</details>\n");
+    REQUIRE(banner_doc.blocks.size() == 1U);
+    REQUIRE(banner_doc.blocks[0].is<md::Paragraph>());
+    REQUIRE(md::plain_text(banner_doc.blocks[0].as<md::Paragraph>()->spans) == "Show Banner");
+  }
+
+  SECTION("CodeBlock extracts meta and title from title=, file=, path=, filename=, and bare path tokens") {
+    const std::string_view src = "```cpp title=\"apps/desktop-vk/view/usage.cpp:42-48\"\n"
+                                 "int a = 1;\n"
+                                 "```\n\n"
+                                 "```diff file='apps/desktop-vk/shaders/ui.frag' linenums\n"
+                                 "+ float x = 1.0;\n"
+                                 "```\n\n"
+                                 "```cpp apps/desktop-vk/doc/iui_ast.hpp\n"
+                                 "struct Foo {};\n"
+                                 "```\n\n"
+                                 "```cpp foo=bar\n"
+                                 "int b = 2;\n"
+                                 "```\n";
+
+    const md::Document doc = md::parse(src);
+    REQUIRE(doc.blocks.size() == 4U);
+
+    const auto* cb0 = doc.blocks[0].as<md::CodeBlock>();
+    REQUIRE(cb0 != nullptr);
+    REQUIRE(cb0->meta == "title=\"apps/desktop-vk/view/usage.cpp:42-48\"");
+    REQUIRE(cb0->title == "apps/desktop-vk/view/usage.cpp:42-48");
+
+    const auto* cb1 = doc.blocks[1].as<md::CodeBlock>();
+    REQUIRE(cb1 != nullptr);
+    REQUIRE(cb1->meta == "file='apps/desktop-vk/shaders/ui.frag' linenums");
+    REQUIRE(cb1->title == "apps/desktop-vk/shaders/ui.frag");
+
+    const auto* cb2 = doc.blocks[2].as<md::CodeBlock>();
+    REQUIRE(cb2 != nullptr);
+    REQUIRE(cb2->meta == "apps/desktop-vk/doc/iui_ast.hpp");
+    REQUIRE(cb2->title == "apps/desktop-vk/doc/iui_ast.hpp");
+
+    const auto* cb3 = doc.blocks[3].as<md::CodeBlock>();
+    REQUIRE(cb3 != nullptr);
+    REQUIRE(cb3->meta == "foo=bar");
+    REQUIRE(cb3->title.empty());
+  }
+}
+
+TEST_CASE("Markdown layout upgrades tables with smart cells, numeric sorting, row filter, and CJK column protection",
+          "[unit][desktop-core][markdown][layout][table]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("parse_sortable_number and compare_table_cell_text handle currency, units, percentages, and deltas") {
+    REQUIRE(md::parse_sortable_number("$11.09").value_or(0.0) == Catch::Approx(11.09));
+    REQUIRE(md::parse_sortable_number("1.4ms").value_or(0.0) == Catch::Approx(0.0014));
+    REQUIRE(md::parse_sortable_number("99.7%").value_or(0.0) == Catch::Approx(99.7));
+    REQUIRE(md::parse_sortable_number("-40%").value_or(0.0) == Catch::Approx(-40.0));
+    REQUIRE(md::parse_sortable_number("2.4MB").value_or(0.0) == Catch::Approx(2'400'000.0));
+    REQUIRE(md::parse_sortable_number("17.6k").value_or(0.0) == Catch::Approx(17'600.0));
+
+    REQUIRE(md::compare_table_cell_text("$2.50", "$11.09") < 0);
+    REQUIRE(md::compare_table_cell_text("500us", "1.4ms") < 0);
+    REQUIRE(md::compare_table_cell_text("1.4ms", "0.2s") < 0);
+    REQUIRE(md::compare_table_cell_text("-40%", "99.7%") < 0);
+    REQUIRE(md::compare_table_cell_text("512KB", "2.4MB") < 0);
+    REQUIRE(md::compare_table_cell_text("17.6k", "1.2M") < 0);
+    REQUIRE(md::compare_table_cell_text("alpha", "Beta") < 0);
+    REQUIRE(md::compare_table_cell_text("Ready", "ready") == 0);
+  }
+
+  SECTION("smart table cells emit % micro-bars, signed delta pills, and EN+ZH status badges") {
+    const md::Document doc = md::parse("| Module | Coverage | Delta | Status |\n"
+                                       "| :--- | ---: | ---: | :--- |\n"
+                                       "| Core | 98% | +14.2% | Verified |\n"
+                                       "| Layout | 84% | -22.5% | 已验证 |\n"
+                                       "| Bridge | 76% | +9.5% | 进行中 |\n"
+                                       "| Gate | 60% | -5.0% | 待确认 |\n"
+                                       "| Audit | 40% | -12.0% | 失败 |\n");
+
+    const md::DocLayout laid = md::layout_markdown(doc, style, 640.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const md::LaidBlock& blk = *laid.blocks[0];
+
+    // % micro-bars emit paired 4px track + fill rects for each of the 5 rows.
+    const auto pct_bar_rects = std::ranges::count_if(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect && std::abs(d.rect.h - 4.0F) < 0.1F;
+    });
+    REQUIRE(pct_bar_rects == 10);
+
+    // Status badges emit 5px semantic indicator dots (5 rows: Verified, 已验证, 进行中, 待确认, 失败).
+    const auto status_dots = std::ranges::count_if(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::circle && std::abs(d.rect.w - 5.0F) < 0.1F;
+    });
+    REQUIRE(status_dots == 5);
+
+    // Signed delta pills + status pills emit 19px pill rects (5 delta + 5 status = 10).
+    const auto pill_rects = std::ranges::count_if(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::rect && std::abs(d.rect.h - 19.0F) < 0.1F;
+    });
+    REQUIRE(pill_rects == 10);
+
+    // Verify EN+ZH tone colors on rendered text runs.
+    auto find_run = [&blk](std::string_view text) -> const md::LaidRun* {
+      const auto it = std::ranges::find_if(blk.runs, [text](const md::LaidRun& r) { return r.text == text; });
+      return it != blk.runs.end() ? &(*it) : nullptr;
+    };
+    const auto* r_good_zh = find_run("已验证");
+    const auto* r_info_zh = find_run("进行中");
+    const auto* r_warn_zh = find_run("待确认");
+    const auto* r_bad_zh = find_run("失败");
+    const auto* r_delta_pos = find_run("+14.2%");
+    const auto* r_delta_neg = find_run("-22.5%");
+    REQUIRE(r_good_zh != nullptr);
+    REQUIRE(r_info_zh != nullptr);
+    REQUIRE(r_warn_zh != nullptr);
+    REQUIRE(r_bad_zh != nullptr);
+    REQUIRE(r_delta_pos != nullptr);
+    REQUIRE(r_delta_neg != nullptr);
+    REQUIRE(r_good_zh->color.r == Catch::Approx(style.green.r));
+    REQUIRE(r_info_zh->color.r == Catch::Approx(style.blue.r));
+    REQUIRE(r_warn_zh->color.r == Catch::Approx(style.amber.r));
+    REQUIRE(r_bad_zh->color.r == Catch::Approx(style.red.r));
+    REQUIRE(r_delta_pos->color.r == Catch::Approx(style.green.r));
+    REQUIRE(r_delta_neg->color.r == Catch::Approx(style.red.r));
+
+    // 5-row table emits sort_table_col actions but does NOT enable progressive filter (< 6 rows).
+    REQUIRE(std::ranges::count_if(blk.actions, [](const md::LaidAction& a) {
+              return a.kind == md::LaidAction::Kind::sort_table_col;
+            }) == 4);
+    REQUIRE(std::ranges::none_of(blk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_table_filter;
+    }));
+  }
+
+  SECTION("click-to-sort sorts numeric/unit/currency columns and >=6 row tables expose progressive row filter") {
+    const md::Document doc = md::parse("| Service | Cost | Latency | Memory |\n"
+                                       "| :--- | ---: | ---: | ---: |\n"
+                                       "| Vulkan Render | $11.09 | 1.4ms | 2.4MB |\n"
+                                       "| Cache Layer | $2.50 | 500us | 512KB |\n"
+                                       "| Vulkan Atlas | $8.20 | 0.9ms | 18.4MB |\n"
+                                       "| AST Parser | $0.80 | 200us | 17.6k |\n"
+                                       "| SQLite WAL | $4.10 | 2.1ms | 1.2MB |\n"
+                                       "| Bridge Sync | $19.99 | 1.8ms | 4.0MB |\n");
+
+    const md::DocLayout def = md::layout_markdown(doc, style, 620.0F, measurer, cache);
+    REQUIRE(std::ranges::any_of(def.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_table_filter && a.label == "Filter";
+    }));
+
+    // Ascending numeric sort on Cost ($0.80 < $2.50 < $4.10 < $8.20 < $11.09 < $19.99).
+    md::BlockUiState asc_state{.sort_col = 1, .sort_dir = 1};
+    md::LayoutOptions asc_opt{.block_ui_state = [&asc_state](std::size_t) { return &asc_state; }};
+    const md::DocLayout asc = md::layout_markdown(doc, style, 620.0F, measurer, cache, asc_opt);
+    const std::string& asc_plain = asc.blocks[0]->plain;
+    REQUIRE(asc_plain.find("$0.80") < asc_plain.find("$2.50"));
+    REQUIRE(asc_plain.find("$2.50") < asc_plain.find("$11.09"));
+    REQUIRE(asc_plain.find("$11.09") < asc_plain.find("$19.99"));
+    REQUIRE(std::ranges::any_of(asc.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::chevron_up;
+    }));
+
+    // Descending numeric sort on Latency (2.1ms > 1.8ms > 1.4ms > 0.9ms > 500us > 200us).
+    md::BlockUiState desc_state{.sort_col = 2, .sort_dir = -1};
+    md::LayoutOptions desc_opt{.block_ui_state = [&desc_state](std::size_t) { return &desc_state; }};
+    const md::DocLayout desc = md::layout_markdown(doc, style, 620.0F, measurer, cache, desc_opt);
+    const std::string& desc_plain = desc.blocks[0]->plain;
+    REQUIRE(desc_plain.find("2.1ms") < desc_plain.find("1.4ms"));
+    REQUIRE(desc_plain.find("1.4ms") < desc_plain.find("500us"));
+    REQUIRE(desc_plain.find("500us") < desc_plain.find("200us"));
+    REQUIRE(std::ranges::any_of(desc.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::chevron_down;
+    }));
+
+    // Progressive row filter narrows visible rows and reports exact match ratio.
+    md::BlockUiState filt_state{.filter_open = true, .filter_query = "vulkan"};
+    md::LayoutOptions filt_opt{.block_ui_state = [&filt_state](std::size_t) { return &filt_state; }};
+    const md::DocLayout filt = md::layout_markdown(doc, style, 620.0F, measurer, cache, filt_opt);
+    REQUIRE(filt.blocks[0]->table_filter_rect.w > 0.0F);
+    REQUIRE(filt.blocks[0]->table_filter_count == "2 / 6");
+    REQUIRE(filt.blocks[0]->plain.contains("Vulkan Render"));
+    REQUIRE(filt.blocks[0]->plain.contains("Vulkan Atlas"));
+    REQUIRE_FALSE(filt.blocks[0]->plain.contains("SQLite WAL"));
+
+    // Unmatched query renders empty state without crashing.
+    md::BlockUiState none_state{.filter_open = true, .filter_query = "nonexistent-module"};
+    md::LayoutOptions none_opt{.block_ui_state = [&none_state](std::size_t) { return &none_state; }};
+    const md::DocLayout none = md::layout_markdown(doc, style, 620.0F, measurer, cache, none_opt);
+    REQUIRE(none.blocks[0]->table_filter_count == "0 / 6");
+    REQUIRE(
+        std::ranges::any_of(none.blocks[0]->runs, [](const md::LaidRun& r) { return r.text == "No matching rows"; }));
+  }
+
+  SECTION("CJK table column width regression protects short CJK columns from 1-char orphan starvation") {
+    const md::Document doc = md::parse(
+        "| 模块 | 状态 | 详细说明 |\n"
+        "| :--- | :--- | :--- |\n"
+        "| 增量解析 | 已验证 | 复用未变动前缀 AST 块并在流式到达每个 UTF-8 边界时保持与全量解析完全一致的输出 |\n"
+        "| 布局缓存 | 进行中 | 通过块内容哈希与交互状态哈希隔离 BlockLayoutCache 键值，避免滚动与切换标签重复排版 |\n"
+        "| 渲染管线 | 待确认 | 单次实例化绘制圆角面板、斜线柱状图、圆弧环图与微进度条，保持 112 字节实例对齐 |\n"
+        "| 词法高亮 | 已完成 | 支持多语言无损分词并自动提取文件路径标签与差异统计计数，无需额外边框线框 |\n");
+
+    const md::DocLayout laid = md::layout_markdown(doc, style, 480.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const md::LaidBlock& blk = *laid.blocks[0];
+
+    // Locate sort_table_col header hitboxes to inspect resolved column widths directly.
+    std::array<float, 3> col_widths{};
+    for (const md::LaidAction& act : blk.actions) {
+      if (act.kind == md::LaidAction::Kind::sort_table_col && act.aux_index < 3U) {
+        col_widths[act.aux_index] = act.rect.w;
+      }
+    }
+    // 4 CJK chars at cell_pt (~13.16pt) need ~53px + column padding; must never starve to 1-char (~28-36px) width!
+    REQUIRE(col_widths[0] >= 60.0F);
+    REQUIRE(col_widths[1] >= 60.0F);
+    REQUIRE(col_widths[2] > col_widths[0]);
+
+    // Every short 4-char CJK cell in column 0 stays intact on a single line (no 1-char vertical orphan splits).
+    for (const std::string_view label : {"增量解析", "布局缓存", "渲染管线", "词法高亮"}) {
+      REQUIRE(std::ranges::any_of(blk.runs, [label](const md::LaidRun& r) { return r.text == label; }));
+    }
+    for (const std::string_view status : {"已验证", "进行中", "待确认", "已完成"}) {
+      REQUIRE(std::ranges::any_of(blk.runs, [status](const md::LaidRun& r) { return r.text == status; }));
+    }
+  }
+}
+
+TEST_CASE(
+    "Markdown layout renders task progress, details disclosures, code pills/diffs/shimmer, footnotes, and file links",
+    "[unit][desktop-core][markdown][layout]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("interactive task list emits progress strip for >=2 items and task_toggle_mask toggles completion") {
+    const md::Document single_doc = md::parse("- [x] Lone task\n");
+    const md::DocLayout single_laid = md::layout_markdown(single_doc, style, 480.0F, measurer, cache);
+    REQUIRE(std::ranges::none_of(single_laid.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && r.text.contains("/");
+    }));
+
+    const md::Document doc = md::parse("- [x] Register iui_ast\n"
+                                       "- [x] Wire upsert_message\n"
+                                       "- [ ] Verify dark theme\n"
+                                       "- [ ] Tag release\n");
+
+    const md::DocLayout def = md::layout_markdown(doc, style, 480.0F, measurer, cache);
+    const md::LaidBlock& b0 = *def.blocks[0];
+    REQUIRE(std::ranges::any_of(b0.runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && r.text == "2 / 4 · 50%";
+    }));
+    REQUIRE(std::ranges::count_if(b0.actions, [](const md::LaidAction& a) {
+              return a.kind == md::LaidAction::Kind::toggle_task_item;
+            }) == 4);
+    REQUIRE(std::ranges::count_if(b0.decor, [](const md::LaidDecor& d) {
+              return d.kind == md::LaidDecor::Kind::checkbox && d.checked;
+            }) == 2);
+
+    // Toggle unchecked item 2 -> 3 / 4 · 75%.
+    md::BlockUiState toggle_one{.task_toggle_mask = (1ULL << 2U)};
+    md::LayoutOptions opt1{.block_ui_state = [&toggle_one](std::size_t) { return &toggle_one; }};
+    const md::DocLayout l1 = md::layout_markdown(doc, style, 480.0F, measurer, cache, opt1);
+    REQUIRE(std::ranges::any_of(l1.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && r.text == "3 / 4 · 75%";
+    }));
+    REQUIRE(std::ranges::count_if(l1.blocks[0]->decor, [](const md::LaidDecor& d) {
+              return d.kind == md::LaidDecor::Kind::checkbox && d.checked;
+            }) == 3);
+
+    // Toggle both unchecked items -> 4 / 4 · 100%, and toggling item 0 unchecks it -> 1 / 4 · 25%.
+    md::BlockUiState toggle_all{.task_toggle_mask = (1ULL << 2U) | (1ULL << 3U)};
+    md::LayoutOptions opt_all{.block_ui_state = [&toggle_all](std::size_t) { return &toggle_all; }};
+    const md::DocLayout l_all = md::layout_markdown(doc, style, 480.0F, measurer, cache, opt_all);
+    REQUIRE(std::ranges::any_of(l_all.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && r.text == "4 / 4 · 100%";
+    }));
+
+    md::BlockUiState uncheck_first{.task_toggle_mask = 1ULL};
+    md::LayoutOptions opt_uncheck{.block_ui_state = [&uncheck_first](std::size_t) { return &uncheck_first; }};
+    const md::DocLayout l_uncheck = md::layout_markdown(doc, style, 480.0F, measurer, cache, opt_uncheck);
+    REQUIRE(std::ranges::any_of(l_uncheck.blocks[0]->runs, [](const md::LaidRun& r) {
+      return r.role == md::RunRole::marker && r.text == "1 / 4 · 25%";
+    }));
+  }
+
+  SECTION("details disclosure honors open/closed state and forces open with shimmer while streaming unclosed") {
+    const md::Document collapsed_doc = md::parse("<details>\n"
+                                                 "<summary>Diagnostic Trace</summary>\n\n"
+                                                 "Hidden diagnostic detail.\n"
+                                                 "</details>\n");
+    const md::DocLayout c_closed = md::layout_markdown(collapsed_doc, style, 520.0F, measurer, cache);
+    REQUIRE(std::ranges::any_of(c_closed.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::chevron_right;
+    }));
+    REQUIRE(std::ranges::any_of(c_closed.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_details && a.label == "Diagnostic Trace";
+    }));
+    REQUIRE_FALSE(c_closed.blocks[0]->plain.contains("Hidden diagnostic detail."));
+
+    md::BlockUiState exp_state{.expanded = true};
+    md::LayoutOptions exp_opt{.block_ui_state = [&exp_state](std::size_t) { return &exp_state; }};
+    const md::DocLayout c_open = md::layout_markdown(collapsed_doc, style, 520.0F, measurer, cache, exp_opt);
+    REQUIRE(std::ranges::any_of(c_open.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::chevron_down;
+    }));
+    REQUIRE(c_open.blocks[0]->plain.contains("Hidden diagnostic detail."));
+    REQUIRE(c_open.height > c_closed.height);
+
+    // `<details open>` starts open by default and collapses when toggled.
+    const md::Document open_doc = md::parse("<details open>\n<summary>Expanded</summary>\n\nBody text\n</details>\n");
+    const md::DocLayout o_def = md::layout_markdown(open_doc, style, 520.0F, measurer, cache);
+    REQUIRE(o_def.blocks[0]->plain.contains("Body text"));
+    const md::DocLayout o_toggled = md::layout_markdown(open_doc, style, 520.0F, measurer, cache, exp_opt);
+    REQUIRE_FALSE(o_toggled.blocks[0]->plain.contains("Body text"));
+
+    // Unclosed streaming <details> stays open with inset shimmer and no toggle action.
+    const md::Document stream_doc =
+        md::parse("<details>\n<summary>Live Output</summary>\n\nStreaming log line", {.streaming = true});
+    const md::DocLayout s_laid = md::layout_markdown(stream_doc, style, 520.0F, measurer, cache);
+    REQUIRE(s_laid.blocks[0]->plain.contains("Streaming log line"));
+    REQUIRE(std::ranges::none_of(s_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_details;
+    }));
+    REQUIRE(std::ranges::any_of(s_laid.blocks[0]->decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::math_shimmer && d.rect.y > 0.0F && d.rect.x > 0.0F;
+    }));
+  }
+
+  SECTION("code blocks emit clickable file-path pill, automatic diff +N/-M stats, and inset streaming shimmer") {
+    const md::Document diff_doc = md::parse("```diff title=\"apps/desktop-vk/shaders/ui.frag:182-194\"\n"
+                                            "--- a/ui.frag\n"
+                                            "+++ b/ui.frag\n"
+                                            "- vec4 hatch = mix(a, b, 0.5);\n"
+                                            "- out_color = hatch;\n"
+                                            "+ float phase = fract(x);\n"
+                                            "+ float aa = max(fwidth(phase), 0.02);\n"
+                                            "+ out_color = mix(b, a, aa);\n"
+                                            "```\n");
+    const md::DocLayout diff_laid = md::layout_markdown(diff_doc, style, 620.0F, measurer, cache);
+    const md::LaidBlock& dblk = *diff_laid.blocks[0];
+    REQUIRE(std::ranges::any_of(dblk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::file_code;
+    }));
+    REQUIRE(std::ranges::any_of(dblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "apps/desktop-vk/shaders/ui.frag" &&
+             a.label == "apps/desktop-vk/shaders/ui.frag:182-194";
+    }));
+    REQUIRE(std::ranges::any_of(dblk.runs,
+                                [](const md::LaidRun& r) { return r.role == md::RunRole::marker && r.text == "+3"; }));
+    REQUIRE(std::ranges::any_of(dblk.runs,
+                                [](const md::LaidRun& r) { return r.role == md::RunRole::marker && r.text == "-2"; }));
+
+    // Inset streaming shimmer bar (y > 0, strictly below metadata row) on unclosed ui:* and mermaid code fences.
+    for (const std::string_view stream_fence :
+         {"```ui:metrics\n{\"items\":[{\"label\":\"FPS\"", "```mermaid\nflowchart LR\n  A --> B"}) {
+      const md::Document sdoc = md::parse(stream_fence, {.streaming = true});
+      const md::DocLayout slaid = md::layout_markdown(sdoc, style, 520.0F, measurer, cache);
+      const md::LaidBlock& sblk = *slaid.blocks[0];
+      REQUIRE(sblk.is_streaming_code);
+      const auto meta_it =
+          std::ranges::find_if(sblk.runs, [](const md::LaidRun& r) { return r.role == md::RunRole::marker; });
+      const auto shim_it = std::ranges::find_if(sblk.decor, [](const md::LaidDecor& d) {
+        return d.kind == md::LaidDecor::Kind::math_shimmer;
+      });
+      REQUIRE(meta_it != sblk.runs.end());
+      REQUIRE(shim_it != sblk.decor.end());
+      REQUIRE(shim_it->rect.y > 0.0F);
+      REQUIRE(shim_it->rect.y >= meta_it->box.y + meta_it->box.h);
+      REQUIRE(shim_it->rect.x > 0.0F);
+      REQUIRE(shim_it->rect.x + shim_it->rect.w < 520.0F);
+    }
+  }
+
+  SECTION("footnote hover preview populates jump_footnote::label and relative links emit iui_open_file") {
+    const md::Document doc =
+        md::parse("Read [desktop-ui.md](docs/design-docs/desktop-ui.md#L12), [Makefile](Makefile), "
+                  "[escape](../secret.txt), and [site](https://oran.dev)[^1].\n\n"
+                  "[^1]: Zero-overhead SDF pipeline validated across Light and Dark.\n");
+
+    const md::DocLayout laid = md::layout_markdown(doc, style, 620.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 2U);
+    const md::LaidBlock& pblk = *laid.blocks[0];
+
+    REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::jump_footnote && a.payload == "1" &&
+             a.label == "Zero-overhead SDF pipeline validated across Light and Dark.";
+    }));
+    REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "docs/design-docs/desktop-ui.md";
+    }));
+    REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "Makefile";
+    }));
+    REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::open_url && a.payload == "https://oran.dev";
+    }));
+    // Parent-traversal relative path must NOT emit iui_open_file.
+    REQUIRE(std::ranges::none_of(pblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload.contains("secret.txt");
+    }));
+  }
+}
+
+TEST_CASE(
+    "Markdown layout dispatches explicit ui:* blocks, recursive ui:tabs, Source toggle, shimmer, and state_hash cache",
+    "[unit][desktop-core][markdown][layout][iui]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{64U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("explicit ui:* dispatch renders native scenes, maps action kinds, toggles Source, and falls back on invalid "
+          "JSON") {
+    const md::Document metrics_doc =
+        md::parse("```ui:metrics\n"
+                  "{\"items\":[{\"label\":\"Frame p95\",\"value\":\"1.4 "
+                  "ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,1.9,1.4]}]}\n"
+                  "```\n");
+
+    const md::DocLayout view = md::layout_markdown(metrics_doc, style, 600.0F, measurer, cache);
+    const md::LaidBlock& vblk = *view.blocks[0];
+    REQUIRE(std::ranges::any_of(vblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_iui_source && a.hover_only && a.label == "Source";
+    }));
+    REQUIRE(std::ranges::any_of(vblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::hover_tooltip && a.payload.contains("Frame p95");
+    }));
+    REQUIRE(std::ranges::any_of(vblk.runs, [](const md::LaidRun& r) { return r.text == "1.4 ms"; }));
+
+    // Toggling Source via BlockUiState::expanded renders syntax-highlighted JSON with a View toggle button.
+    md::BlockUiState src_state{.expanded = true};
+    md::LayoutOptions src_opt{.block_ui_state = [&src_state](std::size_t) { return &src_state; }};
+    const md::DocLayout src_view = md::layout_markdown(metrics_doc, style, 600.0F, measurer, cache, src_opt);
+    const md::LaidBlock& sblk = *src_view.blocks[0];
+    REQUIRE(std::ranges::any_of(sblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_iui_source && a.label == "View";
+    }));
+    REQUIRE(std::ranges::any_of(sblk.runs, [](const md::LaidRun& r) { return r.role == md::RunRole::code_token; }));
+
+    // ui:actions maps all 5 action kinds into typed LaidAction variants.
+    const md::Document act_doc = md::parse("```ui:actions\n"
+                                           "{\"items\":["
+                                           "{\"label\":\"Send\",\"kind\":\"send\",\"value\":\"go\",\"primary\":true},"
+                                           "{\"label\":\"Prefill\",\"kind\":\"prefill\",\"value\":\"draft\"},"
+                                           "{\"label\":\"File\",\"kind\":\"open_file\",\"value\":\"README.md\"},"
+                                           "{\"label\":\"Copy\",\"kind\":\"copy\",\"value\":\"cmd\"},"
+                                           "{\"label\":\"URL\",\"kind\":\"open_url\",\"value\":\"https://oran.dev\"}"
+                                           "]}\n"
+                                           "```\n");
+    const md::DocLayout act_view = md::layout_markdown(act_doc, style, 600.0F, measurer, cache);
+    const auto& acts = act_view.blocks[0]->actions;
+    REQUIRE(std::ranges::any_of(acts, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_send_prompt && a.primary && a.payload == "go";
+    }));
+    REQUIRE(std::ranges::any_of(acts, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_prefill_prompt && a.payload == "draft";
+    }));
+    REQUIRE(std::ranges::any_of(acts, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "README.md";
+    }));
+    REQUIRE(std::ranges::any_of(acts, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_copy_text && a.payload == "cmd";
+    }));
+    REQUIRE(std::ranges::any_of(acts, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::open_url && a.payload == "https://oran.dev";
+    }));
+
+    // Invalid ui:metrics JSON safely degrades to a plain code block without toggle_iui_source.
+    const md::Document bad_doc = md::parse("```ui:metrics\n{bad json\n```\n");
+    const md::DocLayout bad_laid = md::layout_markdown(bad_doc, style, 600.0F, measurer, cache);
+    REQUIRE(std::ranges::none_of(bad_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::toggle_iui_source;
+    }));
+  }
+
+  SECTION("ui:tabs switches recursively laid-out nested Markdown content via BlockUiState::active_tab") {
+    const md::Document tabs_doc = md::parse("````ui:tabs\n"
+                                            "--- C++26 Core | Zero GPU\n"
+                                            "Core tab intro.\n\n"
+                                            "```cpp\n"
+                                            "int tab_zero = 1;\n"
+                                            "```\n"
+                                            "--- SQLite WAL | Incremental\n"
+                                            "| Operation | Latency |\n"
+                                            "| :--- | ---: |\n"
+                                            "| Upsert | 0.19ms |\n"
+                                            "````\n");
+
+    const md::DocLayout tab0 = md::layout_markdown(tabs_doc, style, 620.0F, measurer, cache);
+    const md::LaidBlock& b0 = *tab0.blocks[0];
+    REQUIRE(b0.active_tab == 0U);
+    REQUIRE(b0.active_tab_rect.w > 0.0F);
+    REQUIRE(std::ranges::count_if(b0.actions, [](const md::LaidAction& a) {
+              return a.kind == md::LaidAction::Kind::select_tab;
+            }) == 2);
+    REQUIRE(b0.plain.contains("Core tab intro."));
+    REQUIRE(b0.plain.contains("int tab_zero = 1;"));
+    REQUIRE_FALSE(b0.plain.contains("Upsert"));
+
+    md::BlockUiState tab1_state{.active_tab = 1U};
+    md::LayoutOptions tab1_opt{.block_ui_state = [&tab1_state](std::size_t) { return &tab1_state; }};
+    const md::DocLayout tab1 = md::layout_markdown(tabs_doc, style, 620.0F, measurer, cache, tab1_opt);
+    const md::LaidBlock& b1 = *tab1.blocks[0];
+    REQUIRE(b1.active_tab == 1U);
+    REQUIRE(b1.active_tab_rect.x > b0.active_tab_rect.x);
+    REQUIRE(b1.plain.contains("Upsert\t0.19ms"));
+    REQUIRE_FALSE(b1.plain.contains("int tab_zero = 1;"));
+
+    // Out-of-bounds active_tab clamps safely to the last valid tab.
+    md::BlockUiState oob_state{.active_tab = 99U};
+    md::LayoutOptions oob_opt{.block_ui_state = [&oob_state](std::size_t) { return &oob_state; }};
+    const md::DocLayout oob = md::layout_markdown(tabs_doc, style, 620.0F, measurer, cache, oob_opt);
+    REQUIRE(oob.blocks[0]->active_tab == 1U);
+    REQUIRE(oob.blocks[0]->plain.contains("Upsert\t0.19ms"));
+  }
+
+  SECTION("unclosed streaming ui:* fence emits shimmer placeholder with extracted streaming hints") {
+    const md::Document stream_doc =
+        md::parse("```ui:metrics\n"
+                  "{\"items\":[{\"label\":\"Frame Time\",\"value\":\"1.4ms\"},{\"label\":\"Cache Hit\"",
+                  {.streaming = true});
+    const md::DocLayout laid = md::layout_markdown(stream_doc, style, 560.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const md::LaidBlock& blk = *laid.blocks[0];
+    REQUIRE(blk.is_streaming_code);
+    REQUIRE(std::ranges::any_of(blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::math_shimmer && d.rect.y > 0.0F;
+    }));
+    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) { return r.text == "Metrics · streaming…"; }));
+    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) { return r.text == "Frame Time"; }));
+    REQUIRE(std::ranges::any_of(blk.runs, [](const md::LaidRun& r) { return r.text == "Cache Hit"; }));
+  }
+
+  SECTION("BlockLayoutCache::Key::state_hash separates cache entries cleanly across differing BlockUiState values") {
+    // Direct Key separation check.
+    md::BlockLayoutCache direct_cache{16U};
+    const md::BlockLayoutCache::Key k1{.block_h1 = 10U,
+                                       .block_h2 = 20U,
+                                       .style_hash = 30U,
+                                       .state_hash = 100U,
+                                       .width_half_px = 1200U};
+    const md::BlockLayoutCache::Key k2{.block_h1 = 10U,
+                                       .block_h2 = 20U,
+                                       .style_hash = 30U,
+                                       .state_hash = 200U,
+                                       .width_half_px = 1200U};
+    REQUIRE(k1 != k2);
+    auto b1 = std::make_shared<md::LaidBlock>();
+    b1->plain = "state-1";
+    auto b2 = std::make_shared<md::LaidBlock>();
+    b2->plain = "state-2";
+    direct_cache.insert(k1, b1);
+    direct_cache.insert(k2, b2);
+    REQUIRE(direct_cache.find(k1)->plain == "state-1");
+    REQUIRE(direct_cache.find(k2)->plain == "state-2");
+
+    // End-to-end document cache isolation across 4 interactive block kinds.
+    const md::Document doc = md::parse("| A | B |\n"
+                                       "| :--- | ---: |\n"
+                                       "| x | 2 |\n"
+                                       "| y | 1 |\n"
+                                       "| z | 3 |\n\n"
+                                       "- [x] First\n"
+                                       "- [ ] Second\n\n"
+                                       "<details>\n"
+                                       "<summary>More</summary>\n\n"
+                                       "Body\n"
+                                       "</details>\n\n"
+                                       "```ui:tabs\n"
+                                       "--- One\nAlpha\n"
+                                       "--- Two\nBeta\n"
+                                       "```\n");
+
+    md::BlockLayoutCache doc_cache{64U};
+    std::array<md::BlockUiState, 4> states{};
+    md::LayoutOptions opts{
+        .block_ui_state = [&states](std::size_t idx) -> const md::BlockUiState* {
+          return idx < states.size() ? &states[idx] : nullptr;
+        },
+    };
+
+    const md::DocLayout l0 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(l0.blocks.size() == 4U);
+    REQUIRE(doc_cache.miss_count() == 4U);
+    REQUIRE(doc_cache.hit_count() == 0U);
+
+    // Mutate only tabs active_tab -> 3 hits on unchanged blocks + 1 miss on tabs block.
+    states[3].active_tab = 1U;
+    const md::DocLayout l1 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(doc_cache.hit_count() == 3U);
+    REQUIRE(doc_cache.miss_count() == 5U);
+    REQUIRE(l1.blocks[0].get() == l0.blocks[0].get());
+    REQUIRE(l1.blocks[3].get() != l0.blocks[3].get());
+
+    // Mutate only task_toggle_mask -> 3 hits + 1 miss on list block.
+    states[1].task_toggle_mask = (1ULL << 1U);
+    const md::DocLayout l2 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(doc_cache.hit_count() == 6U);
+    REQUIRE(doc_cache.miss_count() == 6U);
+    REQUIRE(l2.blocks[1].get() != l0.blocks[1].get());
+
+    // Mutate only table sort_col/sort_dir -> 3 hits + 1 miss on table block.
+    states[0].sort_col = 1;
+    states[0].sort_dir = 1;
+    const md::DocLayout l3 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(doc_cache.hit_count() == 9U);
+    REQUIRE(doc_cache.miss_count() == 7U);
+    REQUIRE(l3.blocks[0].get() != l0.blocks[0].get());
+
+    // Mutate only details expanded -> 3 hits + 1 miss on details block.
+    states[2].expanded = true;
+    const md::DocLayout l4 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(doc_cache.hit_count() == 12U);
+    REQUIRE(doc_cache.miss_count() == 8U);
+    REQUIRE(l4.blocks[2].get() != l0.blocks[2].get());
+
+    // Restoring default state hits all 4 original cached entries with zero new misses!
+    states = {};
+    const md::DocLayout l5 = md::layout_markdown(doc, style, 560.0F, measurer, doc_cache, opts);
+    REQUIRE(doc_cache.hit_count() == 16U);
+    REQUIRE(doc_cache.miss_count() == 8U);
+    for (std::size_t i = 0U; i < 4U; ++i) {
+      REQUIRE(l5.blocks[i].get() == l0.blocks[i].get());
+    }
+  }
 }
