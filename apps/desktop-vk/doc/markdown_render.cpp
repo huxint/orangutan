@@ -2,12 +2,96 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <string>
 #include <utility>
 
 #include "text/text_shaping.hpp"
 
 namespace orangutan::vkui::md {
 namespace {
+
+struct ScopedOpacity {
+  DrawList& dl;
+  float prev{1.0F};
+
+  ScopedOpacity(DrawList& draw_list, float mul) noexcept : dl{draw_list}, prev{draw_list.opacity()} {
+    if (mul < 0.999F) {
+      dl.set_opacity(prev * std::clamp(mul, 0.0F, 1.0F));
+    }
+  }
+  ScopedOpacity(const ScopedOpacity&) = delete;
+  ScopedOpacity& operator=(const ScopedOpacity&) = delete;
+  ~ScopedOpacity() noexcept {
+    dl.set_opacity(prev);
+  }
+};
+
+[[nodiscard]] constexpr std::uint64_t hash_block_key(std::uint64_t doc_key, std::size_t bi) noexcept {
+  return doc_key ^ (static_cast<std::uint64_t>(bi) * 1315423911ULL + 0x9E3779B97F4A7C15ULL);
+}
+
+[[nodiscard]] std::string format_tooltip_text(std::string_view raw) {
+  if (!raw.contains('\n')) {
+    return std::string{raw};
+  }
+  std::string out;
+  out.reserve(raw.size() + 8U);
+  for (std::size_t i = 0U; i < raw.size(); ++i) {
+    if (raw[i] == '\n') {
+      if (!out.empty() && out.back() != ' ') {
+        out.append(" · ");
+      }
+    } else if (raw[i] != '\r') {
+      out.push_back(raw[i]);
+    }
+  }
+  return out;
+}
+
+[[nodiscard]] bool action_has_underlying_runs(const LaidBlock& blk, const LaidAction& act) noexcept {
+  for (const auto& run : blk.runs) {
+    if (run.scroll_group != act.scroll_group || run.role == RunRole::math_anchor ||
+        run.role == RunRole::diagram_anchor) {
+      continue;
+    }
+    if (run.box.intersects(act.rect)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+[[nodiscard]] bool is_static_tab_underline(const LaidBlock& blk, const LaidDecor& d) noexcept {
+  if (blk.active_tab_rect.w <= 0.0F || d.kind != LaidDecor::Kind::rect || d.scroll_group != 0U) {
+    return false;
+  }
+  const float exp_x = blk.active_tab_rect.x + 2.0F;
+  const float exp_y = blk.active_tab_rect.bottom() - 1.5F;
+  const float exp_w = std::max(8.0F, blk.active_tab_rect.w - 4.0F);
+  return std::abs(d.rect.x - exp_x) < 0.6F && std::abs(d.rect.y - exp_y) < 0.6F &&
+         std::abs(d.rect.w - exp_w) < 0.6F && std::abs(d.rect.h - 2.5F) < 0.6F;
+}
+
+[[nodiscard]] bool is_card_backdrop_decor(const LaidBlock& blk, const LaidDecor& d) noexcept {
+  return d.kind == LaidDecor::Kind::rect && d.scroll_group == 0U && d.rect.w >= blk.width - 1.0F && d.rect.h >= 40.0F;
+}
+
+[[nodiscard]] Rect block_hscroll_clip(const LaidBlock& blk, float x, float by) noexcept {
+  const float top_in = std::max(0.0F, blk.scroll_clip_top);
+  return Rect{x, by + top_in, std::max(0.0F, blk.scroll_viewport_w), std::max(0.0F, blk.height - top_in)};
+}
+
+[[nodiscard]] std::uint64_t effective_filter_focus_id(const PaintOptions& options) noexcept {
+  if (options.filter_focus_id != 0ULL) {
+    return options.filter_focus_id;
+  }
+  return options.doc_key != 0ULL ? widget_id("md.table.filter", options.doc_key) : kMdTableFilterFocusId;
+}
+
+[[nodiscard]] bool can_toggle_block_expanded(const PaintOptions& options) noexcept {
+  return static_cast<bool>(options.on_mutate_block) || static_cast<bool>(options.on_toggle_code_collapse);
+}
 
 [[nodiscard]] std::uint64_t fnv1a_salted(std::string_view input) noexcept {
   std::uint64_t hash = 0x9E3779B97F4A7C15ULL ^ 14695981039346656037ULL;
@@ -67,14 +151,9 @@ void draw_decor(UiCtx& ctx,
     case LaidDecor::Kind::icon:
       ctx.dl.icon(d.icon, r.center_x(), r.center_y(), r.w, fill);
       break;
-    case LaidDecor::Kind::code_fade: {
-      // Soft 3-step gradient veil over bottom of collapsed code block
-      const float step_h = r.h / 3.0F;
-      ctx.dl.rect(Rect{r.x, r.y, r.w, step_h}, 0.0F, fill.with_alpha(0.35F));
-      ctx.dl.rect(Rect{r.x, r.y + step_h, r.w, step_h}, 0.0F, fill.with_alpha(0.72F));
-      ctx.dl.rect(Rect{r.x, r.y + step_h * 2.0F, r.w, step_h + 1.0F}, 0.0F, fill.with_alpha(0.96F));
+    case LaidDecor::Kind::code_fade:
+      ctx.dl.rect_gradient(r, 0.0F, fill.with_alpha(0.0F), fill.with_alpha(0.98F * alpha_mul));
       break;
-    }
     case LaidDecor::Kind::wavy_underline: {
       const float step = 3.2F;
       const float amp = std::max(1.1F, r.h * 0.5F);
@@ -130,6 +209,25 @@ void draw_decor(UiCtx& ctx,
     case LaidDecor::Kind::arc:
       ctx.dl.arc(r.center_x(), r.center_y(), d.radius, d.aux[0], d.aux[1], std::max(0.5F, d.border_w), fill);
       break;
+    case LaidDecor::Kind::rect_gradient:
+      if (d.aux[0] > 0.5F) {
+        ctx.dl.rect_gradient_h(r, d.radius, fill, border);
+      } else {
+        ctx.dl.rect_gradient(r, d.radius, fill, border);
+      }
+      break;
+    case LaidDecor::Kind::rect_hatched:
+      ctx.dl.rect_hatched(r,
+                          d.radius,
+                          fill,
+                          border,
+                          d.aux[0] > 0.0F ? d.aux[0] : 6.0F,
+                          d.aux[1] > 0.0F ? d.aux[1] : 0.38F,
+                          d.aux[2]);
+      break;
+    case LaidDecor::Kind::ring:
+      ctx.dl.ring(r.center_x(), r.center_y(), d.radius, std::max(0.5F, d.border_w), fill);
+      break;
   }
   static_cast<void>(style);
 }
@@ -142,7 +240,9 @@ void draw_math_glyphs(UiCtx& ctx,
                       std::uint8_t scroll_group,
                       std::uint32_t doc_plain_offset,
                       std::uint64_t doc_key,
-                      const PaintReveal& reveal) {
+                      const PaintReveal& reveal,
+                      float body_reveal_y = 1e9F,
+                      float body_reveal_alpha = 1.0F) {
   const std::size_t n = blk.math_glyphs.size();
   std::size_t i = 0U;
   while (i < n) {
@@ -174,6 +274,11 @@ void draw_math_glyphs(UiCtx& ctx,
       if (by + mg.pt * 1.5F < clip.y - 8.0F || by - mg.pt * 2.5F > clip.y + clip.h + 8.0F) {
         continue;
       }
+      const float local_alpha = (body_reveal_alpha < 0.995F && mg.baseline_y >= body_reveal_y) ? body_reveal_alpha : 1.0F;
+      if (local_alpha <= 0.002F) {
+        continue;
+      }
+      const ScopedOpacity op{ctx.dl, local_alpha};
       if (!group_unsettled) {
         ctx.atlas.draw_math_glyph(ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color);
         continue;
@@ -372,21 +477,278 @@ void draw_block_selection_highlights(UiCtx& ctx,
     if (my < by || my > by + blk.height) {
       continue;
     }
+    if (blk.table_filter_rect.w > 0.0F && blk.table_filter_rect.h > 0.0F &&
+        blk.table_filter_rect.translated(origin_x, by).contains(mx, my)) {
+      return true;
+    }
     const bool has_hscroll = blk.scroll_content_w > blk.scroll_viewport_w + 0.5F;
+    const Rect hclip = has_hscroll ? block_hscroll_clip(blk, origin_x, by) : Rect{};
     const float sx = (has_hscroll && options.get_table_scroll_x)
                          ? std::clamp(options.get_table_scroll_x(bi), 0.0F, blk.scroll_content_w - blk.scroll_viewport_w)
                          : 0.0F;
     for (const auto& act : blk.actions) {
-      if (act.kind == LaidAction::Kind::open_url) {
-        continue;  // Allow drag-selecting across link text while preserving clean clicks.
+      if (act.kind == LaidAction::Kind::hover_tooltip) {
+        continue;  // Preserve drag-selection across chart/donut legend labels.
+      }
+      if (act.kind == LaidAction::Kind::open_url && action_has_underlying_runs(blk, act)) {
+        continue;  // Allow drag-selecting across inline link text while preserving clean clicks.
+      }
+      if (act.kind == LaidAction::Kind::iui_open_file && act.hover_fill.a <= 0.005F &&
+          action_has_underlying_runs(blk, act)) {
+        continue;  // Allow drag-selecting across inline workspace file links.
       }
       const float ax = act.scroll_group == 1U ? (origin_x - sx) : origin_x;
-      if (act.rect.translated(ax, by).contains(mx, my)) {
+      const Rect ar = act.rect.translated(ax, by);
+      if (act.scroll_group == 1U && has_hscroll && !hclip.contains(mx, my)) {
+        continue;
+      }
+      if (ar.contains(mx, my)) {
         return true;
       }
     }
   }
   return false;
+}
+
+void draw_iui_action_button(UiCtx& ctx,
+                            const MarkdownStyle& style,
+                            Rect r,
+                            std::uint64_t act_key,
+                            IconKind icon,
+                            std::string_view label,
+                            bool primary,
+                            std::string_view tooltip,
+                            std::function<void()> on_click) {
+  const Theme& th = ctx.theme;
+  const bool hov = ctx.is_hovered(r);
+  const bool pressed = hov && ctx.mouse_down;
+  const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+  const float pt = ctx.smooth(act_key ^ 0x517CC1B727220A95ULL, pressed ? 1.0F : 0.0F, 28.0F);
+  const Rect draw_r = pt > 0.01F ? r.inset(0.5F * pt, 0.5F * pt) : r;
+  const float state_t = std::clamp(ht + 0.35F * pt, 0.0F, 1.0F);
+
+  Color bg{};
+  Color border{0.0F, 0.0F, 0.0F, 0.0F};
+  float border_w = 0.0F;
+  Color fg{};
+  if (primary) {
+    bg = lerp_color(th.accent, th.accent_hover, state_t);
+    fg = th.on_accent;
+  } else {
+    const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel;
+    const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
+    bg = lerp_color(base_bg, hov_bg, state_t);
+    border = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.22F} : lerp_color(th.line_soft, th.line, ht);
+    border_w = 1.0F;
+    fg = lerp_color(style.on_accent ? style.text : th.subtext, style.text, std::max(ht, pt));
+  }
+
+  ctx.dl.rect(draw_r, kRadiusSm, bg, border, border_w);
+  ctx.dl.icon(icon, draw_r.x + 17.0F, draw_r.center_y(), 12.5F, fg);
+  const float text_x = draw_r.x + 29.0F;
+  const float max_txt_w = std::max(0.0F, draw_r.right() - 10.0F - text_x);
+  ctx.atlas.draw_text_centered_y(
+      ctx.dl, text_x, draw_r.y, draw_r.h, label, type::label, fg, FontStyle::medium, max_txt_w, true);
+
+  if (hov && !tooltip.empty()) {
+    ctx.set_tooltip(r, format_tooltip_text(tooltip));
+  }
+  ctx.add_hit(r, std::move(on_click), CursorKind::pointer);
+}
+
+void draw_source_toggle_pill(UiCtx& ctx,
+                             const MarkdownStyle& style,
+                             Rect r,
+                             std::uint64_t act_key,
+                             std::string_view label,
+                             bool hover_only,
+                             bool blk_hovered,
+                             float blk_vis_t,
+                             const PaintOptions& options,
+                             std::size_t bi) {
+  if (!can_toggle_block_expanded(options)) {
+    return;
+  }
+  const float vis = hover_only ? blk_vis_t : 1.0F;
+  if (vis <= 0.01F) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  const bool hov = (!hover_only || blk_hovered) && ctx.is_hovered(r);
+  const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
+  if (hover_only) {
+    const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
+    const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
+    const Color bg = lerp_color(base_bg, hov_bg, ht);
+    ctx.dl.rect(r, kRadiusSm, bg.with_alpha(bg.a * vis));
+  } else if (ht > 0.01F) {
+    const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
+    ctx.dl.rect(r, kRadiusSm, hov_bg.with_alpha(hov_bg.a * ht));
+  }
+  const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(hover_only ? 0.90F : 0.72F);
+  const Color fg = lerp_color(rest_fg, style.text, ht);
+  const float lw = ctx.atlas.measure_text(label, type::meta, FontStyle::medium);
+  ctx.atlas.draw_text_centered_y(ctx.dl,
+                                 r.x + (r.w - lw) * 0.5F,
+                                 r.y,
+                                 r.h,
+                                 label,
+                                 type::meta,
+                                 fg.with_alpha(fg.a * vis),
+                                 FontStyle::medium);
+  if (!hover_only || blk_hovered) {
+    ctx.add_hit(
+        r,
+        [mutate = options.on_mutate_block, legacy = options.on_toggle_code_collapse, bi]() {
+          if (mutate) {
+            mutate(bi, [](BlockUiState& st) { st.expanded = !st.expanded; });
+          } else if (legacy) {
+            legacy(bi);
+          }
+        },
+        CursorKind::pointer);
+  }
+}
+
+void draw_table_filter_bar(UiCtx& ctx,
+                           const LaidBlock& blk,
+                           std::size_t bi,
+                           float x,
+                           float by,
+                           const Rect& clip,
+                           const PaintOptions& options) {
+  if (blk.table_filter_rect.w <= 0.0F || blk.table_filter_rect.h <= 0.0F || options.filter_editor == nullptr) {
+    return;
+  }
+  const Rect bar = blk.table_filter_rect.translated(x, by);
+  if (bar.y + bar.h < clip.y - 4.0F || bar.y > clip.y + clip.h + 4.0F) {
+    return;
+  }
+
+  const Theme& th = ctx.theme;
+  const std::uint64_t eff_fid = effective_filter_focus_id(options);
+  const bool is_active_bar = !options.active_filter_block.has_value() || *options.active_filter_block == bi;
+  const bool focused = is_active_bar && (ctx.active_focus_id == eff_fid);
+  const bool bar_hov = ctx.is_hovered(bar);
+
+  const std::uint64_t bar_id = widget_id("md.tbl.filter", hash_block_key(options.doc_key, bi));
+  const float focus_t = ctx.smooth(bar_id ^ 1ULL, focused ? 1.0F : 0.0F, 18.0F);
+  const float hover_t = ctx.smooth(bar_id ^ 2ULL, bar_hov ? 1.0F : 0.0F, 18.0F);
+
+  const Color bg = th.dark ? lerp_color(th.panel, th.hover, std::clamp(0.40F * hover_t + 0.30F * focus_t, 0.0F, 1.0F))
+                           : th.fill(0.90F + 0.45F * hover_t + 0.25F * focus_t);
+  const Color ring = th.accent.with_alpha((th.dark ? 0.42F : 0.34F) * focus_t);
+  ctx.dl.rect(bar, kRadiusSm, bg, ring, focus_t > 0.01F ? 1.25F : 0.0F);
+
+  ctx.dl.icon(IconKind::search, bar.x + 12.5F, bar.center_y(), 11.5F, lerp_color(th.muted, th.accent, focus_t));
+
+  const BlockUiState* cur_st = options.get_block_state ? options.get_block_state(bi) : nullptr;
+  const std::string_view saved_query = cur_st != nullptr ? std::string_view{cur_st->filter_query} : std::string_view{};
+  const bool show_clear = is_active_bar ? !options.filter_editor->empty() : !saved_query.empty();
+
+  const float count_w =
+      blk.table_filter_count.empty() ? 0.0F : ctx.atlas.measure_text(blk.table_filter_count, type::meta, FontStyle::medium);
+  const float clear_reserve = show_clear ? 22.0F : 6.0F;
+  const float count_reserve = count_w > 0.0F ? (count_w + 8.0F) : 0.0F;
+  const float right_reserve = clear_reserve + count_reserve;
+
+  const Rect text_rect{bar.x + 23.0F, bar.y, std::max(24.0F, bar.w - 23.0F - right_reserve), bar.h};
+
+  if (is_active_bar) {
+    auto focus_fn = [on_active = options.on_active_filter_block_changed,
+                     on_focus = options.on_focus_filter,
+                     bi,
+                     eff_fid]() {
+      if (on_active) {
+        on_active(bi);
+      }
+      if (on_focus) {
+        on_focus(eff_fid);
+      }
+    };
+    ctx.add_hit(bar, focus_fn, CursorKind::ibeam);
+    draw_text_box(
+        ctx, text_rect, *options.filter_editor, eff_fid, "Filter rows…", focused, std::move(focus_fn), type::label, true);
+
+    if (options.on_mutate_block) {
+      const std::string_view cur_text = options.filter_editor->text();
+      if (cur_st == nullptr || cur_st->filter_query != cur_text) {
+        options.on_mutate_block(bi, [q = std::string{cur_text}](BlockUiState& st) {
+          if (st.filter_query != q) {
+            st.filter_query = q;
+          }
+        });
+      }
+    }
+  } else {
+    const std::string_view shown = saved_query.empty() ? std::string_view{"Filter rows…"} : saved_query;
+    const Color text_col = saved_query.empty() ? th.muted : th.text;
+    ctx.atlas.draw_text_centered_y(
+        ctx.dl, text_rect.x + 2.0F, text_rect.y, text_rect.h, shown, type::label, text_col, FontStyle::regular, text_rect.w - 4.0F, true);
+    ctx.add_hit(
+        bar,
+        [ed = options.filter_editor,
+         on_active = options.on_active_filter_block_changed,
+         on_focus = options.on_focus_filter,
+         q = std::string{saved_query},
+         bi,
+         eff_fid]() {
+          if (ed != nullptr) {
+            ed->set_text(q, true);
+          }
+          if (on_active) {
+            on_active(bi);
+          }
+          if (on_focus) {
+            on_focus(eff_fid);
+          }
+        },
+        CursorKind::ibeam);
+  }
+
+  if (count_w > 0.0F) {
+    const float count_x = bar.right() - clear_reserve - count_w - 2.0F;
+    ctx.atlas.draw_text_centered_y(
+        ctx.dl, count_x, bar.y, bar.h, blk.table_filter_count, type::meta, th.muted, FontStyle::medium);
+  }
+
+  if (show_clear) {
+    const Rect clear_btn{bar.right() - 20.0F, bar.center_y() - 8.5F, 17.0F, 17.0F};
+    const bool clr_hov = ctx.is_hovered(clear_btn);
+    const float clr_t = ctx.smooth(bar_id ^ 3ULL, clr_hov ? 1.0F : 0.0F, 22.0F);
+    if (clr_t > 0.01F) {
+      ctx.dl.rect(clear_btn, kRadiusXs, th.hover.with_alpha(clr_t));
+    }
+    ctx.dl.icon(IconKind::close, clear_btn.center_x(), clear_btn.center_y(), 9.5F, lerp_color(th.muted, th.text, clr_t));
+    if (clr_hov) {
+      ctx.set_tooltip(clear_btn, "Clear filter");
+    }
+    ctx.add_hit(
+        clear_btn,
+        [ed = options.filter_editor,
+         mutate = options.on_mutate_block,
+         on_active = options.on_active_filter_block_changed,
+         on_focus = options.on_focus_filter,
+         is_active_bar,
+         bi,
+         eff_fid]() {
+          if (is_active_bar && ed != nullptr) {
+            ed->clear();
+          }
+          if (mutate) {
+            mutate(bi, [](BlockUiState& st) { st.filter_query.clear(); });
+          }
+          if (is_active_bar) {
+            if (on_active) {
+              on_active(bi);
+            }
+            if (on_focus) {
+              on_focus(eff_fid);
+            }
+          }
+        },
+        CursorKind::pointer);
+  }
 }
 
 }  // namespace
@@ -446,11 +808,63 @@ void DocInteractionState::bind(std::uint64_t doc_key) {
     active_doc_key = doc_key;
     code_expanded.clear();
     scroll_x.clear();
+    blocks.clear();
+    active_filter_block.reset();
+    filter_editor.reset();
+    ++epoch;
   }
+}
+
+const BlockUiState* DocInteractionState::block_state(std::size_t idx) const noexcept {
+  if (const auto it = blocks.find(idx); it != blocks.end()) {
+    return &it->second;
+  }
+  return nullptr;
+}
+
+BlockUiState& DocInteractionState::mutate_block(std::size_t idx) {
+  ++epoch;
+  return blocks[idx];
+}
+
+bool DocInteractionState::update_block(std::size_t idx, const std::function<void(BlockUiState&)>& fn) {
+  BlockUiState& st = blocks[idx];
+  const BlockUiState before = st;
+  if (fn) {
+    fn(st);
+  }
+  if (st == before) {
+    return false;
+  }
+  if (st.expanded) {
+    code_expanded[idx] = true;
+  } else {
+    code_expanded.erase(idx);
+  }
+  ++epoch;
+  return true;
+}
+
+DocInteractionState::BlockUiStateLookup DocInteractionState::block_ui_state_lookup() const {
+  return [this](std::size_t idx) -> const BlockUiState* { return block_state(idx); };
+}
+
+std::uint64_t DocInteractionState::filter_focus_id() const noexcept {
+  return active_doc_key != 0ULL ? widget_id("md.table.filter", active_doc_key) : kMdTableFilterFocusId;
+}
+
+TextEditor* DocInteractionState::active_filter_editor(std::uint64_t focus_id) noexcept {
+  if (active_filter_block.has_value() && focus_id == filter_focus_id()) {
+    return &filter_editor;
+  }
+  return nullptr;
 }
 
 LayoutOptions DocInteractionState::layout_options() const {
   LayoutOptions lopt{};
+  if (!blocks.empty()) {
+    lopt.block_ui_state = block_ui_state_lookup();
+  }
   if (!code_expanded.empty()) {
     lopt.is_code_expanded = [this](std::size_t bi) {
       const auto it = code_expanded.find(bi);
@@ -462,15 +876,28 @@ LayoutOptions DocInteractionState::layout_options() const {
 
 PaintOptions DocInteractionState::paint_options(std::uint64_t doc_key,
                                                 std::function<void(std::string_view)> on_jump_footnote) {
+  if (active_doc_key == 0ULL && doc_key != 0ULL) {
+    active_doc_key = doc_key;
+  }
   PaintOptions opts{};
   opts.doc_key = doc_key;
-  opts.on_toggle_code_collapse = [this](std::size_t bi) { code_expanded[bi] = !code_expanded[bi]; };
+  opts.on_toggle_code_collapse = [this](std::size_t bi) {
+    static_cast<void>(update_block(bi, [](BlockUiState& st) { st.expanded = !st.expanded; }));
+  };
+  opts.on_mutate_block = [this](std::size_t bi, std::function<void(BlockUiState&)> fn) {
+    static_cast<void>(update_block(bi, fn));
+  };
+  opts.get_block_state = [this](std::size_t bi) -> const BlockUiState* { return block_state(bi); };
   opts.get_table_scroll_x = [this](std::size_t bi) -> float {
     const auto it = scroll_x.find(bi);
     return it != scroll_x.end() ? it->second : 0.0F;
   };
   opts.set_table_scroll_x = [this](std::size_t bi, float sx) { scroll_x[bi] = sx; };
   opts.on_jump_footnote = std::move(on_jump_footnote);
+  opts.filter_editor = &filter_editor;
+  opts.active_filter_block = active_filter_block;
+  opts.filter_focus_id = doc_key != 0ULL ? widget_id("md.table.filter", doc_key) : filter_focus_id();
+  opts.on_active_filter_block_changed = [this](std::optional<std::size_t> bi) { active_filter_block = bi; };
   return opts;
 }
 
@@ -580,6 +1007,7 @@ float paint_markdown(UiCtx& ctx,
 
     const Rect blk_screen_rect{x, by, blk.width, blk.height};
     const bool blk_hovered = ctx.is_hovered(blk_screen_rect);
+    const std::uint64_t blk_salt = hash_block_key(options.doc_key, bi);
 
     // Process horizontal scroll before painting scrolled content so this frame reflects the new offset immediately.
     if (has_hscroll && blk_hovered && options.set_table_scroll_x) {
@@ -600,24 +1028,181 @@ float paint_markdown(UiCtx& ctx,
       }
     }
 
-    // Non-scrolled background decorations (group 0)
-    for (const auto& d : blk.decor) {
-      if (d.scroll_group != 0U) {
+    // Paint-time micro-motion for <details> body reveal and ui:tabs active underline + body reveal.
+    float body_reveal_y = 1e9F;
+    float body_reveal_alpha = 1.0F;
+    const std::uint64_t details_alpha_id = widget_id("md.details.alpha", blk_salt);
+    const std::uint64_t tab_alpha_id = widget_id("md.tabs.alpha", blk_salt);
+    bool is_details_open = false;
+    bool has_details_toggle = false;
+    for (const auto& act : blk.actions) {
+      if (act.kind == LaidAction::Kind::toggle_details) {
+        has_details_toggle = true;
+        const float header_bottom = act.rect.bottom();
+        is_details_open = blk.height > header_bottom + 4.0F;
+        body_reveal_y = header_bottom;
+        body_reveal_alpha = ctx.smooth(details_alpha_id, is_details_open ? 1.0F : 0.0F, 22.0F, true);
+        break;
+      }
+    }
+    const bool has_tabs = blk.active_tab_rect.w > 0.0F && blk.active_tab_rect.h > 0.0F;
+    if (has_tabs && !has_details_toggle) {
+      body_reveal_y = blk.active_tab_rect.bottom() + 2.0F;
+      body_reveal_alpha = ctx.smooth(tab_alpha_id, 1.0F, 22.0F, true);
+    }
+
+    // Pre-decor hover backgrounds (group 0) so hover tints sit cleanly behind icons and text.
+    for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
+      const LaidAction& act = blk.actions[ai];
+      if (act.scroll_group != 0U) {
         continue;
       }
-      const Rect r = d.rect.translated(x, by);
+      const Rect r = act.rect.translated(x, by);
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
-      draw_decor(ctx, d, x, by, style, layout.block_plain_offset[bi], options.reveal);
+      const std::uint64_t act_key = widget_id("md.act", blk_salt ^ (static_cast<std::uint64_t>(ai) * 2654435761ULL));
+      if (act.kind == LaidAction::Kind::toggle_details) {
+        const bool hov = ctx.is_hovered(r);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          const Color hc = act.hover_fill.a > 0.005F ? act.hover_fill : th.fill(1.15F);
+          ctx.dl.rect(r, kRadiusSm, hc.with_alpha(hc.a * ht));
+        }
+      } else if (act.kind == LaidAction::Kind::toggle_task_item) {
+        const bool hov = ctx.is_hovered(r);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          ctx.dl.rect(r, kRadiusSm, th.fill(1.35F * ht));
+        }
+      } else if (act.kind == LaidAction::Kind::sort_table_col) {
+        const bool hov = ctx.is_hovered(r);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          const Color hc = act.hover_fill.a > 0.005F ? act.hover_fill : th.fill(1.0F);
+          ctx.dl.rect(r.inset(1.0F, 1.0F), kRadiusSm, hc.with_alpha(hc.a * ht));
+        }
+      } else if (act.kind == LaidAction::Kind::select_tab) {
+        const bool is_active = (act.aux_index == blk.active_tab);
+        const bool hov = !is_active && ctx.is_hovered(r);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          const Color hc = act.hover_fill.a > 0.005F ? act.hover_fill : th.fill(1.0F);
+          ctx.dl.rect(r.inset(1.0F, 2.0F), kRadiusSm, hc.with_alpha(hc.a * ht));
+        }
+      }
+    }
+
+    // Non-scrolled background decorations (group 0)
+    const bool has_card_backdrop = !blk.decor.empty() && is_card_backdrop_decor(blk, blk.decor[0]);
+    const Rect card_backdrop_local = has_card_backdrop ? blk.decor[0].rect : Rect{};
+    for (std::size_t di = 0U; di < blk.decor.size(); ++di) {
+      const auto& d = blk.decor[di];
+      if (d.scroll_group != 0U) {
+        continue;
+      }
+      if (has_tabs && is_static_tab_underline(blk, d)) {
+        continue;
+      }
+      const Rect r = d.rect.translated(x, by);
+      if (r.y + r.h >= clip.y - 4.0F && r.y <= clip.y + clip.h + 4.0F) {
+        const float local_alpha = (body_reveal_alpha < 0.995F && d.rect.y >= body_reveal_y) ? body_reveal_alpha : 1.0F;
+        if (local_alpha > 0.002F) {
+          const ScopedOpacity op{ctx.dl, local_alpha};
+          draw_decor(ctx, d, x, by, style, layout.block_plain_offset[bi], options.reveal);
+        }
+      }
+      // Paint chart hover bands right above the card backdrop so bars, lines, arcs, and swatches stay vivid on top.
+      if (di == 0U && has_card_backdrop) {
+        for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
+          const LaidAction& act = blk.actions[ai];
+          if (act.scroll_group != 0U || act.kind != LaidAction::Kind::hover_tooltip ||
+              !card_backdrop_local.contains(act.rect.center_x(), act.rect.center_y())) {
+            continue;
+          }
+          const Rect ar = act.rect.translated(x, by);
+          if (ar.y + ar.h < clip.y - 4.0F || ar.y > clip.y + clip.h + 4.0F) {
+            continue;
+          }
+          const std::uint64_t act_key = widget_id("md.act", blk_salt ^ (static_cast<std::uint64_t>(ai) * 2654435761ULL));
+          const bool hov = ctx.is_hovered(ar);
+          const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+          if (ht > 0.01F) {
+            const Color hc = act.hover_fill.a > 0.005F ? act.hover_fill : th.fill(1.0F);
+            ctx.dl.rect(ar, kRadiusSm, hc.with_alpha(hc.a * ht));
+          }
+        }
+      }
+    }
+
+    // Post-decor, pre-run hover tints (e.g. code-block file-path pills and multi-tile sparkline zones).
+    for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
+      const LaidAction& act = blk.actions[ai];
+      if (act.scroll_group != 0U) {
+        continue;
+      }
+      const Rect ar = act.rect.translated(x, by);
+      if (ar.y + ar.h < clip.y - 4.0F || ar.y > clip.y + clip.h + 4.0F) {
+        continue;
+      }
+      const std::uint64_t act_key = widget_id("md.act", blk_salt ^ (static_cast<std::uint64_t>(ai) * 2654435761ULL));
+      if (act.kind == LaidAction::Kind::hover_tooltip) {
+        if (has_card_backdrop && card_backdrop_local.contains(act.rect.center_x(), act.rect.center_y())) {
+          continue;
+        }
+        const bool hov = ctx.is_hovered(ar);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          const Color hc = (act.hover_fill.a > 0.005F && act.hover_fill.a <= 0.16F) ? act.hover_fill : th.fill(1.15F);
+          ctx.dl.rect(ar, kRadiusSm, hc.with_alpha(hc.a * ht));
+        }
+      } else if (act.kind == LaidAction::Kind::iui_open_file && act.hover_fill.a > 0.005F &&
+                 action_has_underlying_runs(blk, act)) {
+        const bool hov = ctx.is_hovered(ar);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          ctx.dl.rect(ar, kRadiusSm, th.fill(1.30F * ht));
+        }
+      }
+    }
+
+    // Spring-gliding editorial underline for `ui:tabs` active tab header.
+    if (has_tabs) {
+      const float target_x = blk.active_tab_rect.x + 2.0F;
+      const float target_w = std::max(8.0F, blk.active_tab_rect.w - 4.0F);
+      const std::uint64_t ul_x_id = widget_id("md.tabs.ul.x", blk_salt);
+      const std::uint64_t ul_w_id = widget_id("md.tabs.ul.w", blk_salt);
+      const float anim_w = std::max(8.0F, ctx.spring_px(ul_w_id, target_w, kSpringSnappy, true));
+      const float anim_x =
+          std::clamp(ctx.spring_px(ul_x_id, target_x, kSpringSnappy, true), 0.0F, std::max(0.0F, blk.width - anim_w));
+      const Rect ul_rect{x + anim_x, by + blk.active_tab_rect.bottom() - 1.5F, anim_w, 2.0F};
+      if (ul_rect.y + ul_rect.h >= clip.y - 4.0F && ul_rect.y <= clip.y + clip.h + 4.0F) {
+        ctx.dl.rect(ul_rect, 1.0F, style.on_accent ? style.text : style.accent);
+      }
     }
 
     // Horizontally scrolled interior (e.g. wide GFM tables, display math, Mermaid diagrams, scroll_group == 1)
+    const Rect inner_clip = has_hscroll ? block_hscroll_clip(blk, x, by) : Rect{};
     if (has_hscroll) {
-      const float top_in = std::max(0.0F, blk.scroll_clip_top);
-      const Rect inner_clip{
-          x, by + top_in, std::max(0.0F, blk.scroll_viewport_w), std::max(0.0F, blk.height - top_in)};
       ctx.push_clip(inner_clip);
+      // Pre-decor hover backgrounds for horizontally scrolled table sort headers.
+      for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
+        const LaidAction& act = blk.actions[ai];
+        if (act.scroll_group != 1U || act.kind != LaidAction::Kind::sort_table_col) {
+          continue;
+        }
+        const Rect ar = act.rect.translated(x - scroll_x, by);
+        if (ar.y + ar.h < clip.y - 4.0F || ar.y > clip.y + clip.h + 4.0F) {
+          continue;
+        }
+        const std::uint64_t act_key = widget_id("md.act", blk_salt ^ (static_cast<std::uint64_t>(ai) * 2654435761ULL));
+        const bool hov = ctx.is_hovered(ar);
+        const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 22.0F);
+        if (ht > 0.01F) {
+          const Color hc = act.hover_fill.a > 0.005F ? act.hover_fill : th.fill(1.0F);
+          ctx.dl.rect(ar.inset(1.0F, 1.0F), kRadiusSm, hc.with_alpha(hc.a * ht));
+        }
+      }
       for (const auto& d : blk.decor) {
         if (d.scroll_group != 1U) {
           continue;
@@ -626,6 +1211,11 @@ float paint_markdown(UiCtx& ctx,
         if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
           continue;
         }
+        const float local_alpha = (body_reveal_alpha < 0.995F && d.rect.y >= body_reveal_y) ? body_reveal_alpha : 1.0F;
+        if (local_alpha <= 0.002F) {
+          continue;
+        }
+        const ScopedOpacity op{ctx.dl, local_alpha};
         draw_decor(ctx, d, x - scroll_x, by, style, layout.block_plain_offset[bi], options.reveal);
       }
       if (draw_sel) {
@@ -640,6 +1230,12 @@ float paint_markdown(UiCtx& ctx,
         if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
           continue;
         }
+        const float local_alpha =
+            (body_reveal_alpha < 0.995F && run.box.y >= body_reveal_y) ? body_reveal_alpha : 1.0F;
+        if (local_alpha <= 0.002F) {
+          continue;
+        }
+        const ScopedOpacity op{ctx.dl, local_alpha};
         const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
         if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
           continue;
@@ -664,17 +1260,26 @@ float paint_markdown(UiCtx& ctx,
           ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
         }
       }
-      draw_math_glyphs(
-          ctx, blk, x - scroll_x, by, clip, 1U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
+      draw_math_glyphs(ctx,
+                       blk,
+                       x - scroll_x,
+                       by,
+                       clip,
+                       1U,
+                       layout.block_plain_offset[bi],
+                       options.doc_key,
+                       options.reveal,
+                       body_reveal_y,
+                       body_reveal_alpha);
       ctx.pop_clip();
 
-      // Seamless canvas edge fade + clickable nudge affordances
+      // Seamless GPU gradient canvas edge fade + clickable nudge affordances
+      const float top_in = std::max(0.0F, blk.scroll_clip_top);
       const Color fade_base = style.canvas_bg.a > 0.01F ? style.canvas_bg : th.bg;
       if (scroll_x > 1.0F) {
         const float fh = std::max(0.0F, blk.height - top_in);
-        const Rect left_edge{x, by + top_in, 16.0F, fh};
-        ctx.dl.rect(Rect{x, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.86F));
-        ctx.dl.rect(Rect{x + 8.0F, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.40F));
+        const Rect left_edge{x, by + top_in, 18.0F, fh};
+        ctx.dl.rect_gradient_h(left_edge, 0.0F, fade_base.with_alpha(0.92F), fade_base.with_alpha(0.0F));
         if (options.set_table_scroll_x) {
           const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
           const float target_sx = std::max(0.0F, scroll_x - nudge);
@@ -684,9 +1289,8 @@ float paint_markdown(UiCtx& ctx,
       }
       if (scroll_x < max_scroll_x - 1.0F) {
         const float fh = std::max(0.0F, blk.height - top_in);
-        const Rect right_edge{x + blk.scroll_viewport_w - 16.0F, by + top_in, 16.0F, fh};
-        ctx.dl.rect(Rect{right_edge.x, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.40F));
-        ctx.dl.rect(Rect{right_edge.x + 8.0F, by + top_in, 8.0F, fh}, 0.0F, fade_base.with_alpha(0.86F));
+        const Rect right_edge{x + blk.scroll_viewport_w - 18.0F, by + top_in, 18.0F, fh};
+        ctx.dl.rect_gradient_h(right_edge, 0.0F, fade_base.with_alpha(0.0F), fade_base.with_alpha(0.92F));
         if (options.set_table_scroll_x) {
           const float nudge = std::max(48.0F, blk.scroll_viewport_w * 0.45F);
           const float target_sx = std::min(max_scroll_x, scroll_x + nudge);
@@ -709,6 +1313,11 @@ float paint_markdown(UiCtx& ctx,
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
+      const float local_alpha = (body_reveal_alpha < 0.995F && run.box.y >= body_reveal_y) ? body_reveal_alpha : 1.0F;
+      if (local_alpha <= 0.002F) {
+        continue;
+      }
+      const ScopedOpacity op{ctx.dl, local_alpha};
       const float decor_a = run_leading_reveal_alpha(run, layout.block_plain_offset[bi], options.reveal);
       if (run.role == RunRole::math_anchor || run.role == RunRole::diagram_anchor) {
         continue;
@@ -733,7 +1342,22 @@ float paint_markdown(UiCtx& ctx,
         ctx.dl.divider(r.x, r.y + r.h * 0.54F, r.w, col.with_alpha(col.a * decor_a), 1.0F);
       }
     }
-    draw_math_glyphs(ctx, blk, x, by, clip, 0U, layout.block_plain_offset[bi], options.doc_key, options.reveal);
+    draw_math_glyphs(ctx,
+                     blk,
+                     x,
+                     by,
+                     clip,
+                     0U,
+                     layout.block_plain_offset[bi],
+                     options.doc_key,
+                     options.reveal,
+                     body_reveal_y,
+                     body_reveal_alpha);
+
+    // Interactive table filter bar mounted cleanly above header when open.
+    if (blk.table_filter_rect.w > 0.0F && blk.table_filter_rect.h > 0.0F) {
+      draw_table_filter_bar(ctx, blk, bi, x, by, clip, options);
+    }
 
     // Streaming unclosed code block pulse indicator beside language label
     if (blk.is_streaming_code && !blk.runs.empty()) {
@@ -744,18 +1368,23 @@ float paint_markdown(UiCtx& ctx,
       ctx.dl.circle(dot_x, dot_y, 3.0F, th.accent.with_alpha(pulse));
     }
 
-    // Interactive actions (borderless ghost controls & links)
+    // Interactive actions (borderless ghost controls, pills, disclosures, tabs, tooltips, links)
     const float blk_vis_t =
         ctx.smooth(widget_id("md.blk.vis", options.doc_key ^ bi), blk_hovered ? 1.0F : 0.0F, 18.0F);
     for (std::size_t ai = 0U; ai < blk.actions.size(); ++ai) {
       const LaidAction& act = blk.actions[ai];
+      const bool clip_to_hscroll = (act.scroll_group == 1U && has_hscroll);
       const float ax = act.scroll_group == 1U ? (x - scroll_x) : x;
       const Rect r = act.rect.translated(ax, by);
       if (r.y + r.h < clip.y - 4.0F || r.y > clip.y + clip.h + 4.0F) {
         continue;
       }
 
-      const std::uint64_t act_key = widget_id("md.act", (options.doc_key ^ (bi * 1315423911ULL) ^ (ai * 2654435761ULL)));
+      if (clip_to_hscroll) {
+        ctx.push_clip(inner_clip);
+      }
+
+      const std::uint64_t act_key = widget_id("md.act", blk_salt ^ (static_cast<std::uint64_t>(ai) * 2654435761ULL));
       switch (act.kind) {
         case LaidAction::Kind::copy_code: {
           const float vis = act.hover_only ? blk_vis_t : 1.0F;
@@ -768,10 +1397,10 @@ float paint_markdown(UiCtx& ctx,
             const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
             const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
             const Color bg = lerp_color(base_bg, hov_bg, ht);
-            ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * vis));
+            ctx.dl.rect(r, kRadiusSm, bg.with_alpha(bg.a * vis));
           } else if (ht > 0.01F) {
             const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
-            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
+            ctx.dl.rect(r, kRadiusSm, hov_bg.with_alpha(hov_bg.a * ht));
           }
           const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(act.hover_only ? 0.90F : 0.72F);
           const Color fg = lerp_color(rest_fg, style.text, ht);
@@ -802,7 +1431,7 @@ float paint_markdown(UiCtx& ctx,
           const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
           const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
           const Color bg = lerp_color(base_bg, hov_bg, ht);
-          ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * blk_vis_t));
+          ctx.dl.rect(r, kRadiusSm, bg.with_alpha(bg.a * blk_vis_t));
           const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(0.90F);
           const Color fg = lerp_color(rest_fg, style.text, ht);
           const Color draw_fg = fg.with_alpha(fg.a * blk_vis_t);
@@ -834,7 +1463,7 @@ float paint_markdown(UiCtx& ctx,
             }
           } else if (ht > 0.01F) {
             const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
-            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
+            ctx.dl.rect(r, kRadiusSm, hov_bg.with_alpha(hov_bg.a * ht));
           }
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
           const Color fg = lerp_color(style.muted.with_alpha(0.78F), style.on_accent ? style.text : th.accent, ht);
@@ -847,27 +1476,52 @@ float paint_markdown(UiCtx& ctx,
             ctx.atlas.draw_text_centered_y(
                 ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           }
-          if (options.on_toggle_code_collapse) {
+          if (can_toggle_block_expanded(options)) {
             ctx.add_hit(
-                r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
+                r,
+                [mutate = options.on_mutate_block, legacy = options.on_toggle_code_collapse, bi]() {
+                  if (mutate) {
+                    mutate(bi, [](BlockUiState& st) { st.expanded = !st.expanded; });
+                  } else if (legacy) {
+                    legacy(bi);
+                  }
+                },
+                CursorKind::pointer);
           }
           break;
         }
         case LaidAction::Kind::open_url: {
-          if (act.scroll_group == 1U && !blk_screen_rect.intersects(r)) {
-            break;
+          if (!action_has_underlying_runs(blk, act)) {
+            draw_iui_action_button(
+                ctx,
+                style,
+                r,
+                act_key,
+                IconKind::external_link,
+                act.label,
+                act.primary,
+                act.payload,
+                [blk_ptr, ai, open_fn = ctx.on_open_url]() {
+                  if (ai < blk_ptr->actions.size() && open_fn) {
+                    open_fn(blk_ptr->actions[ai].payload);
+                  }
+                });
+          } else {
+            ctx.add_hit(
+                r,
+                [blk_ptr, ai, open_fn = ctx.on_open_url]() {
+                  if (ai < blk_ptr->actions.size() && open_fn) {
+                    open_fn(blk_ptr->actions[ai].payload);
+                  }
+                },
+                CursorKind::pointer);
           }
-          ctx.add_hit(
-              r,
-              [blk_ptr, ai, open_fn = ctx.on_open_url]() {
-                if (ai < blk_ptr->actions.size() && open_fn) {
-                  open_fn(blk_ptr->actions[ai].payload);
-                }
-              },
-              CursorKind::pointer);
           break;
         }
         case LaidAction::Kind::jump_footnote: {
+          if (ctx.is_hovered(r) && !act.label.empty()) {
+            ctx.set_tooltip(r, format_tooltip_text(act.label));
+          }
           if (options.on_jump_footnote) {
             ctx.add_hit(
                 r,
@@ -916,7 +1570,68 @@ float paint_markdown(UiCtx& ctx,
           break;
         }
         case LaidAction::Kind::toggle_mermaid_source: {
-          if (!options.on_toggle_code_collapse) {
+          draw_source_toggle_pill(ctx, style, r, act_key, act.label, act.hover_only, blk_hovered, blk_vis_t, options, bi);
+          break;
+        }
+        case LaidAction::Kind::toggle_details: {
+          if (can_toggle_block_expanded(options)) {
+            ctx.add_hit(
+                r,
+                [mutate = options.on_mutate_block,
+                 legacy = options.on_toggle_code_collapse,
+                 motion = ctx.motion,
+                 details_alpha_id,
+                 was_open = is_details_open,
+                 bi]() {
+                  if (motion != nullptr && !motion->reduced() && was_open) {
+                    motion->snap_smooth(details_alpha_id, 0.0F);
+                  }
+                  if (mutate) {
+                    mutate(bi, [](BlockUiState& st) { st.expanded = !st.expanded; });
+                  } else if (legacy) {
+                    legacy(bi);
+                  }
+                },
+                CursorKind::pointer);
+          }
+          break;
+        }
+        case LaidAction::Kind::toggle_task_item: {
+          if (options.on_mutate_block && act.aux_index < 64U) {
+            const std::uint64_t bit = 1ULL << act.aux_index;
+            ctx.add_hit(
+                r,
+                [mutate = options.on_mutate_block, bi, bit]() {
+                  mutate(bi, [bit](BlockUiState& st) { st.task_toggle_mask ^= bit; });
+                },
+                CursorKind::pointer);
+          }
+          break;
+        }
+        case LaidAction::Kind::sort_table_col: {
+          if (options.on_mutate_block) {
+            const auto col_idx = static_cast<std::int16_t>(act.aux_index);
+            ctx.add_hit(
+                r,
+                [mutate = options.on_mutate_block, bi, col_idx]() {
+                  mutate(bi, [col_idx](BlockUiState& st) {
+                    if (st.sort_col != col_idx || st.sort_dir == 0) {
+                      st.sort_col = col_idx;
+                      st.sort_dir = 1;
+                    } else if (st.sort_dir > 0) {
+                      st.sort_dir = -1;
+                    } else {
+                      st.sort_col = -1;
+                      st.sort_dir = 0;
+                    }
+                  });
+                },
+                CursorKind::pointer);
+          }
+          break;
+        }
+        case LaidAction::Kind::toggle_table_filter: {
+          if (!options.on_mutate_block) {
             break;
           }
           const float vis = act.hover_only ? blk_vis_t : 1.0F;
@@ -925,32 +1640,208 @@ float paint_markdown(UiCtx& ctx,
           }
           const bool hov = (!act.hover_only || blk_hovered) && ctx.is_hovered(r);
           const float ht = ctx.smooth(act_key, hov ? 1.0F : 0.0F, 20.0F);
-          if (act.hover_only) {
-            const Color base_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F);
-            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
-            const Color bg = lerp_color(base_bg, hov_bg, ht);
-            ctx.dl.rect(r, 6.0F, bg.with_alpha(bg.a * vis));
-          } else if (ht > 0.01F) {
-            const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.16F} : th.hover;
-            ctx.dl.rect(r, 6.0F, hov_bg.with_alpha(hov_bg.a * ht));
-          }
-          const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(act.hover_only ? 0.90F : 0.72F);
+          const Color base_bg = act.hover_only
+                                    ? (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.14F} : th.panel.with_alpha(0.92F))
+                                    : (style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.20F} : th.fill(1.15F));
+          const Color hov_bg = style.on_accent ? Color{1.0F, 1.0F, 1.0F, 0.24F} : th.hover;
+          const Color bg = lerp_color(base_bg, hov_bg, ht);
+          ctx.dl.rect(r, kRadiusSm, bg.with_alpha(bg.a * vis));
+          const Color rest_fg = act.hover_only ? (style.on_accent ? style.muted : style.muted.with_alpha(0.90F))
+                                               : style.text.with_alpha(0.88F);
           const Color fg = lerp_color(rest_fg, style.text, ht);
-          const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         r.x + (r.w - lw) * 0.5F,
-                                         r.y,
-                                         r.h,
-                                         act.label,
-                                         type::meta,
-                                         fg.with_alpha(fg.a * vis),
-                                         FontStyle::medium);
+          const Color draw_fg = fg.with_alpha(fg.a * vis);
+          ctx.dl.icon(IconKind::filter, r.x + 11.0F, r.center_y(), 11.0F, draw_fg);
+          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 20.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
           if (!act.hover_only || blk_hovered) {
+            const std::uint64_t eff_fid = effective_filter_focus_id(options);
             ctx.add_hit(
-                r, [cb = options.on_toggle_code_collapse, bi]() { cb(bi); }, CursorKind::pointer);
+                r,
+                [mutate = options.on_mutate_block,
+                 ed = options.filter_editor,
+                 on_active = options.on_active_filter_block_changed,
+                 on_focus = options.on_focus_filter,
+                 bi,
+                 eff_fid]() {
+                  mutate(bi, [ed, on_active, on_focus, bi, eff_fid](BlockUiState& st) {
+                    st.filter_open = !st.filter_open;
+                    if (st.filter_open) {
+                      if (ed != nullptr) {
+                        ed->set_text(st.filter_query, true);
+                      }
+                      if (on_active) {
+                        on_active(bi);
+                      }
+                      if (on_focus) {
+                        on_focus(eff_fid);
+                      }
+                    } else {
+                      st.filter_query.clear();
+                      if (ed != nullptr) {
+                        ed->clear();
+                      }
+                      if (on_active) {
+                        on_active(std::nullopt);
+                      }
+                    }
+                  });
+                },
+                CursorKind::pointer);
           }
           break;
         }
+        case LaidAction::Kind::select_tab: {
+          if (options.on_mutate_block) {
+            const auto next_tab = static_cast<std::uint16_t>(act.aux_index);
+            const bool switching = (next_tab != blk.active_tab);
+            ctx.add_hit(
+                r,
+                [mutate = options.on_mutate_block,
+                 motion = ctx.motion,
+                 tab_alpha_id,
+                 bi,
+                 next_tab,
+                 switching]() {
+                  if (switching && motion != nullptr && !motion->reduced()) {
+                    motion->snap_smooth(tab_alpha_id, 0.18F);
+                  }
+                  mutate(bi, [next_tab](BlockUiState& st) { st.active_tab = next_tab; });
+                },
+                CursorKind::pointer);
+          }
+          break;
+        }
+        case LaidAction::Kind::toggle_iui_source: {
+          draw_source_toggle_pill(ctx, style, r, act_key, act.label, act.hover_only, blk_hovered, blk_vis_t, options, bi);
+          break;
+        }
+        case LaidAction::Kind::hover_tooltip: {
+          const std::string& tip_text = !act.payload.empty() ? act.payload : act.label;
+          if (ctx.is_hovered(r) && !tip_text.empty()) {
+            ctx.set_tooltip(r, format_tooltip_text(tip_text));
+          }
+          break;
+        }
+        case LaidAction::Kind::iui_send_prompt: {
+          const bool can_send = options.allow_send_actions && static_cast<bool>(options.on_send_prompt);
+          const IconKind btn_icon = can_send ? IconKind::send : (options.on_prefill_prompt ? IconKind::edit : IconKind::copy);
+          const std::string tip =
+              act.payload.empty()
+                  ? std::string{}
+                  : (can_send ? std::format("Send: {}", act.payload)
+                              : (options.on_prefill_prompt ? std::format("Prefill composer: {}", act.payload)
+                                                           : std::format("Copy prompt: {}", act.payload)));
+          draw_iui_action_button(
+              ctx,
+              style,
+              r,
+              act_key,
+              btn_icon,
+              act.label,
+              act.primary,
+              tip,
+              [blk_ptr,
+               ai,
+               allow_send = options.allow_send_actions,
+               send_fn = options.on_send_prompt,
+               prefill_fn = options.on_prefill_prompt,
+               copy_fn = ctx.on_copy_text,
+               toast_fn = ctx.on_show_toast]() {
+                if (ai >= blk_ptr->actions.size()) {
+                  return;
+                }
+                const std::string& payload = blk_ptr->actions[ai].payload;
+                if (allow_send && send_fn) {
+                  send_fn(payload);
+                } else if (prefill_fn) {
+                  prefill_fn(payload);
+                } else if (copy_fn) {
+                  copy_fn(payload);
+                  if (toast_fn) {
+                    toast_fn("Copied prompt");
+                  }
+                }
+              });
+          break;
+        }
+        case LaidAction::Kind::iui_prefill_prompt: {
+          const std::string tip = act.payload.empty() ? std::string{} : std::format("Prefill composer: {}", act.payload);
+          draw_iui_action_button(
+              ctx,
+              style,
+              r,
+              act_key,
+              IconKind::edit,
+              act.label,
+              act.primary,
+              tip,
+              [blk_ptr, ai, prefill_fn = options.on_prefill_prompt, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                if (ai >= blk_ptr->actions.size()) {
+                  return;
+                }
+                const std::string& payload = blk_ptr->actions[ai].payload;
+                if (prefill_fn) {
+                  prefill_fn(payload);
+                } else if (copy_fn) {
+                  copy_fn(payload);
+                  if (toast_fn) {
+                    toast_fn("Copied prompt");
+                  }
+                }
+              });
+          break;
+        }
+        case LaidAction::Kind::iui_open_file: {
+          const std::string tip = act.payload.empty() ? std::string{} : std::format("Open in Workspace: {}", act.payload);
+          auto on_click = [blk_ptr, ai, open_file_fn = options.on_open_file, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+            if (ai >= blk_ptr->actions.size()) {
+              return;
+            }
+            const std::string& payload = blk_ptr->actions[ai].payload;
+            if (open_file_fn) {
+              open_file_fn(payload);
+            } else if (copy_fn) {
+              copy_fn(payload);
+              if (toast_fn) {
+                toast_fn("Copied path");
+              }
+            }
+          };
+          if (!action_has_underlying_runs(blk, act)) {
+            draw_iui_action_button(
+                ctx, style, r, act_key, IconKind::file_code, act.label, act.primary, tip, std::move(on_click));
+          } else {
+            if (ctx.is_hovered(r) && !tip.empty()) {
+              ctx.set_tooltip(r, tip);
+            }
+            ctx.add_hit(r, std::move(on_click), CursorKind::pointer);
+          }
+          break;
+        }
+        case LaidAction::Kind::iui_copy_text: {
+          const std::string tip = act.payload.empty() ? std::string{} : std::format("Copy: {}", act.payload);
+          draw_iui_action_button(
+              ctx,
+              style,
+              r,
+              act_key,
+              IconKind::copy,
+              act.label,
+              act.primary,
+              tip,
+              [blk_ptr, ai, copy_fn = ctx.on_copy_text, toast_fn = ctx.on_show_toast]() {
+                if (ai < blk_ptr->actions.size() && copy_fn) {
+                  copy_fn(blk_ptr->actions[ai].payload);
+                }
+                if (toast_fn) {
+                  toast_fn("Copied");
+                }
+              });
+          break;
+        }
+      }
+
+      if (clip_to_hscroll) {
+        ctx.pop_clip();
       }
     }
   }
@@ -1040,7 +1931,8 @@ float render_interactive_markdown(UiCtx& ctx,
                                   std::uint64_t doc_key,
                                   DocInteractionState& state,
                                   ScrollState* scroll_state,
-                                  float doc_content_y) {
+                                  float doc_content_y,
+                                  const InteractiveHooks& hooks) {
   state.bind(doc_key);
   const Document& doc = cache.get_or_parse(markdown);
   if (doc.blocks.empty()) {
@@ -1066,7 +1958,13 @@ float render_interactive_markdown(UiCtx& ctx,
     }
   }
 
-  return paint_markdown(ctx, laid, style, x, y, state.paint_options(doc_key, std::move(on_jump)));
+  PaintOptions opts = state.paint_options(doc_key, std::move(on_jump));
+  opts.on_send_prompt = hooks.on_send_prompt;
+  opts.on_prefill_prompt = hooks.on_prefill_prompt;
+  opts.on_open_file = hooks.on_open_file;
+  opts.on_focus_filter = hooks.on_focus_filter;
+  opts.allow_send_actions = hooks.allow_send_actions;
+  return paint_markdown(ctx, laid, style, x, y, opts);
 }
 
 }  // namespace orangutan::vkui::md

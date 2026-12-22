@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 
@@ -11,6 +12,7 @@
 #include "doc/markdown_layout.hpp"
 #include "text/font_atlas.hpp"
 #include "ui/stream_reveal.hpp"
+#include "ui/text_editor.hpp"
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
@@ -96,6 +98,9 @@ struct PaintReveal {
   float now_sec{0.0F};
 };
 
+/// Default widget focus ID for an active Markdown interactive table filter editor.
+inline constexpr std::uint64_t kMdTableFilterFocusId = widget_id("md.table.filter");
+
 /// Optional hooks and interactive state passed into `paint_markdown`.
 struct PaintOptions {
   std::uint64_t doc_key{0};
@@ -105,16 +110,65 @@ struct PaintOptions {
   std::function<void(std::size_t, float)> set_table_scroll_x{};
   /// Optional streaming reveal context (unbroken HarfBuzz per-glyph Blur in / Pixel trail).
   PaintReveal reveal{};
+  /// Unified per-block interactive UI state mutator (`block_idx`, `mutator`).
+  std::function<void(std::size_t, std::function<void(BlockUiState&)>)> on_mutate_block{};
+  /// Optional read-only block UI state lookup used to avoid redundant filter-query mutations.
+  std::function<const BlockUiState*(std::size_t)> get_block_state{};
+  /// Intelligent UI action hooks (`on_send_prompt` fires only when `allow_send_actions` is true).
+  std::function<void(std::string_view)> on_send_prompt{};
+  std::function<void(std::string_view)> on_prefill_prompt{};
+  std::function<void(std::string_view)> on_open_file{};
+  /// Interactive table filter editor state & focus hooks.
+  TextEditor* filter_editor{nullptr};
+  std::optional<std::size_t> active_filter_block{};
+  std::uint64_t filter_focus_id{0ULL};
+  std::function<void(std::uint64_t)> on_focus_filter{};
+  std::function<void(std::optional<std::size_t>)> on_active_filter_block_changed{};
+  /// True only in trusted Chat timelines; when false, `iui_send_prompt` safely downgrades to prefill/copy.
+  bool allow_send_actions{false};
 };
 
-/// Per-document persistent interactive state (code collapse, Mermaid Source toggle, horizontal scroll).
+/// Optional view-specific hooks forwarded by `render_interactive_markdown` into `PaintOptions`.
+struct InteractiveHooks {
+  std::function<void(std::string_view)> on_send_prompt{};
+  std::function<void(std::string_view)> on_prefill_prompt{};
+  std::function<void(std::string_view)> on_open_file{};
+  std::function<void(std::uint64_t)> on_focus_filter{};
+  bool allow_send_actions{false};
+};
+
+/// Per-document persistent interactive state (details, tabs, tasks, table sort/filter, code/Mermaid/IUI, hscroll).
 struct DocInteractionState {
+  using BlockUiStateLookup = std::function<const BlockUiState*(std::size_t)>;
+
   std::uint64_t active_doc_key{0};
   std::unordered_map<std::size_t, bool> code_expanded{};
   std::unordered_map<std::size_t, float> scroll_x{};
+  std::unordered_map<std::size_t, BlockUiState> blocks{};
+  std::optional<std::size_t> active_filter_block{};
+  TextEditor filter_editor{true};
+  std::uint64_t epoch{0ULL};
 
   /// Reset block-indexed state whenever the bound document changes.
   void bind(std::uint64_t doc_key);
+
+  /// Look up immutable per-block interactive UI state, or nullptr if untouched.
+  [[nodiscard]] const BlockUiState* block_state(std::size_t idx) const noexcept;
+
+  /// Access mutable per-block UI state, incrementing `epoch` to signal re-layout.
+  [[nodiscard]] BlockUiState& mutate_block(std::size_t idx);
+
+  /// Apply a mutation to block `idx`, syncing legacy `code_expanded` and incrementing `epoch` only on change.
+  bool update_block(std::size_t idx, const std::function<void(BlockUiState&)>& fn);
+
+  /// Build a `LayoutOptions::block_ui_state` lookup referencing this state.
+  [[nodiscard]] BlockUiStateLookup block_ui_state_lookup() const;
+
+  /// Return the stable focus ID for this document's interactive table filter editor.
+  [[nodiscard]] std::uint64_t filter_focus_id() const noexcept;
+
+  /// Return `&filter_editor` when a table filter bar is active and `focus_id` matches `filter_focus_id()`.
+  [[nodiscard]] TextEditor* active_filter_editor(std::uint64_t focus_id) noexcept;
 
   /// Build LayoutOptions referencing this state (valid while `this` outlives layout).
   [[nodiscard]] LayoutOptions layout_options() const;
@@ -181,7 +235,7 @@ float render_markdown(UiCtx& ctx,
                       const PaintOptions& paint_options = {},
                       const LayoutOptions& layout_options = {});
 
-/// Layout and render Markdown with persistent per-document interaction (collapse/Mermaid toggle, hscroll, footnote jump).
+/// Layout and render Markdown with persistent per-document interaction (collapse/IUI/details/tabs/tables/footnotes).
 float render_interactive_markdown(UiCtx& ctx,
                                   MarkdownCache& cache,
                                   std::string_view markdown,
@@ -192,6 +246,7 @@ float render_interactive_markdown(UiCtx& ctx,
                                   std::uint64_t doc_key,
                                   DocInteractionState& state,
                                   ScrollState* scroll_state = nullptr,
-                                  float doc_content_y = 0.0F);
+                                  float doc_content_y = 0.0F,
+                                  const InteractiveHooks& hooks = {});
 
 }  // namespace orangutan::vkui::md
