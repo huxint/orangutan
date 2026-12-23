@@ -340,7 +340,13 @@ void render_memory_view(UiCtx& ctx,
           type::ui);
       ry += body_h + 16.0F;
 
-      const bool can_save = !trim_copy(state.title_editor.text()).empty();
+      const bool has_title = !trim_copy(state.title_editor.text()).empty();
+      const bool has_body = !trim_copy(state.body_editor.text()).empty();
+      const bool can_save = has_title && has_body;
+      if (has_title && !has_body) {
+        ctx.atlas.draw_text_centered_y(
+            ctx.dl, doc_x, ry, 30.0F, "Add note content to save", type::meta, th.amber, FontStyle::regular);
+      }
       draw_button(
           ctx,
           Rect{doc_x + doc_w - 92.0F, ry, 92.0F, 30.0F},
@@ -349,7 +355,7 @@ void render_memory_view(UiCtx& ctx,
           [&intents, &state]() {
             const std::string title = trim_copy(state.title_editor.text());
             const std::string body = trim_copy(state.body_editor.text());
-            if (title.empty()) {
+            if (title.empty() || body.empty()) {
               return;
             }
             const std::string scope = (state.new_scope_idx == 1) ? "shared" : "personal";
@@ -391,10 +397,32 @@ void render_memory_view(UiCtx& ctx,
       draw_scrollbar(ctx, body_vp, state.scroll, kMemScrollId);
     } else if (selected_note == nullptr) {
       ctx.push_clip(right_pane);
-      const float cy = right_pane.y + right_pane.h * 0.46F;
-      const std::string_view empty_msg = snap.notes.empty() ? "No notes yet" : "No matching notes";
-      const float mw = ctx.atlas.measure_text(empty_msg, type::ui, FontStyle::regular);
-      ctx.atlas.draw_text(ctx.dl, right_pane.center_x() - mw * 0.5F, cy, empty_msg, type::ui, th.muted);
+      if (snap.notes.empty()) {
+        draw_empty_state(ctx,
+                         Rect{right_pane.x, right_pane.y, right_pane.w, std::max(140.0F, right_pane.h - 48.0F)},
+                         IconKind::memory,
+                         "No memory notes yet",
+                         "Save persistent preferences, decisions, and workspace conventions");
+        constexpr float kCtaW = 118.0F;
+        draw_button(
+            ctx,
+            Rect{right_pane.center_x() - kCtaW * 0.5F, right_pane.center_y() + 46.0F, kCtaW, 32.0F},
+            "New note",
+            ButtonVariant::primary,
+            [&state, on_set_focus]() {
+              state.creating_note = true;
+              state.editing_note_id.clear();
+              state.editing_original_scope.clear();
+              state.title_editor.clear();
+              state.body_editor.clear();
+              if (on_set_focus) {
+                on_set_focus(kMemTitleEditorId);
+              }
+            },
+            IconKind::plus);
+      } else {
+        draw_empty_state(ctx, right_pane, IconKind::search, "No matching notes", "Try another search query or scope");
+      }
       ctx.pop_clip();
     } else {
       const MemoryNoteView& note = *selected_note;

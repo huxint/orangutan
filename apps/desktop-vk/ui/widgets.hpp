@@ -219,7 +219,14 @@ void draw_select_popover(UiCtx& ctx,
 /// Draw the frame's deferred hover tooltip on top of all UI layers.
 void draw_tooltip_overlay(UiCtx& ctx);
 
-/// Draw the frame's floating toast notification banner on top of all UI layers.
+/// Draw the frame's floating toast notification banner (with optional Undo/action button) on top of all UI layers.
 void draw_toast_overlay(UiCtx& ctx);
+
+/// Draw a floating native right-click context menu anchored at `(anchor_x, anchor_y)` clamped inside the viewport.
+void draw_context_menu_overlay(UiCtx& ctx,
+                               float anchor_x,
+                               float anchor_y,
+                               const std::vector<ContextMenuItem>& items,
+                               std::function<void()> on_close);
 
 }  // namespace orangutan::vkui

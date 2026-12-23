@@ -108,18 +108,23 @@ struct ShortcutSpec {
   std::size_t key_count{0};
 };
 
-inline constexpr std::array<ShortcutSpec, 15> kShortcutSpecs = {{
+inline constexpr std::array<ShortcutSpec, 20> kShortcutSpecs = {{
     {"Navigation", "Command Palette", {"Ctrl", "K", ""}, 2},
     {"Navigation", "Settings", {"Ctrl", ",", ""}, 2},
     {"Navigation", "Chats", {"Ctrl", "1", ""}, 2},
     {"Navigation", "Tasks (Threads & Routines)", {"Ctrl", "2", ""}, 2},
     {"Navigation", "Agents", {"Ctrl", "3", ""}, 2},
-    {"Navigation", "Library (Workspace & Memory)", {"Ctrl", "4", ""}, 2},
+    {"Navigation", "Library (Workspace)", {"Ctrl", "4", ""}, 2},
+    {"Navigation", "Memory Notes", {"Ctrl", "5", ""}, 2},
+    {"Navigation", "Usage & Cost", {"Ctrl", "6", ""}, 2},
     {"Workspace", "New Chat", {"Ctrl", "N", ""}, 2},
     {"Workspace", "Toggle Sidebar", {"Ctrl", "B", ""}, 2},
     {"Workspace", "Toggle Right Inspector", {"Ctrl", "I", ""}, 2},
     {"Workspace", "Search in View", {"Ctrl", "F", ""}, 2},
+    {"Workspace", "Close Overlay / Inspector", {"Ctrl", "W", ""}, 2},
+    {"Workspace", "Quit Desktop", {"Ctrl", "Q", ""}, 2},
     {"Appearance", "Toggle Light / Dark Theme", {"Ctrl", "Shift", "T"}, 3},
+    {"Appearance", "Toggle Fullscreen", {"F11", "", ""}, 1},
     {"Appearance", "Zoom In / Out / Reset", {"Ctrl", "+/-/0", ""}, 2},
     {"Chat & Text", "Copy Selection / Latest Reply", {"Ctrl", "Shift", "C"}, 3},
     {"Chat & Text", "Copy Selected Markdown Text", {"Ctrl", "C", ""}, 2},

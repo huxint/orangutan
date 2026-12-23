@@ -114,7 +114,8 @@ public:
   // Unified optically-balanced SDF vector icon renderer (uniform ~1.85/24 optical stroke, optional filled variant)
   void icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w = 0.0F, bool filled = false);
 
-  /// Emits an analytical 2D SDF vector mascot instance (`variant_idx` 0..5, `mood_idx` 0..4) with cursor gaze tracking.
+  /// Emits an analytical 2D SDF vector mascot instance (`variant_idx` 0..7, `mood_idx` 0..4)
+  /// with optional studio palette (`0..9`), accessory (`0..7`), and behavior energy (`0..5`).
   void mascot(std::uint8_t variant_idx,
               std::uint8_t mood_idx,
               float cx,
@@ -123,7 +124,10 @@ public:
               float time_sec,
               bool animate,
               float hover_amount,
-              const MascotPose2D& pose);
+              const MascotPose2D& pose,
+              std::uint8_t palette_idx = 0U,
+              std::uint8_t accessory_idx = 0U,
+              std::uint8_t behavior_idx = 0U);
 
   void set_dark_surface(bool dark) noexcept {
     dark_surface_ = dark;

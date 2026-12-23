@@ -44,7 +44,7 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
   return std::format("In {}d", std::max<std::int64_t>(1LL, (diff_ms + kDayMs / 2LL) / kDayMs));
 }
 
-[[nodiscard]] std::string format_routine_meta(const RoutineView& r) {
+[[nodiscard]] std::string format_routine_meta(const RoutineView& r, std::int64_t now_ms) {
   constexpr std::string_view kDotSep = " \xC2\xB7 ";
   std::string out;
   const bool has_schedule = !r.schedule_label.empty() && r.schedule_label != "Custom";
@@ -62,9 +62,10 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
   } else {
     out = r.schedule_label;
   }
-  if (!r.last_run_label.empty()) {
+  const std::string last_run = format_relative_time_ms(r.last_run_at_ms, now_ms, r.last_run_label);
+  if (!last_run.empty()) {
     if (!out.empty()) out.append(kDotSep);
-    out.append(r.last_run_label);
+    out.append(last_run);
   }
   return out;
 }
@@ -124,6 +125,7 @@ void render_routines_view(UiCtx& ctx,
   }
 
   const Theme& th = ctx.theme;
+  const std::int64_t now_ms = current_epoch_ms();
   // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
 
   // Unified draggable Triggers | Reminders split (default 56/44, double-click to reset).
@@ -285,7 +287,7 @@ void render_routines_view(UiCtx& ctx,
                                      r.enabled ? th.text : th.subtext,
                                      FontStyle::semibold);
 
-        const std::string meta = format_routine_meta(r);
+        const std::string meta = format_routine_meta(r, now_ms);
         if (!meta.empty()) {
           ctx.atlas.draw_text_ellipsis(ctx.dl, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
         }

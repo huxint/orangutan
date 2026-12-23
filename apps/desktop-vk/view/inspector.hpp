@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "doc/markdown_render.hpp"
@@ -9,6 +10,7 @@
 #include "model/types.hpp"
 #include "ui/primitives.hpp"
 #include "ui/widgets.hpp"
+#include "view/parallel_run.hpp"
 
 namespace orangutan::vkui {
 
@@ -16,6 +18,8 @@ namespace orangutan::vkui {
 struct InspectorViewState {
   InspectorTab active_tab{InspectorTab::coding};
   ScrollState scroll{};
+  std::string selected_team_run_id{};
+  std::unordered_map<std::string, ParallelRunUiState> team_run_ui{};
   std::unordered_set<std::string> expanded_tools{};
   std::unordered_set<std::string> expanded_files{};
 };

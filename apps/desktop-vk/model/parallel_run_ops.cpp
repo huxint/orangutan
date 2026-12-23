@@ -13,19 +13,77 @@ namespace orangutan::vkui {
 ParallelRunView
 make_showcase_parallel_run(const std::optional<PendingApprovalView>& pending_approval) {
   const bool waiting = pending_approval.has_value();
+  const MascotAppearance auditor_app{
+      .shape = CompanionId::owl,
+      .palette = MascotPalette::sky,
+      .accessory = MascotAccessory::glasses,
+      .behavior = MascotBehavior::curious,
+  };
+  const MascotAppearance runner_app{
+      .shape = CompanionId::scout,
+      .palette = MascotPalette::emerald,
+      .accessory = MascotAccessory::visor,
+      .behavior = MascotBehavior::energetic,
+  };
+  const MascotAppearance guard_app{
+      .shape = CompanionId::pebble,
+      .palette = MascotPalette::coral,
+      .accessory = MascotAccessory::halo,
+      .behavior = MascotBehavior::alert,
+  };
   return ParallelRunView{
       .id = "pr-release-check",
       .title = "Release check",
       .query = "Verify Vulkan SDF icons, C++26 test suites, and gate RELEASE_CHECKLIST.md write",
       .phase = waiting ? "waiting" : "done",
+      .stopped = false,
       .total_elapsed_sec = 11.9F,
       .sources_count = 9U,
       .total_tokens = 17600U,
+      .members =
+          {
+              DynamicTeamMember{
+                  .name = "shader-auditor",
+                  .role = "Vulkan SDF Auditor",
+                  .instructions = "Inspect ui.frag analytical SDF primitives, std430 ABI alignment, and optical strokes.",
+                  .avatar = auditor_app.shape,
+                  .avatar_key = "owl",
+                  .appearance = auditor_app,
+                  .tools = {"FileRead", "Grep", "ShellExec"},
+                  .status = RunStepStatus::done,
+                  .current_task = "0 validation errors across 1440×900",
+              },
+              DynamicTeamMember{
+                  .name = "test-runner",
+                  .role = "C++26 Suite Runner",
+                  .instructions = "Compile orangutan-desktop and verify all unit/integration test targets cleanly.",
+                  .avatar = runner_app.shape,
+                  .avatar_key = "fox",
+                  .appearance = runner_app,
+                  .tools = {"ShellExec", "FileRead"},
+                  .status = RunStepStatus::done,
+                  .current_task = "16/16 suites passed (420 assertions)",
+              },
+              DynamicTeamMember{
+                  .name = "release-guard",
+                  .role = "Release Gatekeeper",
+                  .instructions = "Diff release checklist changes and gate workspace writes through user approval.",
+                  .avatar = guard_app.shape,
+                  .avatar_key = "shield",
+                  .appearance = guard_app,
+                  .tools = {"FileRead", "FileWrite"},
+                  .status = waiting ? RunStepStatus::waiting_approval : RunStepStatus::done,
+                  .current_task = waiting ? "Awaiting write approval" : "Written RELEASE_CHECKLIST.md",
+              },
+          },
       .branches =
           {
               ParallelRunBranch{
-                  .id = "br-fern",
-                  .agent = CompanionId::fern,
+                  .id = "br-shader-auditor",
+                  .agent = auditor_app.shape,
+                  .appearance = auditor_app,
+                  .member_name = "shader-auditor",
+                  .member_role = "Vulkan SDF Auditor",
                   .title = "Audit Vulkan SDF shaders & icons",
                   .status = RunStepStatus::done,
                   .elapsed_sec = 4.7F,
@@ -58,8 +116,11 @@ make_showcase_parallel_run(const std::optional<PendingApprovalView>& pending_app
                   .inline_approval = std::nullopt,
               },
               ParallelRunBranch{
-                  .id = "br-scout",
-                  .agent = CompanionId::scout,
+                  .id = "br-test-runner",
+                  .agent = runner_app.shape,
+                  .appearance = runner_app,
+                  .member_name = "test-runner",
+                  .member_role = "C++26 Suite Runner",
                   .title = "Run C++26 build & 16 test suites",
                   .status = RunStepStatus::done,
                   .elapsed_sec = 6.0F,
@@ -99,8 +160,11 @@ make_showcase_parallel_run(const std::optional<PendingApprovalView>& pending_app
                   .inline_approval = std::nullopt,
               },
               ParallelRunBranch{
-                  .id = "br-pebble",
-                  .agent = CompanionId::pebble,
+                  .id = "br-release-guard",
+                  .agent = guard_app.shape,
+                  .appearance = guard_app,
+                  .member_name = "release-guard",
+                  .member_role = "Release Gatekeeper",
                   .title = "Gate RELEASE_CHECKLIST.md write",
                   .status = waiting ? RunStepStatus::waiting_approval : RunStepStatus::done,
                   .elapsed_sec = 4.3F,
@@ -138,7 +202,7 @@ make_showcase_parallel_run(const std::optional<PendingApprovalView>& pending_app
           {
               "Pure-Vulkan SDF icons & 5-view IA verified",
               "16/16 C++26 test suites green (0 warnings)",
-              "Workspace checklist write gated by Pebble",
+              "Workspace checklist write gated by release-guard",
           },
   };
 }
@@ -165,6 +229,12 @@ bool resolve_parallel_run_approval(ParallelRunView& run, std::string_view approv
     for (auto& step : branch.steps) {
       if (step.status == RunStepStatus::waiting_approval) {
         step.status = allow ? RunStepStatus::done : RunStepStatus::failed;
+      }
+    }
+    for (auto& mem : run.members) {
+      if (!branch.member_name.empty() && mem.name == branch.member_name) {
+        mem.status = branch.status;
+        mem.current_task = branch.summary;
       }
     }
   }
@@ -204,14 +274,15 @@ resolve_parallel_run_approval(std::vector<ChatMessage>& messages, std::string_vi
   return any_matched;
 }
 
-/// Projects a live runtime team board into the desktop `ParallelRunView` tree.
+/// Projects a live runtime dynamic team board into the desktop `ParallelRunView` tree.
 ParallelRunView project_team_to_parallel_run(std::string_view team_id,
                                              std::string_view goal,
                                              bool stopped,
                                              std::span<const TeamTaskProjection> tasks,
                                              std::uint32_t tool_count,
                                              std::uint64_t total_tokens,
-                                             float elapsed_sec) {
+                                             float elapsed_sec,
+                                             std::span<const TeamMemberProjection> members) {
   auto clip_utf8 = [](std::string_view s, std::size_t max_bytes) -> std::string {
     std::string clean;
     clean.reserve(std::min(s.size(), max_bytes));
@@ -239,10 +310,36 @@ ParallelRunView project_team_to_parallel_run(std::string_view team_id,
     return clean;
   };
 
+  auto find_member_proj = [&](std::string_view name) -> const TeamMemberProjection* {
+    for (const auto& m : members) {
+      if (m.name == name) {
+        return &m;
+      }
+    }
+    return nullptr;
+  };
+
   const float safe_elapsed = std::max(0.1F, elapsed_sec);
   bool any_running = false;
   bool any_waiting = false;
   bool all_done = !tasks.empty();
+
+  std::vector<DynamicTeamMember> projected_members;
+  projected_members.reserve(members.size());
+  for (const auto& m : members) {
+    const MascotAppearance app = appearance_for_dynamic_name(m.name, m.avatar, m.color, m.accessory, m.behavior);
+    projected_members.push_back(DynamicTeamMember{
+        .name = m.name,
+        .role = m.role,
+        .instructions = m.instructions,
+        .avatar = app.shape,
+        .avatar_key = m.avatar.empty() ? std::string{avatar_style_key(app.shape)} : m.avatar,
+        .appearance = app,
+        .tools = m.tools,
+        .status = RunStepStatus::pending,
+        .current_task = "Ready for assignment",
+    });
+  }
 
   std::vector<ParallelRunBranch> branches;
   branches.reserve(tasks.size());
@@ -308,11 +405,37 @@ ParallelRunView project_team_to_parallel_run(std::string_view team_id,
       summary = task.status_label;
     }
 
+    const TeamMemberProjection* mp = find_member_proj(task.member);
+    const MascotAppearance app =
+        mp != nullptr ? appearance_for_dynamic_name(mp->name, mp->avatar, mp->color, mp->accessory, mp->behavior)
+                      : appearance_for_dynamic_name(task.member, avatar_style_key(task.companion));
+    const CompanionId av = app.shape;
+    const std::string role = mp != nullptr ? mp->role : std::string{};
     const std::string branch_title = task.member.empty() ? task.key : std::format("{} · {}", task.key, task.member);
+
+    // Sync matching DynamicTeamMember status & task summary.
+    auto mem_it = std::ranges::find(projected_members, task.member, &DynamicTeamMember::name);
+    if (mem_it == projected_members.end() && !task.member.empty()) {
+      projected_members.push_back(DynamicTeamMember{
+          .name = task.member,
+          .role = role,
+          .avatar = av,
+          .avatar_key = std::string{avatar_style_key(av)},
+          .appearance = app,
+          .status = task.status,
+          .current_task = summary.empty() ? task.key : summary,
+      });
+    } else if (mem_it != projected_members.end()) {
+      mem_it->status = task.status;
+      mem_it->current_task = summary.empty() ? task.key : summary;
+    }
 
     branches.push_back(ParallelRunBranch{
         .id = std::format("tm-{}-{}", team_id, task.key),
-        .agent = task.companion,
+        .agent = av,
+        .appearance = app,
+        .member_name = task.member,
+        .member_role = role,
         .title = branch_title,
         .status = task.status,
         .elapsed_sec = safe_elapsed,
@@ -324,7 +447,9 @@ ParallelRunView project_team_to_parallel_run(std::string_view team_id,
 
   std::string phase = "done";
   if (!stopped) {
-    if (any_waiting) {
+    if (tasks.empty() && !projected_members.empty()) {
+      phase = "planning";
+    } else if (any_waiting) {
       phase = "waiting";
     } else if (any_running) {
       phase = "working";
@@ -348,9 +473,11 @@ ParallelRunView project_team_to_parallel_run(std::string_view team_id,
       .title = "Agent team",
       .query = goal.empty() ? std::string{"Team run"} : clip_utf8(goal, 140U),
       .phase = std::move(phase),
+      .stopped = stopped,
       .total_elapsed_sec = safe_elapsed,
       .sources_count = tool_count,
       .total_tokens = total_tokens,
+      .members = std::move(projected_members),
       .branches = std::move(branches),
       .answer_lead = answer_points.empty() ? std::string{} : std::string{"Accepted team reports:"},
       .answer_points = std::move(answer_points),

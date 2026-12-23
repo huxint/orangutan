@@ -48,6 +48,7 @@ namespace {
       .window_transparent = window_transparent,
       .initial_prefs = std::move(prefs),
       .initial_view = opts.initial_view,
+      .explicit_view = opts.explicit_view,
       .initial_conversation_id = opts.conversation_id,
       .inspector_visible = opts.show_inspector || (persist_prefs && prefs.inspector_visible),
       .initial_inspector_tab = opts.inspector_tab,
@@ -231,6 +232,9 @@ SDL_HitTestResult SDLCALL window_hit_test(SDL_Window* win, const SDL_Point* area
     case SDLK_ESCAPE:
       out.code = KeyCode::escape;
       return out;
+    case SDLK_F11:
+      out.code = KeyCode::f11;
+      return out;
     default:
       break;
   }
@@ -355,18 +359,31 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     return 1;
   }
 
+  const bool system_dark = (SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
+  const bool persist_prefs = !opts.showcase;
+  const DesktopPreferences loaded_prefs = persist_prefs ? bridge.load_preferences() : DesktopPreferences{};
+
+  const int init_w = (!opts.explicit_size && persist_prefs && loaded_prefs.window_width >= 720 &&
+                      loaded_prefs.window_width <= 7680)
+                         ? loaded_prefs.window_width
+                         : static_cast<int>(opts.width);
+  const int init_h = (!opts.explicit_size && persist_prefs && loaded_prefs.window_height >= 520 &&
+                      loaded_prefs.window_height <= 4320)
+                         ? loaded_prefs.window_height
+                         : static_cast<int>(opts.height);
+
   const SDL_WindowFlags base_flags =
       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
   bool window_transparent = true;
   SDL_Window* window = SDL_CreateWindow("Orangutan — Agent Desktop",
-                                        static_cast<int>(opts.width),
-                                        static_cast<int>(opts.height),
+                                        init_w,
+                                        init_h,
                                         base_flags | SDL_WINDOW_TRANSPARENT);
   if (window == nullptr) {
     window_transparent = false;
     window = SDL_CreateWindow("Orangutan — Agent Desktop",
-                              static_cast<int>(opts.width),
-                              static_cast<int>(opts.height),
+                              init_w,
+                              init_h,
                               base_flags);
   }
   if (window == nullptr) {
@@ -376,6 +393,9 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
   }
   apply_window_icon(window);
   SDL_SetWindowMinimumSize(window, 720, 520);
+  if (!opts.explicit_size && persist_prefs && loaded_prefs.window_maximized) {
+    static_cast<void>(SDL_MaximizeWindow(window));
+  }
   SDL_StartTextInput(window);
 
   std::string err;
@@ -386,10 +406,6 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     SDL_Quit();
     return 1;
   }
-
-  const bool system_dark = (SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
-  const bool persist_prefs = !opts.showcase;
-  const DesktopPreferences loaded_prefs = persist_prefs ? bridge.load_preferences() : DesktopPreferences{};
 
   FontAtlas atlas;
   if (!atlas.init(query_window_dpr(window) * snap_ui_zoom(loaded_prefs.ui_zoom), renderer.max_image_dimension_2d())) {
@@ -440,6 +456,14 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     const std::string nul_terminated{url};
     static_cast<void>(SDL_OpenURL(nul_terminated.c_str()));
   });
+  app.set_primary_selection_callback([](std::string_view text) {
+    const std::string nul_terminated{text};
+    static_cast<void>(SDL_SetPrimarySelectionText(nul_terminated.c_str()));
+  });
+  app.set_toggle_fullscreen_callback([window]() {
+    const bool is_fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    static_cast<void>(SDL_SetWindowFullscreen(window, !is_fs));
+  });
 
   const std::uint32_t wake_event_type = SDL_RegisterEvents(1U);
   if (wake_event_type != static_cast<std::uint32_t>(-1)) {
@@ -454,6 +478,7 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     SystemCursors cursors;
     DrawList dl;
     auto last_tick = std::chrono::steady_clock::now();
+    SDL_Rect last_ime_area{0, 0, 0, 0};
 
     while (running) {
       auto handle_event = [&](const SDL_Event& ev) {
@@ -464,12 +489,22 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
             break;
           case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
           case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-          case SDL_EVENT_WINDOW_RESIZED: {
+          case SDL_EVENT_WINDOW_RESIZED:
+          case SDL_EVENT_WINDOW_MAXIMIZED:
+          case SDL_EVENT_WINDOW_RESTORED: {
             int pw = 0;
             int ph = 0;
             SDL_GetWindowSizeInPixels(window, &pw, &ph);
             if (pw > 0 && ph > 0) {
               renderer.on_resize(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph));
+            }
+            int lw = 0;
+            int lh = 0;
+            SDL_GetWindowSize(window, &lw, &lh);
+            const bool is_max = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+            const bool is_fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+            if (!is_fs && lw > 0 && lh > 0) {
+              app.on_window_geometry_changed(lw, lh, is_max);
             }
             break;
           }
@@ -485,14 +520,28 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
           case SDL_EVENT_SYSTEM_THEME_CHANGED:
             app.on_system_theme_changed(SDL_GetSystemTheme() == SDL_SYSTEM_THEME_DARK);
             break;
+          case SDL_EVENT_DROP_FILE:
+            if (ev.drop.data != nullptr) {
+              app.on_file_dropped(ev.drop.data);
+            }
+            break;
           case SDL_EVENT_MOUSE_MOTION:
             app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
             app.on_mouse_move(ev.motion.x / app.ui_zoom(), ev.motion.y / app.ui_zoom());
             break;
           case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
             if (ev.button.button == SDL_BUTTON_LEFT) {
-              app.on_modifiers_changed((SDL_GetModState() & SDL_KMOD_SHIFT) != 0);
               app.on_mouse_down(ev.button.x / app.ui_zoom(), ev.button.y / app.ui_zoom());
+            } else if (ev.button.button == SDL_BUTTON_RIGHT) {
+              app.on_right_click(ev.button.x / app.ui_zoom(), ev.button.y / app.ui_zoom());
+            } else if (ev.button.button == SDL_BUTTON_MIDDLE) {
+              std::string primary;
+              if (char* ptxt = SDL_GetPrimarySelectionText(); ptxt != nullptr) {
+                primary = ptxt;
+                SDL_free(ptxt);
+              }
+              app.on_middle_click(ev.button.x / app.ui_zoom(), ev.button.y / app.ui_zoom(), primary);
             }
             break;
           case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -583,6 +632,22 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
         if (renderer.render_frame(dl, atlas, app.theme().bg) != VkRenderer::PresentStatus::resized) {
           break;
         }
+      }
+      if (const auto ime_rect = app.ime_caret_rect(); ime_rect.has_value()) {
+        const SDL_Rect next_ime{
+            static_cast<int>(std::lround(ime_rect->x * zoom)),
+            static_cast<int>(std::lround(ime_rect->y * zoom)),
+            std::max(2, static_cast<int>(std::lround(ime_rect->w * zoom))),
+            std::max(14, static_cast<int>(std::lround(ime_rect->h * zoom))),
+        };
+        if (next_ime.x != last_ime_area.x || next_ime.y != last_ime_area.y || next_ime.w != last_ime_area.w ||
+            next_ime.h != last_ime_area.h) {
+          last_ime_area = next_ime;
+          static_cast<void>(SDL_SetTextInputArea(window, &next_ime, 0));
+        }
+      }
+      if (app.consume_attention_request()) {
+        static_cast<void>(SDL_FlashWindow(window, SDL_FLASH_BRIEFLY));
       }
       const float frame_ms =
           std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - frame_start).count();

@@ -793,7 +793,10 @@ void draw_text_box(UiCtx& ctx,
       ctx.dl.rect(Rect{ux0, baseline_y + 2.0F, std::max(2.0F, ux1 - ux0), 1.6F}, 0.8F, th.accent);
     }
 
-    // Blinking caret
+    // Blinking caret & IME candidate anchor
+    if (focused) {
+      ctx.active_ime_rect = Rect{std::round(tx + caret_local_x), std::round(line_top + 1.0F), 2.0F, std::ceil(caret_h)};
+    }
     if (caret_visible) {
       ctx.dl.rect(Rect{std::round(tx + caret_local_x), line_top + 1.0F, 1.8F, caret_h}, 0.9F, th.accent);
     }
@@ -815,6 +818,9 @@ void draw_text_box(UiCtx& ctx,
         editor.drag_to(hit_byte(ctx.mouse_x));
         ctx.desired_cursor = CursorKind::ibeam;
       } else {
+        if (editor.has_selection() && ctx.on_set_primary_selection) {
+          ctx.on_set_primary_selection(editor.selected_text());
+        }
         ctx.active_drag_id = 0ULL;
       }
     }
@@ -939,12 +945,15 @@ void draw_text_box(UiCtx& ctx,
       }
     }
 
-    if (caret_visible && caret_line < lines.size()) {
+    if (focused && caret_line < lines.size()) {
       const auto& cl = lines[caret_line];
       const std::size_t local_off = caret_byte >= cl.byte_start ? (caret_byte - cl.byte_start) : 0U;
       const float cx = inner.x + ctx.atlas.caret_x_for_offset(cl.text, local_off, font_size, FontStyle::regular);
       const float cy = origin_y + static_cast<float>(caret_line) * fm.line_height;
-      ctx.dl.rect(Rect{std::round(cx), cy + 1.0F, 1.8F, caret_h}, 0.9F, th.accent);
+      ctx.active_ime_rect = Rect{std::round(cx), std::round(cy + 1.0F), 2.0F, std::ceil(caret_h)};
+      if (caret_visible) {
+        ctx.dl.rect(Rect{std::round(cx), cy + 1.0F, 1.8F, caret_h}, 0.9F, th.accent);
+      }
     }
 
     const auto hit_byte = [&ctx, &lines, &editor, font_size, inner, origin_y, &fm](float mx, float my) -> std::size_t {
@@ -969,12 +978,82 @@ void draw_text_box(UiCtx& ctx,
         editor.drag_to(hit_byte(ctx.mouse_x, ctx.mouse_y));
         ctx.desired_cursor = CursorKind::ibeam;
       } else {
+        if (editor.has_selection() && ctx.on_set_primary_selection) {
+          ctx.on_set_primary_selection(editor.selected_text());
+        }
         ctx.active_drag_id = 0ULL;
       }
     }
   }
 
   ctx.pop_clip();
+  auto focus_cb = on_focus;
+  ctx.add_context_menu(rect, [&editor, focus_cb, copy_cb = ctx.on_copy_text, paste_cb = ctx.on_paste_text]() {
+    const bool has_sel = editor.has_selection();
+    const bool has_text = !editor.empty();
+    return std::vector<ContextMenuItem>{
+        ContextMenuItem{
+            .label = "Cut",
+            .icon = IconKind::copy,
+            .has_icon = false,
+            .enabled = has_sel,
+            .on_select =
+                [&editor, focus_cb, copy_cb]() {
+                  if (focus_cb) {
+                    focus_cb();
+                  }
+                  if (editor.has_selection()) {
+                    if (copy_cb) {
+                      copy_cb(editor.selected_text());
+                    }
+                    editor.delete_selection();
+                  }
+                },
+        },
+        ContextMenuItem{
+            .label = "Copy",
+            .icon = IconKind::copy,
+            .has_icon = true,
+            .enabled = has_sel,
+            .on_select =
+                [&editor, copy_cb]() {
+                  if (editor.has_selection() && copy_cb) {
+                    copy_cb(editor.selected_text());
+                  }
+                },
+        },
+        ContextMenuItem{
+            .label = "Paste",
+            .has_icon = false,
+            .enabled = static_cast<bool>(paste_cb),
+            .on_select =
+                [&editor, focus_cb, paste_cb]() {
+                  if (focus_cb) {
+                    focus_cb();
+                  }
+                  if (paste_cb) {
+                    const std::string clip = paste_cb();
+                    if (!clip.empty()) {
+                      editor.paste(clip);
+                    }
+                  }
+                },
+        },
+        ContextMenuItem{
+            .label = "Select All",
+            .has_icon = false,
+            .enabled = has_text,
+            .separator_before = true,
+            .on_select =
+                [&editor, focus_cb]() {
+                  if (focus_cb) {
+                    focus_cb();
+                  }
+                  editor.select_all();
+                },
+        },
+    };
+  });
   ctx.add_hit(rect, std::move(on_focus), CursorKind::ibeam);
 }
 
@@ -1561,10 +1640,14 @@ void draw_toast_overlay(UiCtx& ctx) {
   constexpr float kFontSize = type::ui;
   constexpr float kHeight = 36.0F;
   constexpr float kPadLeft = 28.0F;
-  constexpr float kPadRight = 16.0F;
+  constexpr float kPadRight = 14.0F;
+  const bool has_action = !ctx.toast_action_label.empty() && static_cast<bool>(ctx.toast_action_cb);
+  const float act_tw = has_action ? ctx.atlas.measure_text(ctx.toast_action_label, type::label, FontStyle::semibold) : 0.0F;
+  const float act_w = has_action ? std::ceil(act_tw + 18.0F) : 0.0F;
+  const float act_gap = has_action ? 10.0F : 0.0F;
   const float tw = ctx.atlas.measure_text(ctx.toast_text, kFontSize, FontStyle::medium);
-  const float max_w = std::max(120.0F, ctx.logical_w - 48.0F);
-  const float w = std::min(std::ceil(tw + kPadLeft + kPadRight), max_w);
+  const float max_w = std::max(140.0F, ctx.logical_w - 48.0F);
+  const float w = std::min(std::ceil(tw + kPadLeft + kPadRight + act_gap + act_w), max_w);
   const Rect box{std::round((ctx.logical_w - w) * 0.5F), std::round(toast_y), w, kHeight};
 
   const Theme& th = ctx.theme;
@@ -1578,10 +1661,103 @@ void draw_toast_overlay(UiCtx& ctx) {
                                  kFontSize,
                                  th.text,
                                  FontStyle::medium,
-                                 std::max(0.0F, box.w - kPadLeft - kPadRight),
+                                 std::max(0.0F, box.w - kPadLeft - kPadRight - act_gap - act_w),
                                  true);
 
+  if (has_action && alpha > 0.35F) {
+    const Rect act_btn{box.right() - 6.0F - act_w, box.center_y() - 12.0F, act_w, 24.0F};
+    const bool hov = ctx.is_hovered(act_btn);
+    const float hov_t = ctx.smooth(widget_id("overlay.toast.act"), hov ? 1.0F : 0.0F, 20.0F);
+    ctx.dl.pill(act_btn, lerp_color(th.accent_soft, th.accent, hov_t * 0.18F));
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   act_btn.x + (act_btn.w - act_tw) * 0.5F,
+                                   act_btn.y,
+                                   act_btn.h,
+                                   ctx.toast_action_label,
+                                   type::label,
+                                   th.accent,
+                                   FontStyle::semibold);
+    ctx.add_hit(act_btn, ctx.toast_action_cb, CursorKind::pointer);
+  }
+
   ctx.dl.set_opacity(prev_opacity);
+}
+
+void draw_context_menu_overlay(UiCtx& ctx,
+                               float anchor_x,
+                               float anchor_y,
+                               const std::vector<ContextMenuItem>& items,
+                               std::function<void()> on_close) {
+  if (items.empty()) {
+    return;
+  }
+  const Theme& th = ctx.theme;
+  constexpr float kRowH = 28.0F;
+  constexpr float kSepH = 9.0F;
+  constexpr float kPad = 5.0F;
+
+  float max_lbl_w = 112.0F;
+  float total_h = kPad * 2.0F;
+  for (std::size_t i = 0U; i < items.size(); ++i) {
+    if (items[i].separator_before && i > 0U) {
+      total_h += kSepH;
+    }
+    max_lbl_w = std::max(max_lbl_w, ctx.atlas.measure_text(items[i].label, type::label, FontStyle::medium) + 46.0F);
+    total_h += kRowH;
+  }
+  const float menu_w = std::clamp(std::ceil(max_lbl_w), 156.0F, 240.0F);
+  const float mx = std::clamp(std::round(anchor_x), 8.0F, std::max(8.0F, ctx.logical_w - menu_w - 8.0F));
+  const float my = std::clamp(std::round(anchor_y), 8.0F, std::max(8.0F, ctx.logical_h - total_h - 8.0F));
+  const Rect box{mx, my, menu_w, total_h};
+
+  // Backdrop click dismisses menu cleanly
+  ctx.add_hit(Rect{0.0F, 0.0F, ctx.logical_w, ctx.logical_h}, on_close, CursorKind::arrow);
+  draw_elevated_surface(ctx, box, 10.0F, ElevationTier::popover, th.raised);
+  ctx.add_hit(box, {}, CursorKind::arrow);
+
+  float y = box.y + kPad;
+  for (std::size_t i = 0U; i < items.size(); ++i) {
+    const ContextMenuItem& item = items[i];
+    if (item.separator_before && i > 0U) {
+      ctx.dl.line(box.x + 10.0F, y + kSepH * 0.5F, box.right() - 10.0F, y + kSepH * 0.5F, 1.0F, th.line_soft);
+      y += kSepH;
+    }
+    const Rect row{box.x + kPad, y, box.w - kPad * 2.0F, kRowH};
+    const bool hov = item.enabled && ctx.is_hovered(row);
+    const float hov_t = ctx.smooth(widget_id("ctxmenu.row", i), hov ? 1.0F : 0.0F, 22.0F);
+    if (hov_t > 0.005F) {
+      const Color bg = item.destructive ? th.red_soft.with_alpha(hov_t) : th.hover.with_alpha(hov_t * 0.85F);
+      ctx.dl.rect(row, 6.0F, bg);
+    }
+    const Color fg = !item.enabled ? th.muted : (item.destructive ? th.red : th.text);
+    if (item.has_icon) {
+      ctx.dl.icon(item.icon, row.x + 14.0F, row.center_y(), 12.5F, fg);
+    }
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   row.x + (item.has_icon ? 28.0F : 12.0F),
+                                   row.y,
+                                   row.h,
+                                   item.label,
+                                   type::label,
+                                   fg,
+                                   FontStyle::medium,
+                                   std::max(32.0F, row.w - (item.has_icon ? 36.0F : 20.0F)),
+                                   true);
+    if (item.enabled) {
+      ctx.add_hit(
+          row,
+          [act = item.on_select, close = on_close]() {
+            if (close) {
+              close();
+            }
+            if (act) {
+              act();
+            }
+          },
+          CursorKind::pointer);
+    }
+    y += kRowH;
+  }
 }
 
 }  // namespace orangutan::vkui

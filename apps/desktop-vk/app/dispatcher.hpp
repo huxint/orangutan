@@ -17,6 +17,7 @@ struct DispatchContext {
   DesktopPreferences& prefs;
   std::function<void()> mark_prefs_dirty{};
   std::function<void(std::string)> show_toast{};
+  std::function<void(std::string, std::string, std::function<void()>)> show_action_toast{};
   std::function<void(NavView)> set_view{};
   std::function<void(std::uint64_t)> set_focus{};
   std::function<void()> converge_chat_reveals{};

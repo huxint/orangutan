@@ -568,6 +568,29 @@ void TextEditor::move_end(bool extend_selection) noexcept {
 void TextEditor::move_up(bool extend_selection) noexcept {
   clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_start() : cursor_;
+
+  // Use cached soft-wrapped visual lines when valid and multi-line so Up moves one visual row at a time.
+  if (!single_line_ && wrap_cache_.text_gen == text_gen_ && !wrap_cache_.include_composition &&
+      wrap_cache_.lines.size() > 1U) {
+    const auto& lines = wrap_cache_.lines;
+    std::size_t cur_idx = 0U;
+    for (std::size_t i = 0U; i < lines.size(); ++i) {
+      if (base >= lines[i].byte_start && base <= lines[i].byte_end) {
+        cur_idx = i;
+      }
+    }
+    const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, lines[cur_idx].byte_start, base));
+    preferred_col_ = col;
+    if (cur_idx == 0U) {
+      finish_navigation(base, extend_selection, true);
+      return;
+    }
+    const auto& prev = lines[cur_idx - 1U];
+    const std::size_t next = advance_codepoints_on_line(text_, prev.byte_start, prev.byte_end, col);
+    finish_navigation(next, extend_selection, true);
+    return;
+  }
+
   const std::size_t cur_ls = line_start_of(text_, base);
   const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, cur_ls, base));
   preferred_col_ = col;
@@ -585,6 +608,29 @@ void TextEditor::move_up(bool extend_selection) noexcept {
 void TextEditor::move_down(bool extend_selection) noexcept {
   clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_end() : cursor_;
+
+  // Use cached soft-wrapped visual lines when valid and multi-line so Down moves one visual row at a time.
+  if (!single_line_ && wrap_cache_.text_gen == text_gen_ && !wrap_cache_.include_composition &&
+      wrap_cache_.lines.size() > 1U) {
+    const auto& lines = wrap_cache_.lines;
+    std::size_t cur_idx = 0U;
+    for (std::size_t i = 0U; i < lines.size(); ++i) {
+      if (base >= lines[i].byte_start && base <= lines[i].byte_end) {
+        cur_idx = i;
+      }
+    }
+    const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, lines[cur_idx].byte_start, base));
+    preferred_col_ = col;
+    if (cur_idx + 1U >= lines.size()) {
+      finish_navigation(base, extend_selection, true);
+      return;
+    }
+    const auto& nxt = lines[cur_idx + 1U];
+    const std::size_t next = advance_codepoints_on_line(text_, nxt.byte_start, nxt.byte_end, col);
+    finish_navigation(next, extend_selection, true);
+    return;
+  }
+
   const std::size_t cur_ls = line_start_of(text_, base);
   const std::size_t cur_le = line_end_of(text_, base);
   const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, cur_ls, base));

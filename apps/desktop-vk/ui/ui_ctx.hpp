@@ -117,6 +117,23 @@ struct ScrollRegion {
   ScrollState* state{nullptr};
 };
 
+/// One item in a native right-click context menu.
+struct ContextMenuItem {
+  std::string label{};
+  IconKind icon{IconKind::check};
+  bool has_icon{false};
+  bool destructive{false};
+  bool enabled{true};
+  bool separator_before{false};
+  std::function<void()> on_select{};
+};
+
+/// Clip-intersected Z-ordered right-click context-menu target registered during a frame.
+struct ContextMenuTarget {
+  Rect rect{};
+  std::function<std::vector<ContextMenuItem>()> build_items{};
+};
+
 /// Deferred hover tooltip anchored to a widget rectangle.
 struct TooltipRequest {
   Rect anchor{};
@@ -158,16 +175,22 @@ struct UiCtx {
   TextSelection* text_selection{nullptr};
   bool selection_hit_this_frame{false};
   std::optional<TooltipRequest> pending_tooltip{};
+  std::optional<Rect> active_ime_rect{};
 
   std::string toast_text{};
   float toast_timer{0.0F};
+  std::string toast_action_label{};
+  std::function<void()> toast_action_cb{};
 
   std::function<void(std::string_view)> on_copy_text{};
+  std::function<std::string()> on_paste_text{};
+  std::function<void(std::string_view)> on_set_primary_selection{};
   std::function<void(std::string_view)> on_open_url{};
   std::function<void(std::string)> on_show_toast{};
 
   std::vector<Rect> clip_stack{};
   std::vector<HitTarget> hits{};
+  std::vector<ContextMenuTarget> context_menus{};
   std::vector<ScrollRegion> scroll_regions{};
 
   void push_clip(Rect r);
@@ -175,7 +198,10 @@ struct UiCtx {
   [[nodiscard]] Rect current_clip() const noexcept;
   [[nodiscard]] bool is_hovered(Rect r) const noexcept;
   void add_hit(Rect r, std::function<void()> on_click, CursorKind cursor = CursorKind::pointer);
+  void add_context_menu(Rect r, std::function<std::vector<ContextMenuItem>()> build_items);
   bool dispatch_click(float x, float y);
+  bool dispatch_click(float press_x, float press_y, float release_x, float release_y);
+  [[nodiscard]] std::vector<ContextMenuItem> query_context_menu(float x, float y) const;
 
   void register_scroll_region(Rect viewport, float* scroll_y, float max_scroll);
   void register_scroll_region(Rect viewport, ScrollState* state);

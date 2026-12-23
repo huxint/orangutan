@@ -27,6 +27,14 @@ void emit_toast(const DispatchContext& ctx, std::string msg) {
   }
 }
 
+void emit_undo_toast(const DispatchContext& ctx, std::string msg, std::function<void()> on_undo) {
+  if (ctx.show_action_toast && on_undo) {
+    ctx.show_action_toast(std::move(msg), "Undo", std::move(on_undo));
+  } else {
+    emit_toast(ctx, std::move(msg));
+  }
+}
+
 void open_chat_composer(const DispatchContext& ctx) {
   if (ctx.set_view) {
     ctx.set_view(NavView::chat);
@@ -126,15 +134,15 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
   std::visit(
       Overloaded{
           [&](const NewConversationIntent&) {
-            if (ctx.bridge.snapshot()->busy) {
-              emit_toast(ctx, "Finish or stop the current turn first");
-              return;
-            }
-            if (ctx.bridge.new_conversation().empty()) {
+            const std::string prev_id = ctx.bridge.snapshot()->active_conversation_id;
+            const std::string created = ctx.bridge.new_conversation();
+            if (created.empty()) {
               return;
             }
             open_chat_composer(ctx);
-            emit_toast(ctx, "New chat");
+            if (created != prev_id) {
+              emit_toast(ctx, "New chat");
+            }
           },
           [&](const SelectConversationIntent& i) {
             if (i.conversation_id.empty()) {
@@ -170,8 +178,16 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             if (i.conversation_id.empty()) {
               return;
             }
-            ctx.bridge.delete_conversation(i.conversation_id);
-            emit_toast(ctx, i.title.empty() ? std::string{"Deleted chat"} : std::format("Deleted {}", i.title));
+            auto deleted = ctx.bridge.delete_conversation(i.conversation_id);
+            if (!deleted.has_value()) {
+              emit_toast(ctx, "Stop the active turn in this chat before deleting it");
+              return;
+            }
+            const std::string msg =
+                i.title.empty() ? std::string{"Deleted chat"} : std::format("Deleted {}", i.title);
+            emit_undo_toast(ctx, msg, [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
+              bridge.restore_conversation(std::move(saved.summary), std::move(saved.messages));
+            });
           },
           [&](const CreateChannelIntent& i) {
             if (i.title.empty()) {
@@ -194,8 +210,11 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             }
           },
           [&](const SendMessageIntent& i) {
+            const bool was_busy = ctx.bridge.snapshot()->busy;
             if (!ctx.bridge.send_message_with_context(i.text, i.quoted_sender, i.quoted_text, i.attached_files)) {
-              emit_toast(ctx, "Wait for the current response to finish");
+              emit_toast(ctx, "Could not send message");
+            } else if (was_busy) {
+              emit_toast(ctx, "Queued follow-up message");
             }
           },
           [&](const RegenerateResponseIntent&) {
@@ -211,6 +230,8 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             ctx.bridge.stop_active_turn();
             emit_toast(ctx, "Stopping active turn…");
           },
+          [&](const CancelQueuedPromptIntent& i) { ctx.bridge.cancel_queued_prompt(i.index); },
+          [&](const ClearQueuedPromptsIntent&) { ctx.bridge.clear_queued_prompts(); },
           [&](const ResolveApprovalIntent& i) {
             ctx.bridge.resolve_approval(i.approval_id, i.approve);
             if (i.target.empty()) {
@@ -226,7 +247,7 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             }
           },
           [&](const UpdateAgentConfigIntent& i) {
-            ctx.bridge.update_agent_config(i.companion, i.model, i.effort, i.handbook);
+            ctx.bridge.update_agent_config(i.companion, i.model, i.effort, i.handbook, i.display_name, i.appearance);
             emit_toast(ctx, i.toast_message);
           },
           [&](const SetModelAndEffortIntent& i) {
@@ -257,8 +278,14 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             emit_toast(ctx, "Note saved");
           },
           [&](const DeleteMemoryNoteIntent& i) {
-            ctx.bridge.delete_memory_note(i.id, i.scope);
-            emit_toast(ctx, "Note deleted");
+            auto deleted = ctx.bridge.delete_memory_note(i.id, i.scope);
+            if (deleted.has_value()) {
+              emit_undo_toast(ctx, "Note deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
+                bridge.restore_memory_note(std::move(saved));
+              });
+            } else {
+              emit_toast(ctx, "Note deleted");
+            }
           },
           [&](const BackupMemoryIntent&) { ctx.bridge.backup_memory(); },
           [&](const AddCodingThreadIntent& i) {
@@ -286,8 +313,14 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             emit_toast(ctx, "Thread reopened");
           },
           [&](const DeleteCodingThreadIntent& i) {
-            ctx.bridge.delete_coding_thread(i.thread_id);
-            emit_toast(ctx, "Thread deleted");
+            auto deleted = ctx.bridge.delete_coding_thread(i.thread_id);
+            if (deleted.has_value()) {
+              emit_undo_toast(ctx, "Thread deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
+                bridge.restore_coding_thread(std::move(saved));
+              });
+            } else {
+              emit_toast(ctx, "Thread deleted");
+            }
           },
           [&](const AddRoutineIntent& i) {
             ctx.bridge.add_routine(i.title, i.trigger_desc, i.schedule_label, i.icon_kind);
@@ -303,8 +336,14 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
           },
           [&](const ToggleRoutineIntent& i) { ctx.bridge.toggle_routine(i.routine_id, i.enabled); },
           [&](const DeleteRoutineIntent& i) {
-            ctx.bridge.delete_routine(i.routine_id);
-            emit_toast(ctx, "Trigger deleted");
+            auto deleted = ctx.bridge.delete_routine(i.routine_id);
+            if (deleted.has_value()) {
+              emit_undo_toast(ctx, "Trigger deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
+                bridge.restore_routine(std::move(saved));
+              });
+            } else {
+              emit_toast(ctx, "Trigger deleted");
+            }
           },
           [&](const AddReminderIntent& i) {
             ctx.bridge.add_reminder(i.title, i.due_at_ms);
@@ -312,8 +351,14 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
           },
           [&](const ToggleReminderIntent& i) { ctx.bridge.toggle_reminder(i.reminder_id, i.completed); },
           [&](const DeleteReminderIntent& i) {
-            ctx.bridge.delete_reminder(i.reminder_id);
-            emit_toast(ctx, "Reminder deleted");
+            auto deleted = ctx.bridge.delete_reminder(i.reminder_id);
+            if (deleted.has_value()) {
+              emit_undo_toast(ctx, "Reminder deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
+                bridge.restore_reminder(std::move(saved));
+              });
+            } else {
+              emit_toast(ctx, "Reminder deleted");
+            }
           },
           [&](const RefreshUsageIntent& i) {
             ctx.bridge.refresh_usage();

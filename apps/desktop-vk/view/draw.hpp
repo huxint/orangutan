@@ -33,18 +33,23 @@ namespace orangutan::vkui {
 [[nodiscard]] std::string effort_to_string(ReasoningEffort effort);
 [[nodiscard]] std::string_view effort_short_label(ReasoningEffort effort) noexcept;
 
+/// Format an epoch-ms timestamp relative to `now_ms` ("just now", "4m ago", "2h ago", "yesterday", "3d ago").
+[[nodiscard]] std::string format_relative_time_ms(std::int64_t ts_ms, std::int64_t now_ms, std::string_view fallback = {});
+
 // ---------------------------------------------------------------------------
 // Domain Presence & Companion Helpers
 // ---------------------------------------------------------------------------
 
 [[nodiscard]] constexpr std::size_t companion_slot(CompanionId id) noexcept {
   const auto idx = static_cast<std::size_t>(id);
-  return idx < 6U ? idx : 0U;
+  return idx < kMascotShapeCount ? idx : 0U;
 }
 
 [[nodiscard]] Color agent_status_color(const Theme& theme, AgentOnlineStatus status) noexcept;
 [[nodiscard]] AgentOnlineStatus status_for_companion(const AgentSnapshot& snap, CompanionId id) noexcept;
 [[nodiscard]] CompanionMood mood_for_status(AgentOnlineStatus status) noexcept;
+[[nodiscard]] MascotAppearance lead_appearance(const AgentSnapshot& snap) noexcept;
+[[nodiscard]] std::string lead_display_name(const AgentSnapshot& snap);
 
 // ---------------------------------------------------------------------------
 // Shared Architectural Surface & Domain Drawing Helpers
@@ -56,7 +61,20 @@ void draw_sheet(UiCtx& ctx, Rect rect, float radius = kSheetRadius);
 /// Paint a subtle top fade feather over a scrolled viewport so content dissolves cleanly without a hard hairline.
 void draw_scroll_fade(DrawList& dl, Rect viewport, Color surface_bg, float scroll_y, float fade_h = 18.0F);
 
-/// Render an animated 2D vector Forest Companion directly onto a DrawList.
+/// Render an animated combinatorial 2D vector mascot directly onto a DrawList.
+void draw_mascot(DrawList& dl,
+                 const MascotAppearance& appearance,
+                 float cx,
+                 float cy,
+                 float radius,
+                 CompanionMood mood,
+                 float time_sec,
+                 bool animate = true,
+                 float pet_bounce = 0.0F,
+                 float hover_amount = 0.0F,
+                 std::uint32_t phase_seed = 0U);
+
+/// Render an animated 2D vector mascot by silhouette ID directly onto a DrawList.
 void draw_companion(DrawList& dl,
                     CompanionId id,
                     float cx,
@@ -68,7 +86,21 @@ void draw_companion(DrawList& dl,
                     float pet_bounce = 0.0F,
                     float hover_amount = 0.0F);
 
-/// Render an interactive Forest Companion avatar with optional bottom-right cutout presence dot.
+/// Render an interactive combinatorial mascot avatar with optional bottom-right cutout presence dot.
+void draw_avatar_mascot(UiCtx& ctx,
+                        float cx,
+                        float cy,
+                        float size,
+                        const MascotAppearance& appearance,
+                        CompanionMood mood,
+                        bool animate,
+                        float bounce = 0.0F,
+                        bool show_status_dot = false,
+                        AgentOnlineStatus status = AgentOnlineStatus::online,
+                        std::optional<Color> status_cutout = std::nullopt,
+                        std::uint32_t phase_seed = 0U);
+
+/// Render an interactive companion avatar with optional bottom-right cutout presence dot.
 void draw_avatar_companion(UiCtx& ctx,
                            float cx,
                            float cy,

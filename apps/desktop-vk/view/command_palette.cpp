@@ -34,15 +34,64 @@ constexpr std::uint64_t kPaletteScrollId = widget_id("palette.scroll");
 
 }  // namespace
 
-std::vector<PaletteEntry>
-build_palette_entries(const AgentSnapshot& snap, std::string_view query, const CommandPaletteCallbacks& cbs) {
-  std::vector<PaletteEntry> raw;
-  raw.reserve(32U + snap.conversations.size() + snap.coding_threads.size());
+int palette_fuzzy_score(std::string_view text, std::string_view query) noexcept {
+  if (query.empty()) {
+    return 0;
+  }
+  if (text.empty()) {
+    return -1;
+  }
+  if (istarts_with(text, query)) {
+    return 1000 - static_cast<int>(std::min<std::size_t>(text.size(), 200U));
+  }
+  if (icontains(text, query)) {
+    return 600 - static_cast<int>(std::min<std::size_t>(text.size(), 200U));
+  }
+  // Ordered subsequence match with word-boundary and consecutive-run bonuses.
+  std::size_t qi = 0U;
+  int score = 100;
+  int consecutive = 0;
+  for (std::size_t ti = 0U; ti < text.size() && qi < query.size(); ++ti) {
+    if (ascii_lower(text[ti]) == ascii_lower(query[qi])) {
+      ++qi;
+      ++consecutive;
+      score += consecutive * 12;
+      if (ti == 0U || text[ti - 1U] == ' ' || text[ti - 1U] == '/' || text[ti - 1U] == '_' || text[ti - 1U] == '-') {
+        score += 24;
+      }
+    } else {
+      consecutive = 0;
+    }
+  }
+  return (qi == query.size()) ? score : -1;
+}
 
-  auto push_if_match = [&raw, query](PaletteEntry entry, std::string_view extra_match = {}) {
-    if (query.empty() || icontains(entry.title, query) || icontains(entry.subtitle, query) ||
-        icontains(entry.category, query) || (!extra_match.empty() && icontains(extra_match, query))) {
-      raw.push_back(std::move(entry));
+std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap,
+                                                std::string_view query,
+                                                const CommandPaletteCallbacks& cbs,
+                                                const std::vector<std::string>& recent_ids) {
+  struct ScoredEntry {
+    PaletteEntry entry;
+    int score{0};
+  };
+  std::vector<ScoredEntry> scored;
+  scored.reserve(32U + snap.conversations.size() + snap.coding_threads.size());
+
+  auto push_if_match = [&scored, query](PaletteEntry entry, std::string_view extra_match = {}) {
+    if (query.empty()) {
+      scored.push_back(ScoredEntry{.entry = std::move(entry), .score = 0});
+      return;
+    }
+    const int s_title = palette_fuzzy_score(entry.title, query);
+    const int s_sub = palette_fuzzy_score(entry.subtitle, query);
+    const int s_cat = palette_fuzzy_score(entry.category, query);
+    const int s_extra = extra_match.empty() ? -1 : palette_fuzzy_score(extra_match, query);
+    const int best = std::max({s_title >= 0 ? s_title + 300 : -1,
+                               s_sub >= 0 ? s_sub + 100 : -1,
+                               s_cat >= 0 ? s_cat : -1,
+                               s_extra >= 0 ? s_extra - 50 : -1});
+    if (best >= 0) {
+      scored.push_back(ScoredEntry{.entry = std::move(entry), .score = best});
     }
   };
 
@@ -193,54 +242,56 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
     if (file.is_dir) {
       continue;
     }
-    if (!query.empty() && !icontains(file.name, query) && !icontains(file.rel_path, query) &&
-        !icontains("File", query)) {
-      continue;
-    }
-    raw.push_back(PaletteEntry{
-        .id = "file." + file.rel_path,
-        .category = "File",
-        .title = file.name,
-        .subtitle = file.rel_path,
-        .icon = IconKind::file_code,
-        .companion = std::nullopt,
-        .action =
-            [cb = cbs.on_open_file, rel = file.rel_path]() {
-              if (cb) {
-                cb(rel);
-              }
-            },
-    });
-    ++files_added;
-    if (files_added >= max_files) {
-      break;
+    const std::size_t prev_n = scored.size();
+    push_if_match(
+        PaletteEntry{
+            .id = "file." + file.rel_path,
+            .category = "File",
+            .title = file.name,
+            .subtitle = file.rel_path,
+            .icon = IconKind::file_code,
+            .companion = std::nullopt,
+            .action =
+                [cb = cbs.on_open_file, rel = file.rel_path]() {
+                  if (cb) {
+                    cb(rel);
+                  }
+                },
+        },
+        file.rel_path);
+    if (scored.size() > prev_n) {
+      ++files_added;
+      if (files_added >= max_files) {
+        break;
+      }
     }
   }
 
   const std::size_t max_notes = query.empty() ? 3U : 10U;
   std::size_t notes_added = 0U;
   for (const MemoryNoteView& note : snap.notes) {
-    if (!query.empty() && !icontains(note.title, query) && !icontains(note.body, query) &&
-        !icontains("Memory", query)) {
-      continue;
-    }
-    raw.push_back(PaletteEntry{
-        .id = "note." + note.id,
-        .category = "Memory",
-        .title = note.title,
-        .subtitle = note.scope == "shared" ? "Shared" : "Personal",
-        .icon = IconKind::memory,
-        .companion = std::nullopt,
-        .action =
-            [cb = cbs.on_open_memory_note, nid = note.id]() {
-              if (cb) {
-                cb(nid);
-              }
-            },
-    });
-    ++notes_added;
-    if (notes_added >= max_notes) {
-      break;
+    const std::size_t prev_n = scored.size();
+    push_if_match(
+        PaletteEntry{
+            .id = "note." + note.id,
+            .category = "Memory",
+            .title = note.title,
+            .subtitle = note.scope == "shared" ? "Shared" : "Personal",
+            .icon = IconKind::memory,
+            .companion = std::nullopt,
+            .action =
+                [cb = cbs.on_open_memory_note, nid = note.id]() {
+                  if (cb) {
+                    cb(nid);
+                  }
+                },
+        },
+        note.body);
+    if (scored.size() > prev_n) {
+      ++notes_added;
+      if (notes_added >= max_notes) {
+        break;
+      }
     }
   }
 
@@ -266,24 +317,29 @@ build_palette_entries(const AgentSnapshot& snap, std::string_view query, const C
   }
 
   if (!query.empty()) {
-    auto rank_entry = [query](const PaletteEntry& e) noexcept -> int {
-      if (istarts_with(e.title, query)) {
-        return 0;
+    std::ranges::stable_sort(scored, [](const ScoredEntry& a, const ScoredEntry& b) noexcept {
+      return a.score > b.score;
+    });
+  } else if (!recent_ids.empty()) {
+    auto recency_rank = [&recent_ids](const std::string& id) noexcept -> std::size_t {
+      for (std::size_t i = 0U; i < recent_ids.size(); ++i) {
+        if (recent_ids[i] == id) {
+          return i;
+        }
       }
-      if (icontains(e.title, query)) {
-        return 1;
-      }
-      if (icontains(e.subtitle, query)) {
-        return 2;
-      }
-      return 3;
+      return recent_ids.size();
     };
-    std::ranges::stable_sort(raw, [&rank_entry](const PaletteEntry& a, const PaletteEntry& b) noexcept {
-      return rank_entry(a) < rank_entry(b);
+    std::ranges::stable_sort(scored, [&recency_rank](const ScoredEntry& a, const ScoredEntry& b) noexcept {
+      return recency_rank(a.entry.id) < recency_rank(b.entry.id);
     });
   }
 
-  return raw;
+  std::vector<PaletteEntry> out;
+  out.reserve(scored.size());
+  for (auto& se : scored) {
+    out.push_back(std::move(se.entry));
+  }
+  return out;
 }
 
 void render_command_palette(UiCtx& ctx,
@@ -314,7 +370,7 @@ void render_command_palette(UiCtx& ctx,
     }
   }
 
-  std::vector<PaletteEntry> entries = build_palette_entries(snap, query, cbs);
+  std::vector<PaletteEntry> entries = build_palette_entries(snap, query, cbs, state.recent_ids);
   const int count = static_cast<int>(entries.size());
   state.selected_idx = count > 0 ? std::clamp(state.selected_idx, 0, count - 1) : 0;
 
@@ -497,7 +553,12 @@ void render_command_palette(UiCtx& ctx,
       if (state.open) {
         ctx.add_hit(
             row,
-            [on_close = cbs.on_close, act = std::move(entry.action)]() {
+            [&state, eid = entry.id, on_close = cbs.on_close, act = std::move(entry.action)]() {
+              std::erase(state.recent_ids, eid);
+              state.recent_ids.insert(state.recent_ids.begin(), eid);
+              if (state.recent_ids.size() > 6U) {
+                state.recent_ids.resize(6U);
+              }
               if (on_close) {
                 on_close();
               }

@@ -601,7 +601,10 @@ void DrawList::mascot(std::uint8_t variant_idx,
                       float time_sec,
                       bool animate,
                       float hover_amount,
-                      const MascotPose2D& pose) {
+                      const MascotPose2D& pose,
+                      std::uint8_t palette_idx,
+                      std::uint8_t accessory_idx,
+                      std::uint8_t behavior_idx) {
   if (r <= 0.0F) {
     return;
   }
@@ -620,7 +623,7 @@ void DrawList::mascot(std::uint8_t variant_idx,
   inst.radii[2] = pose.hop_y;
   inst.radii[3] = pose.blink;
 
-  inst.color[0] = static_cast<float>(variant_idx < 6U ? variant_idx : 0U);
+  inst.color[0] = static_cast<float>(variant_idx < 8U ? variant_idx : 0U);
   inst.color[1] = animate ? time_sec : 0.0F;
   inst.color[2] = static_cast<float>(mood_idx);
   inst.color[3] = dark_surface_ ? 1.0F : 0.0F;
@@ -630,9 +633,14 @@ void DrawList::mascot(std::uint8_t variant_idx,
   inst.color2[2] = pose.happy;
   inst.color2[3] = hover_amount;
 
+  inst.uv[0] = static_cast<float>(behavior_idx < 6U ? behavior_idx : 0U);
+  inst.uv[1] = 0.0F;
+  inst.uv[2] = 0.0F;
+  inst.uv[3] = 0.0F;
+
   inst.params[0] = 7.0F;
-  inst.params[1] = 0.0F;
-  inst.params[2] = 0.0F;
+  inst.params[1] = static_cast<float>(palette_idx < 10U ? palette_idx : 0U);
+  inst.params[2] = static_cast<float>(accessory_idx < 8U ? accessory_idx : 0U);
   inst.params[3] = 1.0F;
   emit(inst);
 }

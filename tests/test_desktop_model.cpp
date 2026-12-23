@@ -344,8 +344,8 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
 
     // Wait for initial DB migration + refresh to complete.
     auto snap0 = bridge.snapshot();
-    // Workspace room + 6 Forest Companion DMs must be seeded immediately.
-    REQUIRE(snap0->conversations.size() == 7U);
+    // Clean single-lead workspace conversation seeded on fresh start (no fixed preset teammate DMs).
+    REQUIRE(snap0->conversations.size() == 1U);
 
     // Regression: every conversation (including dm-*) must have a unique, parseable hex TurnId session_id.
     std::unordered_set<std::string> seen_sids;
@@ -870,5 +870,144 @@ TEST_CASE("DesktopStore upsert_message and upsert_messages persist incrementally
     REQUIRE(sib[0].text == "sibling stays intact");
 
     REQUIRE(rt.stop_and_join().has_value());
+  }
+}
+
+TEST_CASE("Lead agent customization, instruction clear, legacy migration, and undo restores persist cleanly",
+          "[unit][desktop-model][sqlite]") {
+  TempDir ws{"lead-custom-ws"};
+  TempDir st{"lead-custom-state"};
+
+  // 1. Pre-create a legacy desktop_agents table without display_name / appearance_spec columns to verify ALTER TABLE migration.
+  {
+    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
+    REQUIRE(rt.start().has_value());
+    auto pool = storage::Pool::open(rt.cpu_executor(),
+                                    storage::PoolOptions{
+                                        .path = (st.path / "personal.db").string(),
+                                        .reader_count = 1,
+                                        .statement_cache_capacity = 16,
+                                    });
+    REQUIRE(pool.has_value());
+    auto res = asio::co_spawn(
+                   rt.cpu_executor(),
+                   [&pool]() -> async::Awaitable<core::Result<void>> {
+                     auto writer = co_await pool->acquire_writer();
+                     if (!writer) {
+                       co_return std::unexpected(std::move(writer).error());
+                     }
+                     co_return writer->connection().execute(
+                         "CREATE TABLE desktop_agents ("
+                         "  companion_key TEXT PRIMARY KEY,"
+                         "  assigned_model TEXT NOT NULL,"
+                         "  reasoning_effort INTEGER NOT NULL DEFAULT 2,"
+                         "  handbook_excerpt TEXT NOT NULL DEFAULT ''"
+                         ");"
+                         "INSERT INTO desktop_agents (companion_key, assigned_model, reasoning_effort, handbook_excerpt) "
+                         "VALUES ('oran', 'claude-sonnet-4-6', 2, 'initial instruction');");
+                   },
+                   asio::use_future)
+                   .get();
+    REQUIRE(res.has_value());
+    REQUIRE(rt.stop_and_join().has_value());
+  }
+
+  // 2. Start AgentBridge: verify legacy row migrated cleanly, then customize Lead name, combinatorial appearance,
+  // clear instructions to empty string, and test Undo restore for conversation & coding thread.
+  const MascotAppearance custom_app{
+      .shape = CompanionId::owl,
+      .palette = MascotPalette::violet,
+      .accessory = MascotAccessory::crown,
+      .behavior = MascotBehavior::playful,
+  };
+  std::string restored_conv_id;
+  std::string restored_thread_id;
+  {
+    AgentBridge bridge;
+    std::string err;
+    REQUIRE(bridge.start(
+        AgentBridgeOptions{
+            .workspace_path = ws.path.string(),
+            .state_dir = st.path.string(),
+            .demo_mode = true,
+        },
+        err));
+
+    const auto s0 = bridge.snapshot();
+    REQUIRE(s0->agents.size() == 1U);
+    REQUIRE(s0->agents[0].handbook_excerpt == "initial instruction");
+
+    // Customize Lead Agent name + combinatorial appearance + clear handbook to empty string!
+    bridge.update_agent_config(CompanionId::oran,
+                               "claude-opus-4-6",
+                               ReasoningEffort::xhigh,
+                               std::string{},
+                               std::string{"Nova"},
+                               custom_app);
+    const auto s1 = bridge.snapshot();
+    REQUIRE(s1->agents.size() == 1U);
+    REQUIRE(s1->agents[0].name == "Nova");
+    REQUIRE(s1->agents[0].appearance == custom_app);
+    REQUIRE(s1->agents[0].handbook_excerpt.empty());
+    REQUIRE(s1->agents[0].assigned_model == "claude-opus-4-6");
+    REQUIRE(s1->agents[0].reasoning_effort == ReasoningEffort::xhigh);
+
+    // Delete & Undo restore a conversation and a coding thread.
+    bridge.create_channel("#undo-room", {CompanionId::oran});
+    const auto s_chan = bridge.snapshot();
+    const auto chan_it = std::ranges::find_if(s_chan->conversations, [](const ConversationSummary& c) {
+      return c.title == "#undo-room";
+    });
+    REQUIRE(chan_it != s_chan->conversations.end());
+    const ConversationSummary saved_conv = *chan_it;
+    restored_conv_id = saved_conv.id;
+    const auto saved_msgs = s_chan->messages;
+
+    bridge.delete_conversation(saved_conv.id);
+    REQUIRE_FALSE(std::ranges::any_of(bridge.snapshot()->conversations, [&](const ConversationSummary& c) {
+      return c.id == saved_conv.id;
+    }));
+    bridge.restore_conversation(saved_conv, saved_msgs);
+    REQUIRE(std::ranges::any_of(bridge.snapshot()->conversations, [&](const ConversationSummary& c) {
+      return c.id == saved_conv.id && c.title == "#undo-room";
+    }));
+
+    bridge.add_coding_thread("Verify Undo thread", CompanionId::oran, "summary");
+    const auto s_thr = bridge.snapshot();
+    REQUIRE(s_thr->coding_threads.size() == 1U);
+    const CodingThreadView saved_thr = s_thr->coding_threads.front();
+    restored_thread_id = saved_thr.id;
+    bridge.delete_coding_thread(saved_thr.id);
+    REQUIRE(bridge.snapshot()->coding_threads.empty());
+    bridge.restore_coding_thread(saved_thr);
+    REQUIRE(bridge.snapshot()->coding_threads.size() == 1U);
+    REQUIRE(bridge.snapshot()->coding_threads.front().id == restored_thread_id);
+
+    bridge.stop();
+  }
+
+  // 3. Restart AgentBridge and verify Lead custom name, combinatorial appearance, cleared instructions, and restored rows survived!
+  {
+    AgentBridge bridge;
+    std::string err;
+    REQUIRE(bridge.start(
+        AgentBridgeOptions{
+            .workspace_path = ws.path.string(),
+            .state_dir = st.path.string(),
+            .demo_mode = true,
+        },
+        err));
+    const auto s_reload = bridge.snapshot();
+    REQUIRE(s_reload->agents.size() == 1U);
+    REQUIRE(s_reload->agents[0].name == "Nova");
+    REQUIRE(s_reload->agents[0].appearance == custom_app);
+    REQUIRE(s_reload->agents[0].handbook_excerpt.empty());
+    REQUIRE(std::ranges::any_of(s_reload->conversations, [&](const ConversationSummary& c) {
+      return c.id == restored_conv_id && c.title == "#undo-room";
+    }));
+    REQUIRE(std::ranges::any_of(s_reload->coding_threads, [&](const CodingThreadView& t) {
+      return t.id == restored_thread_id;
+    }));
+    bridge.stop();
   }
 }

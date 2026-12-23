@@ -190,6 +190,7 @@ template <typename T>
         return false;
       }
       opts.initial_view = *parsed;
+      opts.explicit_view = true;
     } else if (a == "--conversation" && i + 1 < argc) {
       opts.conversation_id = argv[++i];
     } else if (a == "--settings" && i + 1 < argc) {
@@ -262,6 +263,7 @@ template <typename T>
         return false;
       }
       opts.width = static_cast<std::uint32_t>(std::clamp(*parsed, 640, 7680));
+      opts.explicit_size = true;
     } else if (a == "--height" && i + 1 < argc) {
       const auto parsed = parse_number<int>(argv[++i]);
       if (!parsed) {
@@ -269,6 +271,7 @@ template <typename T>
         return false;
       }
       opts.height = static_cast<std::uint32_t>(std::clamp(*parsed, 480, 4320));
+      opts.explicit_size = true;
     } else {
       std::println(stderr, "Unknown or incomplete option: {}", a);
       return false;

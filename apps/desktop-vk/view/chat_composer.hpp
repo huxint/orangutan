@@ -40,10 +40,10 @@ inline constexpr std::array<QuickPromptItem, 4> kChatQuickPrompts{{
     },
 }};
 
-/// Precomputed vertical geometry for the bottom-pinned chat stack (composer, recipient bar, quote bar, approval).
+/// Precomputed vertical geometry for the bottom-pinned chat stack (composer, queued prompts, quote bar, approval).
 struct ChatBottomLayout {
   Rect composer_rect{};
-  std::optional<Rect> recipient_strip_rect{};
+  std::optional<Rect> queued_bar_rect{};
   std::optional<Rect> approval_rect{};
   float bottom_stack_top{0.0F};
   bool show_waiting_pill{false};

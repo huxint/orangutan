@@ -23,7 +23,6 @@ constexpr float kInnerRadius = 12.0F;
 constexpr float kTopHeaderH = 46.0F;
 constexpr float kBottomStripH = 50.0F;
 constexpr float kInnerInsetX = 0.0F;
-constexpr float kCanvasPadX = 16.0F;
 constexpr float kCanvasPadTop = 14.0F;
 constexpr float kCanvasPadBottom = 14.0F;
 
@@ -32,26 +31,50 @@ constexpr float kElbowStroke = 1.35F;
 
 constexpr float kSplitRowH = 24.0F;
 constexpr float kBranchHeaderH = 28.0F;
+constexpr float kBranchHeaderNamedH = 38.0F;
 constexpr float kSummaryRowH = 24.0F;
 constexpr float kStepRowH = 25.0F;
 constexpr float kApprovalStepRowH = 32.0F;
 constexpr float kBranchGap = 8.0F;
 constexpr float kAutoCollapseDelaySec = 0.85F;
 
-constexpr float kDenyBtnW = 54.0F;
-constexpr float kApproveBtnW = 74.0F;
+constexpr float kDenyBtnW = 52.0F;
+constexpr float kApproveBtnW = 70.0F;
 constexpr float kInlineBtnH = 24.0F;
 constexpr float kInlineBtnGap = 6.0F;
 
-constexpr float kLevel0IconOff = 7.0F;
-constexpr float kLevel0TextOff = 20.0F;
-constexpr float kLevel1ArmEnd = 22.0F;
-constexpr float kLevel1MarkOff = 31.0F;
-constexpr float kLevel1MascotOff = 50.0F;
-constexpr float kLevel1TitleOff = 64.0F;
-constexpr float kLevel2ArmEnd = 46.0F;
-constexpr float kLevel2IconOff = 55.0F;
-constexpr float kLevel2TextOff = 68.0F;
+struct TreeMetrics {
+  bool compact{false};
+  float canvas_pad_x{16.0F};
+  float level0_icon_off{7.0F};
+  float level0_text_off{20.0F};
+  float level1_arm_end{22.0F};
+  float level1_mark_off{31.0F};
+  float level1_mascot_off{50.0F};
+  float level1_title_off{64.0F};
+  float level2_arm_end{46.0F};
+  float level2_icon_off{55.0F};
+  float level2_text_off{68.0F};
+};
+
+[[nodiscard]] constexpr TreeMetrics tree_metrics_for_width(float width) noexcept {
+  if (width < 460.0F) {
+    return TreeMetrics{
+        .compact = true,
+        .canvas_pad_x = 10.0F,
+        .level0_icon_off = 6.0F,
+        .level0_text_off = 17.0F,
+        .level1_arm_end = 16.0F,
+        .level1_mark_off = 24.0F,
+        .level1_mascot_off = 40.0F,
+        .level1_title_off = 52.0F,
+        .level2_arm_end = 35.0F,
+        .level2_icon_off = 43.0F,
+        .level2_text_off = 55.0F,
+    };
+  }
+  return TreeMetrics{};
+}
 
 [[nodiscard]] std::uint64_t parallel_run_hash(const ParallelRunView& run) noexcept {
   const std::string_view key = !run.id.empty()
@@ -682,14 +705,15 @@ struct CardLayout {
                                              const ResolvedRunFrame& frame,
                                              float width) {
   CardLayout lay{};
+  const TreeMetrics tm = tree_metrics_for_width(width);
   lay.run_hash = parallel_run_hash(run);
   lay.canvas_w = std::max(160.0F, width - kInnerInsetX * 2.0F);
-  lay.inner_w = std::max(120.0F, lay.canvas_w - kCanvasPadX * 2.0F);
+  lay.inner_w = std::max(120.0F, lay.canvas_w - tm.canvas_pad_x * 2.0F);
 
   float y = kCanvasPadTop;
 
   // Query line
-  const float query_w = std::max(60.0F, lay.inner_w - kLevel0TextOff);
+  const float query_w = std::max(60.0F, lay.inner_w - tm.level0_text_off);
   if (!run.query.empty()) {
     lay.query_h = std::max(20.0F, atlas.measure_wrapped(run.query, type::ui, query_w, FontStyle::medium).height);
   } else {
@@ -699,6 +723,9 @@ struct CardLayout {
 
   if (frame.show_planning_hint) {
     y += kSplitRowH + 4.0F;
+    if (!run.members.empty()) {
+      y += 28.0F;
+    }
   } else if (frame.show_split_line) {
     lay.split_y = y;
     y += kSplitRowH + 6.0F;
@@ -715,7 +742,7 @@ struct CardLayout {
   }
 
   // Branches (critically damped spring accordions kept bit-identical between measure and render)
-  const float step_avail_w = std::max(60.0F, lay.inner_w - kLevel2TextOff);
+  const float step_avail_w = std::max(60.0F, lay.inner_w - tm.level2_text_off);
   const float approval_btns_w = kDenyBtnW + kInlineBtnGap + kApproveBtnW + 14.0F;
 
   lay.branches.reserve(frame.branches.size());
@@ -723,6 +750,8 @@ struct CardLayout {
     const auto& br = frame.branches[bi];
     BranchLayout bl{};
     bl.branch_hash = parallel_branch_hash(lay.run_hash, *br.source, bi);
+    bl.header_h = (!br.source->member_name.empty() || !br.source->member_role.empty()) ? kBranchHeaderNamedH
+                                                                                        : kBranchHeaderH;
     bl.y_offset = y;
     y += bl.header_h;
 
@@ -878,6 +907,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                Rect area,
                                bool animate) {
   const Theme& th = ctx.theme;
+  const TreeMetrics tm = tree_metrics_for_width(area.w);
   const ResolvedRunFrame frame = resolve_run_frame(run, ui_state);
   const CardLayout lay = compute_card_layout(ctx.atlas, ctx.motion, run, ui_state, frame, area.w);
   const Rect shell{area.x, area.y, area.w, lay.total_h};
@@ -885,26 +915,27 @@ float render_parallel_run_card(UiCtx& ctx,
   const Color shell_bg = outer_shell_bg(th);
   const Color canvas_bg = inner_canvas_bg(th);
 
-  // 1. Outer shell (matches the chat sheet so the card reads as one layer)
+  // 1. Outer shell (matches the chat/inspector sheet so the card reads as one layer)
   ctx.dl.rect(shell, kOuterRadius, shell_bg);
 
-  // 2. Top Header (46px tall, 16px horizontal padding)
+  // 2. Top Header (46px tall)
+  const float hdr_pad_x = tm.compact ? 4.0F : 16.0F;
   const float hdr_cy = shell.y + kTopHeaderH * 0.5F;
-  const Rect icon_badge{shell.x + 16.0F, hdr_cy - 14.0F, 28.0F, 28.0F};
+  const Rect icon_badge{shell.x + hdr_pad_x, hdr_cy - 13.0F, 26.0F, 26.0F};
   const Color badge_bg = th.accent_soft;
   ctx.dl.rect(icon_badge, 8.0F, badge_bg);
-  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.5F, accent_pill_fg(th), 1.50F);
+  ctx.dl.icon(IconKind::git_branch, icon_badge.center_x(), icon_badge.center_y(), 14.0F, accent_pill_fg(th), 1.50F);
 
-  draw_status_pill(ctx, shell.x + shell.w - 16.0F, hdr_cy, frame.phase, frame.working_count);
+  draw_status_pill(ctx, shell.x + shell.w - hdr_pad_x, hdr_cy, frame.phase, frame.working_count);
 
-  const float status_reserve = 112.0F;
-  const float title_x = icon_badge.x + icon_badge.w + 10.0F;
-  const float title_max_w = std::max(48.0F, shell.x + shell.w - 16.0F - status_reserve - title_x);
+  const float status_reserve = tm.compact ? 92.0F : 112.0F;
+  const float title_x = icon_badge.x + icon_badge.w + 9.0F;
+  const float title_max_w = std::max(48.0F, shell.x + shell.w - hdr_pad_x - status_reserve - title_x);
   const FontMetrics title_fm = ctx.atlas.metrics(type::body, FontStyle::semibold);
   const float hdr_baseline = shell.y + title_fm.baseline_offset_for_center(kTopHeaderH);
 
   const std::string_view title_text =
-      run.title.empty() ? std::string_view{"Parallel run"} : std::string_view{run.title};
+      run.title.empty() ? std::string_view{"Agent team"} : std::string_view{run.title};
   const float nat_title_w = ctx.atlas.measure_text(title_text, type::body, FontStyle::semibold);
   ctx.atlas.draw_text_baseline(ctx.dl,
                                title_x,
@@ -916,12 +947,12 @@ float render_parallel_run_card(UiCtx& ctx,
                                title_max_w,
                                true);
 
-  if (!run.branches.empty()) {
+  if (!tm.compact && !run.branches.empty()) {
     const std::string agent_count =
-        run.branches.size() == 1U ? std::string{"1 agent"} : std::format("{} agents", run.branches.size());
+        run.branches.size() == 1U ? std::string{"1 specialist"} : std::format("{} specialists", run.branches.size());
     const float sub_x = title_x + std::min(nat_title_w, title_max_w) + 8.0F;
     const float rem_w = (title_x + title_max_w) - sub_x;
-    if (rem_w >= 44.0F) {
+    if (rem_w >= 48.0F) {
       ctx.atlas.draw_text_baseline(ctx.dl,
                                    sub_x,
                                    hdr_baseline,
@@ -938,60 +969,87 @@ float render_parallel_run_card(UiCtx& ctx,
   const Rect canvas{shell.x + kInnerInsetX, shell.y + kTopHeaderH, lay.canvas_w, lay.canvas_h};
   ctx.dl.rect(canvas, kInnerRadius, canvas_bg, th.line_soft, 1.0F);
 
-  const float cx0 = canvas.x + kCanvasPadX;
-  const float canvas_right = canvas.x + canvas.w - kCanvasPadX;
+  const float cx0 = canvas.x + tm.canvas_pad_x;
+  const float canvas_right = canvas.x + canvas.w - tm.canvas_pad_x;
   const float query_y = canvas.y + kCanvasPadTop;
   const FontMetrics query_fm = ctx.atlas.metrics(type::ui, FontStyle::medium);
 
   // Query line (dot optically centered on line-0 cap height)
-  ctx.dl.circle(cx0 + kLevel0IconOff, query_y + query_fm.ascent - query_fm.cap_height * 0.5F, 3.0F, th.text);
+  ctx.dl.circle(cx0 + tm.level0_icon_off, query_y + query_fm.ascent - query_fm.cap_height * 0.5F, 3.0F, th.text);
   ctx.atlas.draw_wrapped(ctx.dl,
-                         cx0 + kLevel0TextOff,
+                         cx0 + tm.level0_text_off,
                          query_y,
                          run.query,
                          type::ui,
                          th.text,
-                         std::max(60.0F, lay.inner_w - kLevel0TextOff),
+                         std::max(60.0F, lay.inner_w - tm.level0_text_off),
                          FontStyle::medium);
 
   // Planning shimmer state OR Split line + Parallel Branch Tree
   if (frame.show_planning_hint) {
     const float py = query_y + lay.query_h + 6.0F;
     draw_spinner_arc(ctx.dl,
-                     cx0 + kLevel0IconOff,
+                     cx0 + tm.level0_icon_off,
                      py + kSplitRowH * 0.5F,
                      5.2F,
                      th.accent,
                      animate ? ctx.time_sec : 0.0F,
                      1.35F);
     draw_shimmer_text(ctx,
-                      cx0 + kLevel0TextOff,
+                      cx0 + tm.level0_text_off,
                       py,
                       kSplitRowH,
-                      "Planning parallel tasks…",
+                      "Assembling specialist team…",
                       12.0F,
                       FontStyle::regular,
-                      std::max(60.0F, lay.inner_w - kLevel0TextOff),
+                      std::max(60.0F, lay.inner_w - tm.level0_text_off),
                       th.muted,
                       th.text);
+    if (!run.members.empty()) {
+      float mx = cx0 + tm.level0_text_off;
+      const float my = py + kSplitRowH + 4.0F;
+      for (const auto& mem : run.members) {
+        const float lw = ctx.atlas.measure_text(mem.name, type::meta, FontStyle::medium);
+        const float pw = 24.0F + lw + 8.0F;
+        if (mx + pw > canvas_right) {
+          break;
+        }
+        const Rect pill{mx, my, pw, 22.0F};
+        ctx.dl.pill(pill, th.surface);
+        draw_mascot(ctx.dl,
+                    mem.appearance,
+                    pill.x + 12.0F,
+                    pill.center_y(),
+                    7.5F,
+                    CompanionMood::thinking,
+                    ctx.time_sec,
+                    animate,
+                    0.0F,
+                    0.0F,
+                    static_cast<std::uint32_t>(widget_id(mem.name)));
+        ctx.atlas.draw_text_centered_y(
+            ctx.dl, pill.x + 22.0F, pill.y, pill.h, mem.name, type::meta, th.subtext, FontStyle::medium);
+        mx += pw + 6.0F;
+      }
+    }
   } else if (frame.show_split_line) {
     const float split_y = canvas.y + lay.split_y;
     const float split_cy = split_y + kSplitRowH * 0.5F;
-    const float spine1_x = cx0 + kLevel0IconOff;
+    const float spine1_x = cx0 + tm.level0_icon_off;
 
     ctx.dl.icon(IconKind::git_branch, spine1_x, split_cy, 13.0F, th.muted, 1.40F);
     const std::string split_label = run.branches.size() == 1U
                                         ? std::string{"Split into 1 parallel task"}
                                         : std::format("Split into {} parallel tasks", run.branches.size());
     ctx.atlas.draw_text_centered_y(ctx.dl,
-                                   cx0 + kLevel0TextOff,
+                                   cx0 + tm.level0_text_off,
                                    split_y,
                                    kSplitRowH,
                                    split_label,
                                    type::label,
                                    th.muted,
                                    FontStyle::regular,
-                                   std::max(60.0F, lay.inner_w - kLevel0TextOff),
+                                   std::max(60.0F, lay.inner_w - tm.level0_text_off),
                                    true);
 
     // Draw Level-1 tree spine + rounded elbows bottom-to-top so upper fillets sit cleanly over lower color transitions.
@@ -999,13 +1057,13 @@ float render_parallel_run_card(UiCtx& ctx,
       std::vector<float> br_cys;
       br_cys.reserve(frame.branches.size());
       for (const auto& bl : lay.branches) {
-        br_cys.push_back(canvas.y + bl.y_offset + bl.header_h * 0.5F);
+        br_cys.push_back(canvas.y + bl.y_offset + 14.0F);
       }
       const float spine_root_y = split_cy + 8.0F;
       for (std::size_t bi = frame.branches.size(); bi-- > 0U;) {
         const float seg_top = (bi == 0U) ? spine_root_y : std::max(spine_root_y, br_cys[bi - 1U] - kElbowRadius);
         const Color col = connector_color(th, canvas_bg, frame.branches[bi].status);
-        draw_tree_elbow(ctx.dl, spine1_x, seg_top, cx0 + kLevel1ArmEnd, br_cys[bi], col);
+        draw_tree_elbow(ctx.dl, spine1_x, seg_top, cx0 + tm.level1_arm_end, br_cys[bi], col);
       }
     }
 
@@ -1015,9 +1073,9 @@ float render_parallel_run_card(UiCtx& ctx,
       const auto& bl = lay.branches[bi];
       const ParallelRunBranch& src = *br.source;
       const float br_y = canvas.y + bl.y_offset;
-      const float br_cy = br_y + bl.header_h * 0.5F;
+      const float br_cy = br_y + 14.0F;
 
-      const float br_mark_cx = cx0 + kLevel1MarkOff;
+      const float br_mark_cx = cx0 + tm.level1_mark_off;
       const Rect hdr_hit{br_mark_cx - 9.0F,
                          br_y,
                          std::max(40.0F, canvas_right - (br_mark_cx - 9.0F) + 4.0F),
@@ -1027,20 +1085,27 @@ float render_parallel_run_card(UiCtx& ctx,
       if (hdr_hov > 0.005F) {
         ctx.dl.rect(hdr_hit, 7.0F, th.hover.with_alpha((th.dark ? 0.55F : 0.72F) * hdr_hov));
       }
+      if (hdr_hovered && (!src.member_name.empty() || !src.member_role.empty())) {
+        const std::string tip = (!src.member_name.empty() && !src.member_role.empty())
+                                    ? std::format("{} · {}", src.member_name, src.member_role)
+                                    : (!src.member_name.empty() ? src.member_name : src.member_role);
+        ctx.set_tooltip(hdr_hit, tip);
+      }
 
       draw_branch_status_mark(ctx, br_mark_cx, br_cy, br.status, animate);
 
       const CompanionMood mood = branch_mood(br.status, br.just_finished);
-      draw_companion(ctx.dl,
-                     src.agent,
-                       cx0 + kLevel1MascotOff,
-                       br_cy,
-                       9.0F,
-                       mood,
-                       ctx.time_sec,
-                       animate,
-                       br.just_finished ? 0.45F : 0.0F,
-                       0.85F * hdr_hov);
+      draw_mascot(ctx.dl,
+                  src.appearance,
+                  cx0 + tm.level1_mascot_off,
+                  br_cy,
+                  tm.compact ? 8.5F : 9.0F,
+                  mood,
+                  ctx.time_sec,
+                  animate,
+                  br.just_finished ? 0.45F : 0.0F,
+                  0.85F * hdr_hov,
+                  static_cast<std::uint32_t>(bl.branch_hash));
 
       // Right-aligned tabular elapsed + chevron
       const float chev_cx = canvas_right - 5.0F;
@@ -1048,21 +1113,38 @@ float render_parallel_run_card(UiCtx& ctx,
 
       const std::string dur_str = format_elapsed(br.elapsed_sec);
       const float dur_w = ctx.atlas.measure_text(dur_str, type::label, FontStyle::regular);
-      const float dur_x = chev_cx - 13.0F - dur_w;
-      ctx.atlas.draw_text_centered_y(ctx.dl, dur_x, br_y, bl.header_h, dur_str, type::label, th.muted, FontStyle::regular);
+      const float dur_x = chev_cx - 12.0F - dur_w;
+      ctx.atlas.draw_text_centered_y(ctx.dl, dur_x, br_y, 28.0F, dur_str, type::label, th.muted, FontStyle::regular);
 
-      // Branch title
-      const float title_avail = std::max(40.0F, dur_x - 10.0F - (cx0 + kLevel1TitleOff));
+      // Branch title + dynamic specialist identity line
+      const float title_avail = std::max(40.0F, dur_x - 8.0F - (cx0 + tm.level1_title_off));
+      const bool has_member_meta = !src.member_name.empty() || !src.member_role.empty();
       ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     cx0 + kLevel1TitleOff,
-                                     br_y,
-                                     bl.header_h,
+                                     cx0 + tm.level1_title_off,
+                                     br_y + (has_member_meta ? 2.0F : 0.0F),
+                                     has_member_meta ? 20.0F : bl.header_h,
                                      src.title,
                                      type::ui,
                                      th.text,
                                      FontStyle::semibold,
                                      title_avail,
                                      true);
+      if (has_member_meta) {
+        const std::string mem_line =
+            (!src.member_name.empty() && !src.member_role.empty())
+                ? std::format("{} · {}", src.member_name, src.member_role)
+                : (!src.member_name.empty() ? src.member_name : src.member_role);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       cx0 + tm.level1_title_off,
+                                       br_y + 21.0F,
+                                       15.0F,
+                                       mem_line,
+                                       type::meta,
+                                       th.muted,
+                                       FontStyle::regular,
+                                       std::max(40.0F, canvas_right - 16.0F - (cx0 + tm.level1_title_off)),
+                                       true);
+      }
 
       // Full-row click toggles expand/collapse
       ctx.add_hit(
@@ -1094,20 +1176,20 @@ float render_parallel_run_card(UiCtx& ctx,
           const float sum_y = br_y + bl.header_h;
           const float sum_cy = sum_y + kSummaryRowH * 0.5F;
           const Color sum_elbow_col = connector_color(th, canvas_bg, br.status);
-          draw_tree_elbow(ctx.dl, spine2_x, br_cy + 8.0F, cx0 + kLevel2ArmEnd, sum_cy, sum_elbow_col);
+          draw_tree_elbow(ctx.dl, spine2_x, br_cy + 8.0F, cx0 + tm.level2_arm_end, sum_cy, sum_elbow_col);
 
           const IconKind sum_icon = (br.status == RunStepStatus::failed) ? IconKind::alert_circle : IconKind::check;
           const Color sum_icon_col = (br.status == RunStepStatus::failed) ? th.red : th.green;
-          ctx.dl.icon(sum_icon, cx0 + kLevel2IconOff, sum_cy, 12.0F, sum_icon_col, 1.55F);
+          ctx.dl.icon(sum_icon, cx0 + tm.level2_icon_off, sum_cy, 12.0F, sum_icon_col, 1.55F);
           ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         cx0 + kLevel2TextOff,
+                                         cx0 + tm.level2_text_off,
                                          sum_y,
                                          kSummaryRowH,
                                          src.summary,
                                          type::ui,
                                          th.subtext,
                                          FontStyle::regular,
-                                         std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff)),
+                                         std::max(40.0F, canvas_right - (cx0 + tm.level2_text_off)),
                                          true);
           ctx.dl.set_opacity(prev_opacity);
         }
@@ -1135,7 +1217,7 @@ float render_parallel_run_card(UiCtx& ctx,
             const float seg_top =
                 (si == 0U) ? step_spine_root : std::max(step_spine_root, step_cys[si - 1U] - kElbowRadius);
             const Color step_elbow_col = connector_color(th, canvas_bg, br.steps[si].status);
-            draw_tree_elbow(ctx.dl, spine2_x, seg_top, cx0 + kLevel2ArmEnd, step_cys[si], step_elbow_col);
+            draw_tree_elbow(ctx.dl, spine2_x, seg_top, cx0 + tm.level2_arm_end, step_cys[si], step_elbow_col);
           }
 
           for (std::size_t si = 0U; si < br.steps.size(); ++si) {
@@ -1147,25 +1229,25 @@ float render_parallel_run_card(UiCtx& ctx,
 
             if (st.approval != nullptr) {
               const PendingApprovalView& appr = *st.approval;
-              const Rect appr_box{cx0 + kLevel2IconOff - 9.0F,
+              const Rect appr_box{cx0 + tm.level2_icon_off - 9.0F,
                                   sy + 1.0F,
-                                  std::max(60.0F, canvas_right - (cx0 + kLevel2IconOff - 9.0F)),
+                                  std::max(60.0F, canvas_right - (cx0 + tm.level2_icon_off - 9.0F)),
                                   sh - 2.0F};
               ctx.dl.rect(appr_box, 8.0F, th.amber_soft);
               if (steps_interactive && !appr.reason.empty() && ctx.is_hovered(appr_box)) {
                 ctx.set_tooltip(appr_box, appr.reason);
               }
 
-              ctx.dl.icon(step_icon_kind(st.icon), cx0 + kLevel2IconOff + 1.0F, row_cy, 12.5F, th.amber, 1.45F);
+              ctx.dl.icon(step_icon_kind(st.icon), cx0 + tm.level2_icon_off + 1.0F, row_cy, 12.5F, th.amber, 1.45F);
 
               const float approve_x = appr_box.x + appr_box.w - 6.0F - kApproveBtnW;
               const float deny_x = approve_x - kInlineBtnGap - kDenyBtnW;
               const float text_max_w = wrap_btns
-                                           ? std::max(40.0F, appr_box.x + appr_box.w - 10.0F - (cx0 + kLevel2TextOff))
-                                           : std::max(40.0F, deny_x - 10.0F - (cx0 + kLevel2TextOff));
+                                           ? std::max(40.0F, appr_box.x + appr_box.w - 10.0F - (cx0 + tm.level2_text_off))
+                                           : std::max(40.0F, deny_x - 10.0F - (cx0 + tm.level2_text_off));
 
               ctx.atlas.draw_text_centered_y(ctx.dl,
-                                             cx0 + kLevel2TextOff,
+                                             cx0 + tm.level2_text_off,
                                              sy,
                                              wrap_btns ? 28.0F : sh,
                                              st.label,
@@ -1176,7 +1258,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                              true);
 
               const float btn_y = wrap_btns ? (sy + 28.0F) : (row_cy - kInlineBtnH * 0.5F);
-              const float btn_deny_x = wrap_btns ? (cx0 + kLevel2TextOff) : deny_x;
+              const float btn_deny_x = wrap_btns ? (cx0 + tm.level2_text_off) : deny_x;
               const float btn_approve_x = wrap_btns ? (btn_deny_x + kDenyBtnW + kInlineBtnGap) : approve_x;
               const std::uint64_t appr_seed = hash_mix(bl.branch_hash, widget_id(appr.id));
 
@@ -1222,12 +1304,12 @@ float render_parallel_run_card(UiCtx& ctx,
                 return th.muted;
               }();
 
-              ctx.dl.icon(step_icon_for_status(st.icon, st.status), cx0 + kLevel2IconOff, row_cy, 12.0F, icon_col, 1.40F);
+              ctx.dl.icon(step_icon_for_status(st.icon, st.status), cx0 + tm.level2_icon_off, row_cy, 12.0F, icon_col, 1.40F);
 
-              const float text_w = std::max(40.0F, canvas_right - (cx0 + kLevel2TextOff));
+              const float text_w = std::max(40.0F, canvas_right - (cx0 + tm.level2_text_off));
               if (st.status == RunStepStatus::running) {
                 draw_shimmer_text(ctx,
-                                  cx0 + kLevel2TextOff,
+                                  cx0 + tm.level2_text_off,
                                   sy,
                                   sh,
                                   st.label,
@@ -1238,7 +1320,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                   th.text);
               } else if (st.status == RunStepStatus::retrying || st.status == RunStepStatus::waiting_approval) {
                 ctx.atlas.draw_text_centered_y(ctx.dl,
-                                               cx0 + kLevel2TextOff,
+                                               cx0 + tm.level2_text_off,
                                                sy,
                                                sh,
                                                st.label,
@@ -1249,7 +1331,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                                true);
               } else if (st.status == RunStepStatus::failed) {
                 ctx.atlas.draw_text_centered_y(ctx.dl,
-                                               cx0 + kLevel2TextOff,
+                                               cx0 + tm.level2_text_off,
                                                sy,
                                                sh,
                                                st.label,
@@ -1260,7 +1342,7 @@ float render_parallel_run_card(UiCtx& ctx,
                                                true);
               } else {
                 ctx.atlas.draw_text_centered_y(ctx.dl,
-                                               cx0 + kLevel2TextOff,
+                                               cx0 + tm.level2_text_off,
                                                sy,
                                                sh,
                                                st.label,
@@ -1295,21 +1377,21 @@ float render_parallel_run_card(UiCtx& ctx,
     float ay = canvas.y + lay.answer_y + 12.0F;
 
     if (frame.answer_writing) {
-      ctx.dl.icon(IconKind::edit, cx0 + kLevel0IconOff, ay + 11.0F, 13.0F, th.dark ? th.blue : th.accent, 1.45F);
+      ctx.dl.icon(IconKind::edit, cx0 + tm.level0_icon_off, ay + 11.0F, 13.0F, th.dark ? th.blue : th.accent, 1.45F);
       draw_shimmer_text(ctx,
-                        cx0 + kLevel0TextOff,
+                        cx0 + tm.level0_text_off,
                         ay,
                         22.0F,
                         "Writing answer",
                         12.5F,
                         FontStyle::semibold,
-                        std::max(60.0F, lay.inner_w - kLevel0TextOff),
+                        std::max(60.0F, lay.inner_w - tm.level0_text_off),
                         th.muted,
                         th.text);
     } else {
-      ctx.dl.icon(IconKind::check_circle, cx0 + kLevel0IconOff, ay + 11.0F, 13.5F, th.green, 1.50F);
-      ctx.atlas
-          .draw_text_centered_y(ctx.dl, cx0 + kLevel0TextOff, ay, 22.0F, "Answer", type::ui, th.text, FontStyle::semibold);
+      ctx.dl.icon(IconKind::check_circle, cx0 + tm.level0_icon_off, ay + 11.0F, 13.5F, th.green, 1.50F);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, cx0 + tm.level0_text_off, ay, 22.0F, "Answer", type::ui, th.text, FontStyle::semibold);
     }
     ay += 22.0F;
 
@@ -1367,8 +1449,8 @@ float render_parallel_run_card(UiCtx& ctx,
   const std::string_view btn_label = ui_state.replay_active ? "Stop" : "Replay";
   const IconKind btn_icon = ui_state.replay_active ? IconKind::stop : IconKind::play;
   const float btn_tw = ctx.atlas.measure_text(btn_label, type::label, FontStyle::medium);
-  const float btn_w = std::max(84.0F, std::ceil(btn_tw + 40.0F));
-  const Rect action_btn{shell.x + shell.w - 16.0F - btn_w, strip_cy - 15.0F, btn_w, 30.0F};
+  const float btn_w = std::max(tm.compact ? 70.0F : 84.0F, std::ceil(btn_tw + (tm.compact ? 30.0F : 40.0F)));
+  const Rect action_btn{shell.x + shell.w - hdr_pad_x - btn_w, strip_cy - 14.0F, btn_w, 28.0F};
   const bool btn_hovered = ctx.is_hovered(action_btn);
   const bool btn_pressed = btn_hovered && ctx.mouse_down;
 
@@ -1421,10 +1503,12 @@ float render_parallel_run_card(UiCtx& ctx,
       {.label = "Tokens", .value = format_tokens_short(frame.display_tokens)},
   }};
 
-  float mx = shell.x + 16.0F;
-  const float max_mx = action_btn.x - 14.0F;
+  float mx = shell.x + hdr_pad_x;
+  const float max_mx = action_btn.x - 10.0F;
   const float label_y = strip_y + 9.0F;
   const float value_y = strip_y + 23.0F;
+  const float col_gap = tm.compact ? 14.0F : 26.0F;
+  const float col_min = tm.compact ? 32.0F : 38.0F;
   for (const auto& m : metrics) {
     const float lw = ctx.atlas.measure_text(m.label, type::meta, FontStyle::regular);
     const float vw = ctx.atlas.measure_text(m.value, type::ui, FontStyle::semibold);
@@ -1434,7 +1518,7 @@ float render_parallel_run_card(UiCtx& ctx,
     }
     ctx.atlas.draw_text_centered_y(ctx.dl, mx, label_y, 13.0F, m.label, type::meta, faint, FontStyle::regular);
     ctx.atlas.draw_text_centered_y(ctx.dl, mx, value_y, 18.0F, m.value, type::ui, th.text, FontStyle::semibold);
-    mx += std::max(col_w, 38.0F) + 26.0F;
+    mx += std::max(col_w, col_min) + col_gap;
   }
 
   return lay.total_h;

@@ -24,12 +24,14 @@ struct UsageEventRecord {
   double hatched_cost_usd{0.0};
 };
 
-/// Persisted per-companion model, reasoning effort, and handbook instruction override.
+/// Persisted per-companion model, reasoning effort, custom name, appearance, and instruction override.
 struct AgentOverrideRecord {
   CompanionId companion{CompanionId::oran};
   std::string assigned_model{};
   ReasoningEffort reasoning_effort{ReasoningEffort::high};
   std::string handbook_excerpt{};
+  std::string display_name{};
+  std::string appearance_spec{};
 };
 
 /// Sequence-indexed chat message for incremental upserts in `desktop_messages`.
@@ -53,7 +55,8 @@ public:
   [[nodiscard]] async::Awaitable<core::Result<void>> upsert_routine(RoutineView item, std::int64_t created_at_ms);
   [[nodiscard]] async::Awaitable<core::Result<void>> update_routine_enabled(std::string id, bool enabled);
   [[nodiscard]] async::Awaitable<core::Result<void>> update_routine_last_run(std::string id,
-                                                                             std::string last_run_label);
+                                                                             std::string last_run_label,
+                                                                             std::int64_t last_run_at_ms = 0);
   [[nodiscard]] async::Awaitable<core::Result<void>> delete_routine(std::string id);
 
   // Conversations & timeline messages

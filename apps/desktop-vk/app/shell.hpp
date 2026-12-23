@@ -52,6 +52,7 @@ enum class KeyCode : std::uint8_t {
   enter,
   tab,
   escape,
+  f11,
   character,
 };
 
@@ -74,6 +75,7 @@ struct UiConfig {
   bool window_transparent{true};
   DesktopPreferences initial_prefs{};
   NavView initial_view{NavView::chat};
+  bool explicit_view{false};
   std::string initial_conversation_id{};
   bool inspector_visible{false};
   InspectorTab initial_inspector_tab{InspectorTab::coding};
@@ -142,10 +144,20 @@ public:
   /// Wire host OS external URL opener for clickable Markdown links.
   void set_open_url_callback(std::function<void(std::string_view)> on_open_url);
 
+  /// Wire Linux primary selection write for middle-click paste.
+  void set_primary_selection_callback(std::function<void(std::string_view)> on_set_primary);
+
+  /// Wire host OS fullscreen toggle (`F11`).
+  void set_toggle_fullscreen_callback(std::function<void()> on_toggle_fullscreen);
+
   // Input & host window state events (logical points, origin top-left).
   void on_mouse_move(float x, float y);
   void on_mouse_down(float x, float y);
   void on_mouse_up(float x, float y);
+  void on_right_click(float x, float y);
+  void on_middle_click(float x, float y, std::string_view primary_text);
+  void on_file_dropped(std::string_view host_path);
+  void on_window_geometry_changed(int width, int height, bool maximized) noexcept;
   void on_mouse_leave() noexcept;
   void on_mouse_wheel(float dy, float dx = 0.0F);
   void on_modifiers_changed(bool shift_down) noexcept;
@@ -154,6 +166,11 @@ public:
   void on_text_input(std::string_view utf8);
   void on_text_editing(std::string_view composition);
   void on_paste(std::string_view utf8);
+
+  [[nodiscard]] std::optional<Rect> ime_caret_rect() const noexcept {
+    return last_ime_rect_;
+  }
+  [[nodiscard]] bool consume_attention_request() noexcept;
 
   void tick(float dt_sec);
   void render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr);
@@ -201,6 +218,12 @@ private:
   [[nodiscard]] CommandPaletteCallbacks make_palette_callbacks();
   void set_focus(std::uint64_t focus_id) noexcept;
   void show_toast(std::string text, float duration_sec = 2.6F);
+  void show_action_toast(std::string text,
+                         std::string action_label,
+                         std::function<void()> on_action,
+                         float duration_sec = 6.0F);
+  void inspect_team_run(const std::string& run_id);
+  void run_slash_command(std::string_view command);
   void open_command_palette();
   void close_command_palette() noexcept;
   void start_new_chat();
@@ -286,12 +309,22 @@ private:
   bool mouse_down_{false};
   bool pending_mouse_pressed_{false};
   bool pending_mouse_released_{false};
+  float mouse_press_x_{-1.0F};
+  float mouse_press_y_{-1.0F};
   float mouse_release_x_{-1.0F};
   float mouse_release_y_{-1.0F};
   bool drag_started_during_press_{false};
   bool shift_down_{false};
   float pending_wheel_dx_{0.0F};
   float pending_wheel_dy_{0.0F};
+
+  // Native right-click context menu & IME caret anchor.
+  bool context_menu_open_{false};
+  float context_menu_x_{0.0F};
+  float context_menu_y_{0.0F};
+  std::vector<ContextMenuItem> context_menu_items_{};
+  std::vector<ContextMenuTarget> last_context_menus_{};
+  std::optional<Rect> last_ime_rect_{};
 
   float last_click_time_sec_{-10.0F};
   float last_click_x_{-100.0F};
@@ -306,6 +339,10 @@ private:
   FrameDemand last_frame_demand_{FrameDemand::active};
   std::uint64_t last_rendered_revision_{0U};
   std::uint64_t last_due_reminder_seq_{0U};
+  std::uint64_t last_storage_error_seq_{0U};
+  std::uint64_t last_attention_seq_{0U};
+  bool pending_attention_flash_{false};
+  std::string auto_opened_team_run_id_{};
   std::array<float, 120> frame_times_ms_{};
   std::size_t frame_time_count_{0U};
   std::size_t frame_time_cursor_{0U};
@@ -313,10 +350,14 @@ private:
 
   std::string toast_text_{};
   float toast_timer_{0.0F};
+  std::string toast_action_label_{};
+  std::function<void()> toast_action_cb_{};
 
   std::function<void(std::string_view)> on_set_clipboard_{};
   std::function<std::string()> on_get_clipboard_{};
+  std::function<void(std::string_view)> on_set_primary_selection_{};
   std::function<void(std::string_view)> on_open_url_{};
+  std::function<void()> on_toggle_fullscreen_{};
   std::function<void()> on_window_minimize_{};
   std::function<void()> on_window_toggle_maximize_{};
   std::function<void()> on_window_close_{};

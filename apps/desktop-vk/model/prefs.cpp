@@ -14,6 +14,11 @@ namespace {
   return v == "low" || v == "medium" || v == "high" || v == "xhigh";
 }
 
+[[nodiscard]] bool is_valid_view_slug(std::string_view v) noexcept {
+  return v == "chat" || v == "tasks" || v == "routines" || v == "agents" || v == "usage" || v == "files" ||
+         v == "memory";
+}
+
 }  // namespace
 
 float snap_ui_zoom(float zoom) noexcept {
@@ -72,6 +77,9 @@ DesktopPreferences parse_preferences(std::string_view json) {
   if (const auto it = parsed.find("animate_companions"); it != parsed.end() && it->is_boolean()) {
     out.animate_companions = it->get<bool>();
   }
+  if (const auto it = parsed.find("sidebar_visible"); it != parsed.end() && it->is_boolean()) {
+    out.sidebar_visible = it->get<bool>();
+  }
   if (const auto it = parsed.find("inspector_visible"); it != parsed.end() && it->is_boolean()) {
     out.inspector_visible = it->get<bool>();
   }
@@ -85,6 +93,57 @@ DesktopPreferences parse_preferences(std::string_view json) {
     const double v = it->get<double>();
     if (std::isfinite(v) && (v == 0.0 || (v >= 248.0 && v <= 440.0))) {
       out.inspector_width = static_cast<float>(v);
+    }
+  }
+  if (const auto it = parsed.find("tasks_split_ratio"); it != parsed.end() && it->is_number()) {
+    const double v = it->get<double>();
+    if (std::isfinite(v) && (v == 0.0 || (v >= 0.22 && v <= 0.54))) {
+      out.tasks_split_ratio = static_cast<float>(v);
+    }
+  }
+  if (const auto it = parsed.find("agents_left_width"); it != parsed.end() && it->is_number()) {
+    const double v = it->get<double>();
+    if (std::isfinite(v) && (v == 0.0 || (v >= 188.0 && v <= 340.0))) {
+      out.agents_left_width = static_cast<float>(v);
+    }
+  }
+  if (const auto it = parsed.find("files_tree_width"); it != parsed.end() && it->is_number()) {
+    const double v = it->get<double>();
+    if (std::isfinite(v) && (v == 0.0 || (v >= 190.0 && v <= 420.0))) {
+      out.files_tree_width = static_cast<float>(v);
+    }
+  }
+  if (const auto it = parsed.find("memory_left_width"); it != parsed.end() && it->is_number()) {
+    const double v = it->get<double>();
+    if (std::isfinite(v) && (v == 0.0 || (v >= 220.0 && v <= 420.0))) {
+      out.memory_left_width = static_cast<float>(v);
+    }
+  }
+  if (const auto it = parsed.find("window_width"); it != parsed.end() && it->is_number_unsigned()) {
+    const auto v = it->get<std::uint64_t>();
+    if (v == 0U || (v >= 720U && v <= 7680U)) {
+      out.window_width = static_cast<std::uint32_t>(v);
+    }
+  }
+  if (const auto it = parsed.find("window_height"); it != parsed.end() && it->is_number_unsigned()) {
+    const auto v = it->get<std::uint64_t>();
+    if (v == 0U || (v >= 520U && v <= 4320U)) {
+      out.window_height = static_cast<std::uint32_t>(v);
+    }
+  }
+  if (const auto it = parsed.find("window_maximized"); it != parsed.end() && it->is_boolean()) {
+    out.window_maximized = it->get<bool>();
+  }
+  if (const auto it = parsed.find("last_view"); it != parsed.end() && it->is_string()) {
+    const auto& s = it->get_ref<const std::string&>();
+    if (s.empty() || is_valid_view_slug(s)) {
+      out.last_view = s;
+    }
+  }
+  if (const auto it = parsed.find("last_conversation_id"); it != parsed.end() && it->is_string()) {
+    const auto& s = it->get_ref<const std::string&>();
+    if (s.size() <= 128U) {
+      out.last_conversation_id = s;
     }
   }
   if (const auto it = parsed.find("send_key"); it != parsed.end() && it->is_string()) {
@@ -135,9 +194,19 @@ std::string serialize_preferences(const DesktopPreferences& prefs) {
   j["ui_zoom"] = snap_ui_zoom(prefs.ui_zoom);
   j["reduce_motion"] = prefs.reduce_motion;
   j["animate_companions"] = prefs.animate_companions;
+  j["sidebar_visible"] = prefs.sidebar_visible;
   j["inspector_visible"] = prefs.inspector_visible;
   j["sidebar_width"] = prefs.sidebar_width;
   j["inspector_width"] = prefs.inspector_width;
+  j["tasks_split_ratio"] = prefs.tasks_split_ratio;
+  j["agents_left_width"] = prefs.agents_left_width;
+  j["files_tree_width"] = prefs.files_tree_width;
+  j["memory_left_width"] = prefs.memory_left_width;
+  j["window_width"] = prefs.window_width;
+  j["window_height"] = prefs.window_height;
+  j["window_maximized"] = prefs.window_maximized;
+  j["last_view"] = prefs.last_view;
+  j["last_conversation_id"] = prefs.last_conversation_id;
   j["send_key"] = std::string{core::enum_name(prefs.send_key)};
   j["stream_reveal"] = std::string{core::enum_name(prefs.stream_reveal)};
   j["code_line_numbers"] = prefs.code_line_numbers;

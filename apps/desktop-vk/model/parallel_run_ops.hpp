@@ -22,11 +22,23 @@ bool resolve_parallel_run_approval(ParallelRunView& run, std::string_view approv
 /// Resolves matching inline approval branches across timeline messages and syncs message status.
 bool resolve_parallel_run_approval(std::vector<ChatMessage>& messages, std::string_view approval_id, bool allow);
 
+/// Transport-free projection input for one dynamic member from `bootstrap::TeamMemberSnapshot`.
+struct TeamMemberProjection {
+  std::string name{};
+  std::string role{};
+  std::string avatar{};
+  std::string color{};
+  std::string accessory{};
+  std::string behavior{};
+  std::string instructions{};
+  std::vector<std::string> tools{};
+};
+
 /// Transport-free projection input for one task from `bootstrap::TeamTaskSnapshot`.
 struct TeamTaskProjection {
   std::string key{};
   std::string member{};
-  CompanionId companion{CompanionId::oran};
+  CompanionId companion{CompanionId::scout};
   RunStepStatus status{RunStepStatus::pending};
   std::string status_label{};
   std::string report{};
@@ -35,14 +47,15 @@ struct TeamTaskProjection {
   std::size_t attempt{1U};
 };
 
-/// Projects a live runtime team board into the desktop `ParallelRunView` tree.
+/// Projects a live runtime dynamic team board into the desktop `ParallelRunView` tree.
 [[nodiscard]] ParallelRunView project_team_to_parallel_run(std::string_view team_id,
                                                            std::string_view goal,
                                                            bool stopped,
                                                            std::span<const TeamTaskProjection> tasks,
                                                            std::uint32_t tool_count = 0U,
                                                            std::uint64_t total_tokens = 0U,
-                                                           float elapsed_sec = 0.0F);
+                                                           float elapsed_sec = 0.0F,
+                                                           std::span<const TeamMemberProjection> members = {});
 
 /// Populates showcase execution trace steps and elapsed duration on a coding thread by PR tag.
 void apply_showcase_coding_thread_trace(CodingThreadView& thread);

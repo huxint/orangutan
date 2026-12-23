@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -67,6 +68,12 @@ struct ToggleReactionIntent {
 
 struct StopActiveTurnIntent {};
 
+struct CancelQueuedPromptIntent {
+  std::size_t index{0U};
+};
+
+struct ClearQueuedPromptsIntent {};
+
 struct ResolveApprovalIntent {
   std::string approval_id{};
   bool approve{false};
@@ -82,7 +89,9 @@ struct UpdateAgentConfigIntent {
   CompanionId companion{CompanionId::oran};
   std::string model{};
   ReasoningEffort effort{ReasoningEffort::high};
-  std::string handbook{};
+  std::optional<std::string> handbook{};
+  std::optional<std::string> display_name{};
+  std::optional<MascotAppearance> appearance{};
   std::string toast_message{};
 };
 
@@ -209,6 +218,8 @@ using DesktopIntent = std::variant<NewConversationIntent,
                                    RegenerateResponseIntent,
                                    ToggleReactionIntent,
                                    StopActiveTurnIntent,
+                                   CancelQueuedPromptIntent,
+                                   ClearQueuedPromptsIntent,
                                    ResolveApprovalIntent,
                                    SetLeadCompanionIntent,
                                    UpdateAgentConfigIntent,

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -31,10 +32,24 @@ constexpr std::uint64_t kTasksDetailEnterId = widget_id("view.tasks.detail_enter
 constexpr std::uint64_t kTasksNewTitleEditorId = widget_id("view.tasks.new_title");
 constexpr std::uint64_t kTasksSplitterId = widget_id("view.tasks.splitter");
 
-constexpr std::array<CompanionId, 6> kAllCompanions{
-    CompanionId::oran, CompanionId::scout, CompanionId::moss,
-    CompanionId::fern, CompanionId::pebble, CompanionId::pip,
-};
+[[nodiscard]] std::int64_t tasks_now_epoch_ms() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+[[nodiscard]] std::string task_assignee_name(const AgentSnapshot& snap, CompanionId assignee) {
+  if (assignee == snap.lead_companion) {
+    return lead_display_name(snap);
+  }
+  return std::string{companion_profile(assignee).name};
+}
+
+[[nodiscard]] MascotAppearance task_assignee_appearance(const AgentSnapshot& snap, CompanionId assignee) noexcept {
+  if (assignee == snap.lead_companion) {
+    return lead_appearance(snap);
+  }
+  return MascotAppearance::from_legacy(assignee);
+}
 
 [[nodiscard]] std::string shorten_model_label(std::string_view model) {
   if (model.starts_with("claude-")) return std::string{model.substr(7U)};
@@ -122,6 +137,36 @@ void render_tasks_view(UiCtx& ctx,
   const Theme& th = ctx.theme;
   // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
   const Rect body_rect = area;
+  const std::int64_t now_ms = tasks_now_epoch_ms();
+
+  // First-run calm centered empty state with primary CTA instead of an empty split pane.
+  if (snap.coding_threads.empty() && !state.creating_task && !snap.pending_approval.has_value() &&
+      snap.pending_approvals.empty()) {
+    draw_empty_state(ctx,
+                     Rect{body_rect.x, body_rect.y, body_rect.w, std::max(140.0F, body_rect.h - 44.0F)},
+                     IconKind::rail_tasks,
+                     "No tasks yet",
+                     "Track longer coding runs and delegated work here");
+    constexpr float kCtaW = 132.0F;
+    constexpr float kCtaH = 32.0F;
+    const float cta_x = std::round(body_rect.center_x() - kCtaW * 0.5F);
+    const float cta_y = std::round(body_rect.center_y() + 48.0F);
+    draw_button(
+        ctx,
+        Rect{cta_x, cta_y, kCtaW, kCtaH},
+        "New thread",
+        ButtonVariant::primary,
+        [&state, on_set_focus, lead = snap.lead_companion]() {
+          state.creating_task = true;
+          state.new_task_assignee = lead;
+          state.new_task_title.clear();
+          if (on_set_focus) {
+            on_set_focus(kTasksNewTitleEditorId);
+          }
+        },
+        IconKind::plus);
+    return;
+  }
 
   const CodingThreadView* selected_thread = nullptr;
   for (const auto& t : snap.coding_threads) {
@@ -205,26 +250,13 @@ void render_tasks_view(UiCtx& ctx,
     float ly = list_vp.y - state.scroll.scroll_y;
     const float list_start_y = ly;
 
-    // Inline + New task drawer cleanly beneath filter strip
+    // Inline + New task drawer cleanly beneath filter strip (assigned to Lead Personal Agent)
     if (state.creating_task) {
-      constexpr float kChipH = 24.0F;
       const float form_inner_w = std::max(80.0F, content_right - content_x);
-      float cx_m = 0.0F;
-      int chip_rows = 1;
-      for (const auto cid : kAllCompanions) {
-        const float cw =
-            std::ceil(ctx.atlas.measure_text(companion_profile(cid).name, type::meta, FontStyle::medium) + 30.0F);
-        if (cx_m > 0.0F && cx_m + cw > form_inner_w) {
-          ++chip_rows;
-          cx_m = 0.0F;
-        }
-        cx_m += cw + 6.0F;
-      }
-      const float chips_h = static_cast<float>(chip_rows) * kChipH + static_cast<float>(chip_rows - 1) * 6.0F;
-      const float form_h = 12.0F + 32.0F + 10.0F + chips_h + 12.0F + 28.0F + 12.0F;
+      const float form_h = 12.0F + 32.0F + 12.0F + 28.0F + 12.0F;
 
       const Rect form_box{card_x, ly + 4.0F, card_w, form_h - 8.0F};
-      ctx.dl.rect(form_box, 8.0F, th.surface);
+      ctx.dl.rect(form_box, 8.0F, th.panel, th.line_soft, 1.0F);
 
       const float fx = content_x;
       float fy = ly + 12.0F;
@@ -234,7 +266,7 @@ void render_tasks_view(UiCtx& ctx,
           Rect{fx, fy, form_inner_w, 32.0F},
           state.new_task_title,
           kTasksNewTitleEditorId,
-          "Thread title...",
+          "Thread title…",
           ctx.active_focus_id == kTasksNewTitleEditorId,
           [on_set_focus]() {
             if (on_set_focus) {
@@ -242,37 +274,7 @@ void render_tasks_view(UiCtx& ctx,
             }
           },
           type::ui);
-      fy += 42.0F;
-
-      float chip_x = fx;
-      float chip_y = fy;
-      for (const auto cid : kAllCompanions) {
-        const auto& p = companion_profile(cid);
-        const float cw = std::ceil(ctx.atlas.measure_text(p.name, type::meta, FontStyle::medium) + 30.0F);
-        if (chip_x > fx && chip_x + cw > fx + form_inner_w) {
-          chip_x = fx;
-          chip_y += kChipH + 6.0F;
-        }
-        const Rect chip{chip_x, chip_y, cw, kChipH};
-        const bool sel = (state.new_task_assignee == cid);
-        const bool hov = ctx.is_hovered(chip);
-        const float chip_hov = ctx.smooth(widget_id("tasks.new.assignee", static_cast<std::uint64_t>(cid)),
-                                          (!sel && hov) ? 1.0F : 0.0F,
-                                          18.0F);
-        ctx.dl.pill(chip, sel ? th.accent_soft : th.fill(0.95F + 0.70F * chip_hov));
-        draw_avatar_companion(ctx, chip.x + 12.0F, chip.center_y(), 15.0F, cid, CompanionMood::idle, false);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       chip.x + 22.0F,
-                                       chip.y,
-                                       chip.h,
-                                       p.name,
-                                       type::meta,
-                                       sel ? th.accent : th.text,
-                                       sel ? FontStyle::semibold : FontStyle::medium);
-        ctx.add_hit(chip, [&state, cid]() { state.new_task_assignee = cid; }, CursorKind::pointer);
-        chip_x += cw + 6.0F;
-      }
-      fy += chips_h + 12.0F;
+      fy += 44.0F;
 
       const bool can_create = !trim_copy(state.new_task_title.text()).empty();
       draw_button(
@@ -280,12 +282,12 @@ void render_tasks_view(UiCtx& ctx,
           Rect{fx + form_inner_w - 82.0F, fy, 82.0F, 28.0F},
           "Create",
           ButtonVariant::primary,
-          [&intents, &state]() {
+          [&intents, &state, lead = snap.lead_companion]() {
             const std::string title = trim_copy(state.new_task_title.text());
             if (title.empty()) {
               return;
             }
-            intents.push(AddCodingThreadIntent{.title = title, .assignee = state.new_task_assignee});
+            intents.push(AddCodingThreadIntent{.title = title, .assignee = lead});
             state.new_task_title.clear();
             state.creating_task = false;
           },
@@ -508,12 +510,12 @@ void render_tasks_view(UiCtx& ctx,
                                        std::max(30.0F, cw - 18.0F - pr_reserve),
                                        true);
 
-        // Line 2: 1 quiet metadata line (Fern · opus-4-6 · 2h ago)
-        std::string meta_line{companion_profile(t.assignee).name};
+        // Line 2: 1 quiet metadata line (Oran · opus-4-6 · 2h ago)
+        std::string meta_line = task_assignee_name(snap, t.assignee);
         if (!t.model_label.empty()) {
           meta_line.append(std::format(" · {}", compact_model_name_only(t.model_label)));
         }
-        const std::string short_time = compact_time_ago(t.time_ago);
+        const std::string short_time = compact_time_ago(format_relative_time_ms(t.updated_at_ms, now_ms, t.time_ago));
         if (!short_time.empty()) {
           meta_line.append(std::format(" · {}", short_time));
         }
@@ -590,7 +592,8 @@ void render_tasks_view(UiCtx& ctx,
     } else {
       const CodingThreadView& sel = *selected_thread;
       const ThreadStatusMeta sel_meta = thread_status_meta(th, sel.status);
-      const auto& assignee_prof = companion_profile(sel.assignee);
+      const std::string assignee_name = task_assignee_name(snap, sel.assignee);
+      const MascotAppearance assignee_app = task_assignee_appearance(snap, sel.assignee);
 
       const float detail_enter_t = std::clamp(ctx.spring(kTasksDetailEnterId, 1.0F, kSpringCrisp), 0.0F, 1.0F);
       const float detail_dy = (1.0F - detail_enter_t) * 5.0F;
@@ -751,13 +754,13 @@ void render_tasks_view(UiCtx& ctx,
       };
 
       // 18px mascot + assignee name
-      draw_avatar_companion(ctx, mx + 9.0F, my_row + kMetaRowH * 0.5F, 18.0F, sel.assignee, CompanionMood::idle, true);
+      draw_avatar_mascot(ctx, mx + 9.0F, my_row + kMetaRowH * 0.5F, 18.0F, assignee_app, CompanionMood::idle, false);
       mx += 24.0F;
       const float assignee_w = ctx.atlas.draw_text_centered_y(ctx.dl,
                                                               mx,
                                                               my_row,
                                                               kMetaRowH,
-                                                              assignee_prof.name,
+                                                              assignee_name,
                                                               type::label,
                                                               th.text,
                                                               FontStyle::medium);
@@ -801,7 +804,8 @@ void render_tasks_view(UiCtx& ctx,
       }
 
       // Relative time
-      const std::string time_val = sel.time_ago.empty() ? std::string{"Just now"} : compact_time_ago(sel.time_ago);
+      const std::string raw_time = format_relative_time_ms(sel.updated_at_ms, now_ms, sel.time_ago);
+      const std::string time_val = raw_time.empty() ? std::string{"Just now"} : compact_time_ago(raw_time);
       const float tw = ctx.atlas.measure_text(time_val, type::label, FontStyle::regular);
       if (mx + 20.0F + tw > max_mx && mx > dx) {
         mx = dx;

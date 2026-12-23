@@ -39,6 +39,7 @@ struct CommandPaletteState {
   std::uint64_t prev_focus_id{0ULL};
   float last_mouse_x{-1.0F};
   float last_mouse_y{-1.0F};
+  std::vector<std::string> recent_ids{};
 };
 
 /// Actions wired from the shell into the Command Palette.
@@ -60,9 +61,15 @@ struct CommandPaletteCallbacks {
   std::function<void(const std::string&)> on_open_memory_note{};
 };
 
+/// Fuzzy-match score for Command Palette ranking (`-1` if no match; higher is stronger).
+[[nodiscard]] int palette_fuzzy_score(std::string_view text, std::string_view query) noexcept;
+
 /// Build ranked Command Palette entries across views, actions, conversations, threads, files, and settings.
 [[nodiscard]] std::vector<PaletteEntry>
-build_palette_entries(const AgentSnapshot& snap, std::string_view query, const CommandPaletteCallbacks& cbs);
+build_palette_entries(const AgentSnapshot& snap,
+                      std::string_view query,
+                      const CommandPaletteCallbacks& cbs,
+                      const std::vector<std::string>& recent_ids = {});
 
 /// Render the borderless floating Command Palette modal (`Ctrl+K`).
 void render_command_palette(UiCtx& ctx,

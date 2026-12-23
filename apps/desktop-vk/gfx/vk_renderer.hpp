@@ -111,7 +111,18 @@ private:
   bool load_instance_api(std::string& err);
   bool load_device_api(std::string& err);
   bool create_instance(const std::vector<const char*>& extensions, bool enable_validation, std::string& err);
-  bool pick_device_and_create(bool require_present, std::string& err);
+  struct DeviceCandidate {
+    VkPhysicalDevice pd{VK_NULL_HANDLE};
+    std::uint32_t graphics_family{0U};
+    int score{0};
+    std::string device_name{};
+    std::string api_version{};
+    std::string driver_version{};
+    std::uint32_t max_image_dim_2d{4096U};
+  };
+  [[nodiscard]] std::vector<DeviceCandidate> rank_physical_devices(bool require_present) const;
+  bool create_device_for_candidate(const DeviceCandidate& cand, bool require_present, std::string& err);
+  void destroy_device_resources();
   bool create_core_resources(VkFormat target_format, VkImageLayout final_layout, std::string& err);
   bool create_atlas_resources(std::uint32_t w, std::uint32_t h, std::string& err);
   void destroy_atlas_resources();

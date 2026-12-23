@@ -294,17 +294,17 @@ bool VkRenderer::create_instance(const std::vector<const char*>& extensions, boo
   return load_instance_api(err);
 }
 
-bool VkRenderer::pick_device_and_create(bool require_present, std::string& err) {
+std::vector<VkRenderer::DeviceCandidate> VkRenderer::rank_physical_devices(bool require_present) const {
   std::uint32_t dev_count = 0;
   vk_.enumerate_physical_devices(instance_, &dev_count, nullptr);
   if (dev_count == 0) {
-    err = "no Vulkan physical devices found";
-    return false;
+    return {};
   }
   std::vector<VkPhysicalDevice> devices(dev_count);
   vk_.enumerate_physical_devices(instance_, &dev_count, devices.data());
 
-  int best_score = -1;
+  std::vector<DeviceCandidate> candidates;
+  candidates.reserve(dev_count);
   for (VkPhysicalDevice pd : devices) {
     std::uint32_t qcount = 0;
     vk_.get_physical_device_queue_family_properties(pd, &qcount, nullptr);
@@ -337,30 +337,40 @@ bool VkRenderer::pick_device_and_create(bool require_present, std::string& err) 
       score = 100;
     } else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
       score = 80;
+    } else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) {
+      score = 50;
     } else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
       score = 20;
     }
-    if (score > best_score) {
-      best_score = score;
-      physical_device_ = pd;
-      graphics_family_ = found_family;
-      device_name_ = props.deviceName;
-      api_version_ = std::format("{}.{}.{}",
-                                 (props.apiVersion >> 22U) & 0x7FU,
-                                 (props.apiVersion >> 12U) & 0x3FFU,
-                                 props.apiVersion & 0xFFFU);
-      driver_version_ = std::format("{}.{}.{}",
-                                    (props.driverVersion >> 22U) & 0x3FFU,
-                                    (props.driverVersion >> 14U) & 0xFFU,
-                                    props.driverVersion & 0x3FFFU);
-      max_image_dim_2d_ = extract_max_image_dim_2d(props);
-    }
+    candidates.push_back(DeviceCandidate{
+        .pd = pd,
+        .graphics_family = found_family,
+        .score = score,
+        .device_name = props.deviceName,
+        .api_version = std::format("{}.{}.{}",
+                                   (props.apiVersion >> 22U) & 0x7FU,
+                                   (props.apiVersion >> 12U) & 0x3FFU,
+                                   props.apiVersion & 0xFFFU),
+        .driver_version = std::format("{}.{}.{}",
+                                      (props.driverVersion >> 22U) & 0x3FFU,
+                                      (props.driverVersion >> 14U) & 0xFFU,
+                                      props.driverVersion & 0x3FFFU),
+        .max_image_dim_2d = extract_max_image_dim_2d(props),
+    });
   }
+  std::ranges::stable_sort(candidates, [](const DeviceCandidate& a, const DeviceCandidate& b) noexcept {
+    return a.score > b.score;
+  });
+  return candidates;
+}
 
-  if (physical_device_ == VK_NULL_HANDLE) {
-    err = "no suitable Vulkan graphics queue family found";
-    return false;
-  }
+bool VkRenderer::create_device_for_candidate(const DeviceCandidate& cand, bool require_present, std::string& err) {
+  physical_device_ = cand.pd;
+  graphics_family_ = cand.graphics_family;
+  device_name_ = cand.device_name;
+  api_version_ = cand.api_version;
+  driver_version_ = cand.driver_version;
+  max_image_dim_2d_ = cand.max_image_dim_2d;
   vk_.get_physical_device_memory_properties(physical_device_, &mem_props_);
 
   const float prio = 1.0F;
@@ -384,7 +394,7 @@ bool VkRenderer::pick_device_and_create(bool require_present, std::string& err) 
 
   const VkResult r = vk_.create_device(physical_device_, &dci, nullptr, &device_);
   if (r != VK_SUCCESS) {
-    err = std::format("vkCreateDevice failed ({})", static_cast<int>(r));
+    err = std::format("vkCreateDevice({}) failed ({})", cand.device_name, static_cast<int>(r));
     return false;
   }
   if (!load_device_api(err)) {
@@ -1235,16 +1245,29 @@ bool VkRenderer::init_window(SDL_Window* window,
     return false;
   }
 
-  if (!pick_device_and_create(true, error_out)) {
+  const auto candidates = rank_physical_devices(true);
+  if (candidates.empty()) {
+    error_out = "no suitable Vulkan graphics/present device found";
     return false;
   }
 
   int pw = 1280;
   int ph = 820;
   SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-  return create_swapchain(static_cast<std::uint32_t>(std::max(pw, 1)),
-                          static_cast<std::uint32_t>(std::max(ph, 1)),
-                          error_out);
+  const auto w = static_cast<std::uint32_t>(std::max(pw, 1));
+  const auto h = static_cast<std::uint32_t>(std::max(ph, 1));
+
+  std::string last_err;
+  for (const DeviceCandidate& cand : candidates) {
+    std::string cand_err;
+    if (create_device_for_candidate(cand, true, cand_err) && create_swapchain(w, h, cand_err)) {
+      return true;
+    }
+    last_err = std::format("{}: {}", cand.device_name, cand_err);
+    destroy_device_resources();
+  }
+  error_out = last_err.empty() ? "failed to initialize Vulkan window device" : last_err;
+  return false;
 }
 
 bool VkRenderer::init_offscreen(std::uint32_t width,
@@ -1267,10 +1290,22 @@ bool VkRenderer::init_offscreen(std::uint32_t width,
   if (!create_instance({}, enable_validation, error_out)) {
     return false;
   }
-  if (!pick_device_and_create(false, error_out)) {
+  const auto candidates = rank_physical_devices(false);
+  if (candidates.empty()) {
+    error_out = "no suitable Vulkan offscreen device found";
     return false;
   }
-  return create_offscreen_target(width, height, error_out);
+  std::string last_err;
+  for (const DeviceCandidate& cand : candidates) {
+    std::string cand_err;
+    if (create_device_for_candidate(cand, false, cand_err) && create_offscreen_target(width, height, cand_err)) {
+      return true;
+    }
+    last_err = std::format("{}: {}", cand.device_name, cand_err);
+    destroy_device_resources();
+  }
+  error_out = last_err.empty() ? "failed to initialize Vulkan offscreen device" : last_err;
+  return false;
 }
 
 bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas) {
@@ -1699,9 +1734,11 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl,
   return ok;
 }
 
-void VkRenderer::shutdown() {
+void VkRenderer::destroy_device_resources() {
   if (device_ != VK_NULL_HANDLE) {
-    vk_.device_wait_idle(device_);
+    if (vk_.device_wait_idle != nullptr) {
+      vk_.device_wait_idle(device_);
+    }
     destroy_swapchain();
 
     for (auto& f : frames_) {
@@ -1726,6 +1763,8 @@ void VkRenderer::shutdown() {
         vk_.destroy_semaphore(device_, f.image_available, nullptr);
         f.image_available = VK_NULL_HANDLE;
       }
+      f.cmd = VK_NULL_HANDLE;
+      f.desc_set = VK_NULL_HANDLE;
     }
 
     destroy_atlas_resources();
@@ -1791,6 +1830,13 @@ void VkRenderer::shutdown() {
     vk_.destroy_device(device_, nullptr);
     device_ = VK_NULL_HANDLE;
   }
+  physical_device_ = VK_NULL_HANDLE;
+  graphics_queue_ = VK_NULL_HANDLE;
+  atlas_initialized_ = false;
+}
+
+void VkRenderer::shutdown() {
+  destroy_device_resources();
 
   if (surface_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE) {
     vk_.destroy_surface_khr(instance_, surface_, nullptr);

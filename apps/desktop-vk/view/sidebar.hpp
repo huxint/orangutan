@@ -31,7 +31,7 @@ struct SidebarState {
   bool channels_expanded{true};
   std::array<bool, 6> new_channel_members{true, true, false, true, false, false};
   std::string renaming_conv_id{};
-  std::array<float, 6> pet_bounces{};
+  std::array<float, kMascotShapeCount> pet_bounces{};
   bool account_menu_open{false};
   Rect footer_menu_rect{};
 };

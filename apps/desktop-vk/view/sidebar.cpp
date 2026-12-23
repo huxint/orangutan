@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,14 +25,10 @@ constexpr std::uint64_t kSidebarScrollId = widget_id("shell.sidebar.scroll");
 constexpr std::uint64_t kWindowFocusId = widget_id("win.focus");
 constexpr std::uint64_t kAccountMenuOpenId = widget_id("shell.account_menu.open");
 
-constexpr std::array<CompanionId, 6U> kAllCompanions{{
-    CompanionId::oran,
-    CompanionId::scout,
-    CompanionId::moss,
-    CompanionId::fern,
-    CompanionId::pebble,
-    CompanionId::pip,
-}};
+[[nodiscard]] std::int64_t sidebar_now_epoch_ms() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 
 struct NavRowSpec {
   NavView view;
@@ -95,39 +92,28 @@ void draw_sidebar_selected_card(UiCtx& ctx, Rect rect, float radius, float stren
   }
 }
 
-/// Draw up to 3 overlapping companion mini-avatars right-aligned at `right_x`, returning the cluster width.
+/// Draw up to 3 cleanly spaced companion mini-avatars right-aligned at `right_x` for multi-member rooms only.
 float draw_companion_cluster(UiCtx& ctx,
+                             const AgentSnapshot& snap,
                              const ConversationSummary& conv,
                              float right_x,
                              float cy,
-                             Color cutout_bg,
                              bool animate) {
-  std::array<CompanionId, 3U> ids{};
-  std::size_t count = 0U;
-  if (!conv.members.empty()) {
-    for (const CompanionId cid : conv.members) {
-      if (count < ids.size()) {
-        ids[count++] = cid;
-      }
-    }
-  } else if (conv.avatar_companion.has_value()) {
-    ids[count++] = *conv.avatar_companion;
-  }
-  if (count == 0U) {
+  if (conv.members.size() <= 1U) {
     return 0.0F;
   }
-
-  constexpr float kAvSize = 15.5F;
-  constexpr float kStep = 11.5F;
+  const std::size_t count = std::min<std::size_t>(3U, conv.members.size());
+  constexpr float kAvSize = 15.0F;
+  constexpr float kStep = 17.5F;
   const float cluster_w = kAvSize + static_cast<float>(count - 1U) * kStep;
   const float first_cx = right_x - cluster_w + kAvSize * 0.5F;
 
   for (std::size_t i = 0U; i < count; ++i) {
     const float cx = first_cx + static_cast<float>(i) * kStep;
-    if (count > 1U) {
-      ctx.dl.circle(cx, cy, kAvSize * 0.5F + 1.4F, cutout_bg);
-    }
-    draw_companion(ctx.dl, ids[i], cx, cy, kAvSize * 0.5F, CompanionMood::idle, ctx.time_sec, animate, 0.0F, 0.0F);
+    const CompanionId cid = conv.members[i];
+    const MascotAppearance app =
+        (cid == snap.lead_companion) ? lead_appearance(snap) : MascotAppearance::from_legacy(cid);
+    draw_mascot(ctx.dl, app, cx, cy, kAvSize * 0.5F, CompanionMood::idle, ctx.time_sec, animate, 0.0F, 0.0F);
   }
   return cluster_w;
 }
@@ -218,10 +204,11 @@ void render_sidebar(UiCtx& ctx,
   float top_y = header.bottom() + 4.0F;
 
   // -------------------------------------------------------------------------
-  // 2. Lead Companion Card (Oran — 1-click DM & live status, inspired by Eta)
+  // 2. Lead Personal Agent Card (Customizable name + combinatorial mascot)
   // -------------------------------------------------------------------------
   const CompanionId lead_id = snap.lead_companion;
-  const auto& lead_prof = companion_profile(lead_id);
+  const MascotAppearance lead_app = lead_appearance(snap);
+  const std::string lead_name = lead_display_name(snap);
   const AgentOnlineStatus lead_st = status_for_companion(snap, lead_id);
   const ConversationSummary* lead_dm = nullptr;
   for (const auto& c : snap.conversations) {
@@ -252,17 +239,17 @@ void render_sidebar(UiCtx& ctx,
     if (lead_busy) {
       ctx.request_frame(FrameDemand::ambient);
     }
-    draw_avatar_companion(ctx,
-                          card.x + 22.0F,
-                          card.center_y(),
-                          28.0F,
-                          lead_id,
-                          mood_for_status(lead_st),
-                          cbs.animate_companions || lead_busy,
-                          state.pet_bounces[companion_slot(lead_id)],
-                          lead_busy,
-                          lead_st,
-                          card_bg);
+    draw_avatar_mascot(ctx,
+                       card.x + 22.0F,
+                       card.center_y(),
+                       28.0F,
+                       lead_app,
+                       mood_for_status(lead_st),
+                       cbs.animate_companions || lead_busy,
+                       state.pet_bounces[companion_slot(lead_app.shape)],
+                       lead_busy,
+                       lead_st,
+                       card_bg);
 
     const std::string_view st_label = (lead_st == AgentOnlineStatus::working)
                                           ? "Working"
@@ -280,21 +267,29 @@ void render_sidebar(UiCtx& ctx,
     ctx.atlas.draw_text_baseline(ctx.dl,
                                  tx,
                                  l1_base,
-                                 lead_prof.name,
+                                 lead_name,
                                  type::ui,
                                  th.text,
                                  FontStyle::semibold,
                                  std::max(24.0F, right_x - st_w - 8.0F - tx),
                                  true);
 
-    const std::string_view lead_sub = (lead_dm != nullptr && !lead_dm->preview_text.empty())
-                                          ? compact_sidebar_preview(*lead_dm, lead_prof.name)
-                                          : lead_prof.role_title;
+    std::string lead_sub_owned{};
+    if (snap.active_team_run.has_value() && snap.active_team_run->phase != "done" &&
+        !snap.active_team_run->members.empty()) {
+      const std::size_t n_spec = snap.active_team_run->members.size();
+      lead_sub_owned = n_spec == 1U ? std::string{"Coordinating 1 specialist"}
+                                    : std::format("Coordinating {} specialists", n_spec);
+    } else if (lead_dm != nullptr && !lead_dm->preview_text.empty()) {
+      lead_sub_owned = std::string{compact_sidebar_preview(*lead_dm, lead_name)};
+    } else {
+      lead_sub_owned = "Personal Agent";
+    }
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    tx,
                                    card.y + 27.0F,
                                    17.0F,
-                                   lead_sub,
+                                   lead_sub_owned,
                                    type::meta,
                                    th.muted,
                                    FontStyle::regular,
@@ -303,9 +298,9 @@ void render_sidebar(UiCtx& ctx,
 
     ctx.add_hit(
         card,
-        [&intents, &state, lead_id, after = cbs.on_after_select]() {
+        [&intents, &state, lead_id, lead_shape = lead_app.shape, after = cbs.on_after_select]() {
           state.renaming_conv_id.clear();
-          state.pet_bounces[companion_slot(lead_id)] = 0.85F;
+          state.pet_bounces[companion_slot(lead_shape)] = 0.85F;
           intents.push(SelectAgentDmIntent{.companion = lead_id, .open_chat = true});
           if (after) {
             after();
@@ -318,7 +313,9 @@ void render_sidebar(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // 3. Labeled Primary Navigation Rows (Tasks, Agents, Usage, Library)
   // -------------------------------------------------------------------------
-  std::uint32_t attention_count = snap.pending_approval.has_value() ? 1U : 0U;
+  std::uint32_t attention_count =
+      !snap.pending_approvals.empty() ? static_cast<std::uint32_t>(snap.pending_approvals.size())
+                                      : (snap.pending_approval.has_value() ? 1U : 0U);
   for (const auto& t : snap.coding_threads) {
     if (t.status == CodingThreadStatus::waiting_on_you) {
       ++attention_count;
@@ -349,13 +346,12 @@ void render_sidebar(UiCtx& ctx,
       const float tw = ctx.atlas.measure_text(cnt, 10.5F, FontStyle::semibold);
       const float bw = std::max(18.0F, std::ceil(tw + 10.0F));
       const Rect badge{row.right() - 8.0F - bw, row.center_y() - 9.0F, bw, 18.0F};
-      const Color badge_bg = snap.pending_approval.has_value() ? hex(0xDC2626) : hex(0xD97706);
-      ctx.dl.pill(badge, badge_bg);
+      ctx.dl.pill(badge, th.amber_soft);
       ctx.atlas.draw_text_centered_y(
-          ctx.dl, badge.x + (badge.w - tw) * 0.5F, badge.y, badge.h, cnt, 10.5F, hex(0xFFFFFF), FontStyle::semibold);
+          ctx.dl, badge.x + (badge.w - tw) * 0.5F, badge.y, badge.h, cnt, 10.5F, th.amber, FontStyle::semibold);
       right_reserve = bw + 14.0F;
-    } else if (spec.view == NavView::agents && !snap.agents.empty()) {
-      const std::string cnt = std::to_string(snap.agents.size());
+    } else if (spec.view == NavView::agents && !snap.recent_team_members.empty()) {
+      const std::string cnt = std::to_string(1U + snap.recent_team_members.size());
       const float tw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::regular);
       ctx.atlas.draw_text_centered_y(
           ctx.dl, row.right() - 10.0F - tw, row.y, row.h, cnt, type::meta, th.muted, FontStyle::regular);
@@ -443,11 +439,7 @@ void render_sidebar(UiCtx& ctx,
         ctx,
         new_chat_btn,
         IconKind::new_chat,
-        [&intents, &state, on_new = cbs.on_new_chat, on_after = cbs.on_after_select, busy = snap.busy]() {
-          if (busy) {
-            intents.push(ShowToastIntent{.text = "Finish or stop the current turn first"});
-            return;
-          }
+        [&intents, &state, on_new = cbs.on_new_chat, on_after = cbs.on_after_select]() {
           state.creating_channel = false;
           state.renaming_conv_id.clear();
           if (on_new) {
@@ -508,8 +500,8 @@ void render_sidebar(UiCtx& ctx,
     top_y += 38.0F;
   }
 
-  if (state.creating_channel && top_y + 136.0F < footer.y) {
-    const Rect form{area.x + 10.0F, top_y + 4.0F, std::max(40.0F, area.w - 20.0F), 130.0F};
+  if (state.creating_channel && top_y + 102.0F < footer.y) {
+    const Rect form{area.x + 10.0F, top_y + 4.0F, std::max(40.0F, area.w - 20.0F), 96.0F};
     ctx.dl.rect(form, 10.0F, th.dark ? th.panel : th.surface, th.line_soft, 1.0F);
     ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", type::label, th.subtext, FontStyle::semibold);
 
@@ -529,40 +521,7 @@ void render_sidebar(UiCtx& ctx,
         type::ui,
         false);
 
-    const float av_row_y = form.y + 62.0F;
-    const float slot_w = std::min(30.0F, (form.w - 16.0F) / 6.0F);
-    const float row_start_x = form.x + 8.0F + ((form.w - 16.0F) - slot_w * 6.0F) * 0.5F;
-    for (std::size_t ci = 0U; ci < kAllCompanions.size(); ++ci) {
-      const CompanionId cid = kAllCompanions[ci];
-      const bool picked = state.new_channel_members[ci];
-      const Rect hit{row_start_x + static_cast<float>(ci) * slot_w, av_row_y, slot_w, 26.0F};
-      const bool hov = ctx.is_hovered(hit);
-      if (picked) {
-        ctx.dl.circle(hit.center_x(), hit.center_y(), 12.0F, th.accent_soft, th.accent.with_alpha(0.55F), 1.2F);
-      } else if (hov) {
-        ctx.dl.circle(hit.center_x(), hit.center_y(), 12.0F, th.hover);
-      }
-      const float prev_op = ctx.dl.opacity();
-      ctx.dl.set_opacity(prev_op * (picked ? 1.0F : 0.38F));
-      draw_avatar_companion(ctx, hit.center_x(), hit.center_y(), 18.5F, cid, CompanionMood::idle, false, 0.0F, false);
-      ctx.dl.set_opacity(prev_op);
-      if (hov) {
-        const auto& prof = companion_profile(cid);
-        ctx.set_tooltip(hit, std::format("{} ({})", prof.name, picked ? "included" : "click to add"));
-      }
-      ctx.add_hit(
-          hit,
-          [&state, ci]() {
-            const std::size_t count = static_cast<std::size_t>(std::ranges::count(state.new_channel_members, true));
-            if (state.new_channel_members[ci] && count <= 1U) {
-              return;
-            }
-            state.new_channel_members[ci] = !state.new_channel_members[ci];
-          },
-          CursorKind::pointer);
-    }
-
-    const float act_y = form.y + 96.0F;
+    const float act_y = form.y + 62.0F;
     const float btn_w = std::max(40.0F, (form.w - 22.0F) * 0.5F);
     draw_button(ctx, Rect{form.x + 8.0F, act_y, btn_w, 26.0F}, "Cancel", ButtonVariant::ghost, [&state, on_focus = cbs.on_set_focus]() {
       state.creating_channel = false;
@@ -586,19 +545,26 @@ void render_sidebar(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // 5. Scrollable Conversations List (Needs you -> Pinned -> Recent)
   // -------------------------------------------------------------------------
+  const std::int64_t now_ms = sidebar_now_epoch_ms();
   const std::string filter_q = state.search_open ? trim_copy(state.search_editor.text()) : std::string{};
   auto conv_needs_you = [&snap](const ConversationSummary& conv) -> bool {
-    if (snap.pending_approval.has_value()) {
-      if (!snap.pending_approval->conversation_id.empty() && snap.pending_approval->conversation_id == conv.id) {
-        return true;
-      }
-      if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion == snap.pending_approval->requester) {
+    for (const auto& appr : snap.pending_approvals) {
+      if (!appr.conversation_id.empty()) {
+        if (appr.conversation_id == conv.id) {
+          return true;
+        }
+      } else if (conv.id == snap.active_conversation_id) {
         return true;
       }
     }
-    if (conv.kind == ConversationKind::employee_dm && conv.avatar_companion.has_value() &&
-        status_for_companion(snap, *conv.avatar_companion) == AgentOnlineStatus::waiting) {
-      return true;
+    if (snap.pending_approvals.empty() && snap.pending_approval.has_value()) {
+      if (!snap.pending_approval->conversation_id.empty()) {
+        if (snap.pending_approval->conversation_id == conv.id) {
+          return true;
+        }
+      } else if (conv.id == snap.active_conversation_id) {
+        return true;
+      }
     }
     return false;
   };
@@ -651,7 +617,7 @@ void render_sidebar(UiCtx& ctx,
     constexpr float kRowGap = 2.0F;
     constexpr float kSubSecH = 22.0F;
 
-    auto draw_conv_row = [&ctx, &intents, &snap, &th, &state, &cbs, &list_vp, &conv_needs_you, sb_bg](
+    auto draw_conv_row = [&ctx, &intents, &snap, &th, &state, &cbs, &list_vp, &conv_needs_you, now_ms](
                              const ConversationSummary& conv,
                              float ry) {
       if (ry + kRowH < list_vp.y - 8.0F || ry > list_vp.y + list_vp.h + 8.0F) {
@@ -662,6 +628,7 @@ void render_sidebar(UiCtx& ctx,
       const bool is_selected = (cbs.active_view == NavView::chat) && (conv.id == snap.active_conversation_id);
       const bool is_renaming = (state.renaming_conv_id == conv.id);
       const bool show_row_actions = (conv.kind != ConversationKind::employee_dm) && !is_renaming;
+      const bool can_delete = !snap.busy || (snap.active_turn_conversation_id != conv.id);
       const bool hovered = ctx.is_hovered(row);
       const std::uint64_t row_id = widget_id("sidebar.conv", widget_id(conv.id));
       const float hover_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
@@ -673,9 +640,6 @@ void render_sidebar(UiCtx& ctx,
         ctx.dl.rect(row, 9.0F, th.sidebar_hover.with_alpha(hover_t));
       }
       draw_sidebar_selected_card(ctx, row, 9.0F, select_t);
-
-      const Color row_bg =
-          lerp_color(lerp_color(sb_bg, th.sidebar_hover, hover_t), th.dark ? th.selected : th.surface, select_t);
 
       const float tx = row.x + 10.0F;
       const float right_edge = row.x + row.w - 10.0F;
@@ -704,6 +668,46 @@ void render_sidebar(UiCtx& ctx,
               }
             },
             CursorKind::pointer);
+        if (show_row_actions) {
+          ctx.add_context_menu(
+              row,
+              [&intents, &state, on_focus = cbs.on_set_focus, cid = conv.id, title = conv.title, pinned = conv.pinned, can_delete]() {
+                std::vector<ContextMenuItem> menu;
+                menu.push_back(ContextMenuItem{
+                    .label = pinned ? "Unpin" : "Pin to top",
+                    .icon = IconKind::pin,
+                    .has_icon = true,
+                    .on_select = [&intents, cid]() { intents.push(TogglePinConversationIntent{.conversation_id = cid}); },
+                });
+                menu.push_back(ContextMenuItem{
+                    .label = "Rename",
+                    .icon = IconKind::edit,
+                    .has_icon = true,
+                    .on_select =
+                        [&state, cid, title, on_focus]() {
+                          state.renaming_conv_id = cid;
+                          state.rename_editor.set_text(title);
+                          if (on_focus) {
+                            on_focus(kSidebarRenameFocusId);
+                          }
+                        },
+                });
+                if (can_delete) {
+                  menu.push_back(ContextMenuItem{
+                      .label = "Delete",
+                      .icon = IconKind::trash,
+                      .has_icon = true,
+                      .destructive = true,
+                      .separator_before = true,
+                      .on_select =
+                          [&intents, cid, title]() {
+                            intents.push(DeleteConversationIntent{.conversation_id = cid, .title = title});
+                          },
+                  });
+                }
+                return menu;
+              });
+        }
       }
 
       const std::string_view display_title = compact_sidebar_title(conv);
@@ -760,7 +764,7 @@ void render_sidebar(UiCtx& ctx,
         if (action_t < 0.98F) {
           const float prev_op = ctx.dl.opacity();
           ctx.dl.set_opacity(prev_op * (1.0F - action_t));
-          const float cluster_w = draw_companion_cluster(ctx, conv, right_edge, line1_cy, row_bg, cbs.animate_companions);
+          const float cluster_w = draw_companion_cluster(ctx, snap, conv, right_edge, line1_cy, cbs.animate_companions);
           if (cluster_w > 0.0F) {
             right_reserve += cluster_w + 8.0F;
           }
@@ -772,7 +776,6 @@ void render_sidebar(UiCtx& ctx,
           ctx.dl.set_opacity(prev_op * action_t);
           constexpr float kActBtn = 20.0F;
           constexpr float kActGap = 2.0F;
-          const bool can_delete = !snap.busy;
           const float acts_w = can_delete ? (kActBtn * 3.0F + kActGap * 2.0F) : (kActBtn * 2.0F + kActGap);
           right_reserve = std::max(right_reserve, acts_w + 4.0F);
           float ax = right_edge - acts_w;
@@ -848,14 +851,15 @@ void render_sidebar(UiCtx& ctx,
       } else if (row_waiting) {
         ctx.dl.circle(right_edge - 4.0F, line2_cy, 3.5F, th.amber);
         line2_right_reserve = 14.0F;
-      } else if (!conv.time_label.empty()) {
-        const float time_w = ctx.atlas.measure_text(conv.time_label, 10.5F, FontStyle::regular);
+      } else if (const std::string time_lbl = format_relative_time_ms(conv.updated_at_ms, now_ms, conv.time_label);
+                 !time_lbl.empty()) {
+        const float time_w = ctx.atlas.measure_text(time_lbl, 10.5F, FontStyle::regular);
         if (time_w + 48.0F < avail_w) {
           ctx.atlas.draw_text_centered_y(ctx.dl,
                                          right_edge - time_w,
                                          row.y + 26.0F,
                                          17.0F,
-                                         conv.time_label,
+                                         time_lbl,
                                          10.5F,
                                          th.muted,
                                          FontStyle::regular);

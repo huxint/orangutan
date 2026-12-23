@@ -1124,13 +1124,17 @@ TEST_CASE("ParallelRunView showcase population has 3 staggered branches, monoton
 
     REQUIRE(run.branches.size() == 3U);
 
-    const auto& fern = run.branches[0];
-    REQUIRE(fern.agent == CompanionId::fern);
-    REQUIRE(fern.status == RunStepStatus::done);
-    REQUIRE(fern.start_offset_sec == Catch::Approx(1.4F));
-    REQUIRE(fern.elapsed_sec == Catch::Approx(4.7F));
-    REQUIRE(fern.steps.size() == 3U);
-    REQUIRE_FALSE(fern.inline_approval.has_value());
+    const auto& auditor = run.branches[0];
+    REQUIRE(auditor.agent == CompanionId::owl);
+    REQUIRE(auditor.member_name == "shader-auditor");
+    REQUIRE(auditor.appearance.palette == MascotPalette::sky);
+    REQUIRE(auditor.appearance.accessory == MascotAccessory::glasses);
+    REQUIRE(auditor.appearance.behavior == MascotBehavior::curious);
+    REQUIRE(auditor.status == RunStepStatus::done);
+    REQUIRE(auditor.start_offset_sec == Catch::Approx(1.4F));
+    REQUIRE(auditor.elapsed_sec == Catch::Approx(4.7F));
+    REQUIRE(auditor.steps.size() == 3U);
+    REQUIRE_FALSE(auditor.inline_approval.has_value());
 
     const auto& scout = run.branches[1];
     REQUIRE(scout.agent == CompanionId::scout);
@@ -1160,7 +1164,7 @@ TEST_CASE("ParallelRunView showcase population has 3 staggered branches, monoton
     REQUIRE(pebble.inline_approval->target == "RELEASE_CHECKLIST.md");
 
     // Staggered branch start offsets and monotonic step timings for smooth Replay animation.
-    REQUIRE(fern.start_offset_sec < scout.start_offset_sec);
+    REQUIRE(auditor.start_offset_sec < scout.start_offset_sec);
     REQUIRE(scout.start_offset_sec < pebble.start_offset_sec);
     for (const auto& br : run.branches) {
       float cursor = br.start_offset_sec;
@@ -5416,5 +5420,117 @@ TEST_CASE(
     for (std::size_t i = 0U; i < 4U; ++i) {
       REQUIRE(l5.blocks[i].get() == l0.blocks[i].get());
     }
+  }
+}
+
+TEST_CASE("Combinatorial MascotAppearance serialization, dynamic spread, soft-wrap navigation, and prefs round-trip",
+          "[unit][desktop-core][mascots]") {
+  using namespace orangutan::vkui;
+
+  SECTION("MascotAppearance format/parse round-trip across new owl/star silhouettes, palettes, accessories, behaviors") {
+    const MascotAppearance a{
+        .shape = CompanionId::owl,
+        .palette = MascotPalette::sky,
+        .accessory = MascotAccessory::glasses,
+        .behavior = MascotBehavior::curious,
+    };
+    const std::string spec = format_appearance_spec(a);
+    REQUIRE(spec == "owl:sky:glasses:curious");
+    REQUIRE(parse_appearance_spec(spec) == a);
+
+    const MascotAppearance b{
+        .shape = CompanionId::star,
+        .palette = MascotPalette::violet,
+        .accessory = MascotAccessory::crown,
+        .behavior = MascotBehavior::playful,
+    };
+    REQUIRE(parse_appearance_spec(format_appearance_spec(b)) == b);
+    REQUIRE(parse_appearance_spec("malformed", MascotAppearance::lead_default()) == MascotAppearance::lead_default());
+  }
+
+  SECTION("appearance_for_dynamic_name honors explicit traits and spreads distinct omitted traits") {
+    const MascotAppearance explicit_app =
+        appearance_for_dynamic_name("shader-auditor", "owl", "sky", "glasses", "curious");
+    REQUIRE(explicit_app.shape == CompanionId::owl);
+    REQUIRE(explicit_app.palette == MascotPalette::sky);
+    REQUIRE(explicit_app.accessory == MascotAccessory::glasses);
+    REQUIRE(explicit_app.behavior == MascotBehavior::curious);
+
+    const MascotAppearance auto_a = appearance_for_dynamic_name("protocol-historian");
+    const MascotAppearance auto_b = appearance_for_dynamic_name("memory-profiler");
+    const MascotAppearance auto_c = appearance_for_dynamic_name("shader-validator");
+    REQUIRE(auto_a == appearance_for_dynamic_name("protocol-historian"));
+    REQUIRE((auto_a != auto_b || auto_b != auto_c || auto_a != auto_c));
+  }
+
+  SECTION("TextEditor move_up/move_down traverses soft-wrapped visual lines when wrap cache is populated") {
+    TextEditor ed(false);
+    ed.set_text("alpha beta gamma delta");
+    std::vector<TextEditor::CachedWrappedLine> lines{
+        TextEditor::CachedWrappedLine{.text = "alpha beta ", .byte_start = 0U, .byte_end = 11U, .width = 80.0F},
+        TextEditor::CachedWrappedLine{.text = "gamma ", .byte_start = 11U, .byte_end = 17U, .width = 50.0F},
+        TextEditor::CachedWrappedLine{.text = "delta", .byte_start = 17U, .byte_end = 22U, .width = 40.0F},
+    };
+    static_cast<void>(ed.store_wrap_cache(false, 90.0F, 14.0F, 1.0F, std::move(lines)));
+
+    ed.set_cursor(2U);  // "al|pha beta "
+    ed.move_down(false);
+    REQUIRE(ed.cursor() == 13U);  // "ga|mma "
+    ed.move_down(false);
+    REQUIRE(ed.cursor() == 19U);  // "de|lta"
+    ed.move_up(false);
+    REQUIRE(ed.cursor() == 13U);
+    ed.move_up(false);
+    REQUIRE(ed.cursor() == 2U);
+  }
+
+  SECTION("DesktopPreferences serializes window geometry, splitters, and last view/conversation") {
+    DesktopPreferences p{};
+    p.window_width = 1520U;
+    p.window_height = 940U;
+    p.window_maximized = true;
+    p.last_view = "agents";
+    p.last_conversation_id = "conv-123";
+    p.tasks_split_ratio = 0.42F;
+    p.agents_left_width = 276.0F;
+    p.memory_left_width = 288.0F;
+    p.files_tree_width = 304.0F;
+
+    const std::string json = serialize_preferences(p);
+    const DesktopPreferences parsed = parse_preferences(json);
+    REQUIRE(parsed.window_width == 1520U);
+    REQUIRE(parsed.window_height == 940U);
+    REQUIRE(parsed.window_maximized);
+    REQUIRE(parsed.last_view == "agents");
+    REQUIRE(parsed.last_conversation_id == "conv-123");
+    REQUIRE(parsed.tasks_split_ratio == Catch::Approx(0.42F));
+    REQUIRE(parsed.agents_left_width == Catch::Approx(276.0F));
+    REQUIRE(parsed.memory_left_width == Catch::Approx(288.0F));
+    REQUIRE(parsed.files_tree_width == Catch::Approx(304.0F));
+  }
+
+  SECTION("project_team_to_parallel_run emits planning phase with combinatorial members before tasks arrive") {
+    const std::vector<TeamMemberProjection> members{TeamMemberProjection{
+        .name = "shader-owl",
+        .role = "Shader Auditor",
+        .avatar = "owl",
+        .color = "sky",
+        .accessory = "glasses",
+        .behavior = "curious",
+        .instructions = "Audit SDF math",
+        .tools = {"FileRead"},
+    }};
+    const std::vector<TeamTaskProjection> tasks{};
+    const ParallelRunView run =
+        project_team_to_parallel_run("team-plan", "Audit renderer shaders", false, tasks, 0U, 0U, 0.0F, members);
+    REQUIRE(run.phase == "planning");
+    REQUIRE(run.branches.empty());
+    REQUIRE(run.members.size() == 1U);
+    REQUIRE(run.members[0].name == "shader-owl");
+    REQUIRE(run.members[0].role == "Shader Auditor");
+    REQUIRE(run.members[0].appearance.shape == CompanionId::owl);
+    REQUIRE(run.members[0].appearance.palette == MascotPalette::sky);
+    REQUIRE(run.members[0].appearance.accessory == MascotAccessory::glasses);
+    REQUIRE(run.members[0].appearance.behavior == MascotBehavior::curious);
   }
 }

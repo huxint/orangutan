@@ -140,16 +140,43 @@ void UiCtx::add_hit(Rect r, std::function<void()> on_click, CursorKind cursor) {
   }
 }
 
+void UiCtx::add_context_menu(Rect r, std::function<std::vector<ContextMenuItem>()> build_items) {
+  const Rect clipped = intersect_rect(r, current_clip());
+  if (clipped.w <= 0.0F || clipped.h <= 0.0F || !build_items) {
+    return;
+  }
+  context_menus.push_back(ContextMenuTarget{
+      .rect = clipped,
+      .build_items = std::move(build_items),
+  });
+}
+
 bool UiCtx::dispatch_click(float x, float y) {
+  return dispatch_click(x, y, x, y);
+}
+
+bool UiCtx::dispatch_click(float press_x, float press_y, float release_x, float release_y) {
   for (auto& hit : std::views::reverse(hits)) {
-    if (hit.rect.contains(x, y)) {
-      if (hit.on_click) {
-        hit.on_click();
+    if (hit.rect.contains(release_x, release_y)) {
+      if (hit.rect.contains(press_x, press_y)) {
+        if (hit.on_click) {
+          hit.on_click();
+        }
+        return true;
       }
-      return true;
+      return false;
     }
   }
   return false;
+}
+
+std::vector<ContextMenuItem> UiCtx::query_context_menu(float x, float y) const {
+  for (const auto& target : std::views::reverse(context_menus)) {
+    if (target.rect.contains(x, y) && target.build_items) {
+      return target.build_items();
+    }
+  }
+  return {};
 }
 
 void UiCtx::register_scroll_region(Rect viewport, float* scroll_y, float max_scroll) {

@@ -26,6 +26,8 @@ struct LaunchOptions {
   UsageMetric usage_metric{UsageMetric::tokens};
   std::uint32_t width{1440U};
   std::uint32_t height{900U};
+  bool explicit_size{false};
+  bool explicit_view{false};
   bool dark_mode{false};
   bool explicit_theme{false};
   bool demo_mode{true};

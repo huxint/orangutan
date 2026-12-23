@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,26 @@ constexpr float kMaxTimelineWidth = 760.0F;
 constexpr float kSearchStripHeight = 40.0F;
 constexpr float kInvocationTriggerH = 28.0F;
 constexpr float kInvocationLeadWidth = 32.0F;
+constexpr float kTeamStripHeight = 56.0F;
+
+[[nodiscard]] std::int64_t chat_now_epoch_ms() noexcept {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+[[nodiscard]] std::string speaker_display_name(const AgentSnapshot& snap, CompanionId speaker) {
+  if (speaker == snap.lead_companion) {
+    return lead_display_name(snap);
+  }
+  return std::string{companion_profile(speaker).name};
+}
+
+[[nodiscard]] MascotAppearance speaker_appearance(const AgentSnapshot& snap, CompanionId speaker) noexcept {
+  if (speaker == snap.lead_companion) {
+    return lead_appearance(snap);
+  }
+  return MascotAppearance::from_legacy(speaker);
+}
 
 [[nodiscard]] constexpr bool is_compact_invocation(ChatItemKind kind) noexcept {
   return kind == ChatItemKind::peer_message || kind == ChatItemKind::routine_trigger ||
@@ -135,14 +156,15 @@ struct ReactionVisual {
   };
 }
 
-[[nodiscard]] bool matches_search(const ChatMessage& msg, std::string_view query) {
+[[nodiscard]] bool matches_search(const AgentSnapshot& snap, const ChatMessage& msg, std::string_view query) {
   if (query.empty()) {
     return true;
   }
   const auto& prof = companion_profile(msg.speaker);
+  const std::string sp_name = speaker_display_name(snap, msg.speaker);
   if (icontains(msg.text, query) || icontains(msg.quoted_text, query) || icontains(msg.quoted_sender, query) ||
       icontains(msg.tool_name, query) || icontains(msg.tool_summary, query) || icontains(msg.tool_output, query) ||
-      icontains(prof.name, query) || icontains(prof.nickname, query)) {
+      icontains(sp_name, query) || icontains(prof.name, query) || icontains(prof.nickname, query)) {
     return true;
   }
   if (msg.kind == ChatItemKind::peer_message) {
@@ -163,9 +185,14 @@ struct ReactionVisual {
         return true;
       }
     }
+    for (const auto& mem : pr.members) {
+      if (icontains(mem.name, query) || icontains(mem.role, query)) {
+        return true;
+      }
+    }
     for (const auto& br : pr.branches) {
-      if (icontains(br.title, query) || icontains(br.summary, query) ||
-          icontains(companion_profile(br.agent).name, query)) {
+      if (icontains(br.title, query) || icontains(br.summary, query) || icontains(br.member_name, query) ||
+          icontains(br.member_role, query) || icontains(companion_profile(br.agent).name, query)) {
         return true;
       }
       for (const auto& st : br.steps) {
@@ -883,12 +910,9 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
   }
 
   if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
-    item.card_w = std::min(col_w, 740.0F);
-    const ParallelRunUiState empty_ui{};
-    const auto it = state.parallel_runs.find(msg.id);
-    const ParallelRunUiState& ui = (it != state.parallel_runs.end()) ? it->second : empty_ui;
-    item.card_h = measure_parallel_run_card(atlas, *msg.parallel_run, ui, item.card_w, motion);
-    item.content_h = item.card_h + 14.0F;
+    item.card_w = std::min(col_w, 660.0F);
+    item.card_h = kTeamStripHeight;
+    item.content_h = item.card_h + 12.0F;
     return item;
   }
 
@@ -900,8 +924,138 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
   return item;
 }
 
+void draw_compact_team_run_strip(UiCtx& ctx,
+                                 const ParallelRunView& pr,
+                                 Rect card,
+                                 const ChatCallbacks& cbs) {
+  const Theme& th = ctx.theme;
+  const std::uint64_t rid = widget_id("chat.team_strip", widget_id(pr.id.empty() ? pr.title : pr.id));
+  const bool hovered = ctx.is_hovered(card);
+  const float hov_t = ctx.smooth(rid, hovered ? 1.0F : 0.0F, 20.0F);
+
+  const bool is_waiting = (pr.phase == "waiting");
+  const bool is_live = (pr.phase == "planning" || pr.phase == "working" || pr.phase == "writing");
+  const bool is_done = (pr.phase == "done");
+
+  const Color bg = lerp_color(th.panel, th.hover, hov_t * 0.65F);
+  const Color border = is_waiting ? th.amber.with_alpha(th.dark ? 0.36F : 0.30F)
+                                  : lerp_color(th.line_soft, th.line_strong, hov_t * 0.80F);
+  ctx.dl.rect(card, 12.0F, bg, border, 1.0F);
+
+  if (hovered && !pr.query.empty()) {
+    ctx.set_tooltip(card, pr.query);
+  }
+
+  // Left icon badge
+  const Rect icon_box{card.x + 12.0F, card.center_y() - 15.0F, 30.0F, 30.0F};
+  const Color icon_bg = is_waiting ? th.amber_soft : (is_live ? th.blue_soft : (is_done ? th.green_soft : th.fill(1.0F)));
+  const Color icon_fg = is_waiting ? th.amber : (is_live ? th.blue : (is_done ? th.green : th.subtext));
+  ctx.dl.rect(icon_box, 8.0F, icon_bg);
+  ctx.dl.icon(IconKind::git_branch, icon_box.center_x(), icon_box.center_y(), 14.5F, icon_fg, 1.50F);
+
+  // Right-side "Inspect ›" pill
+  constexpr std::string_view kInspectLbl = "Inspect";
+  const float insp_tw = ctx.atlas.measure_text(kInspectLbl, type::meta, FontStyle::semibold);
+  const float insp_w = std::ceil(insp_tw + 26.0F);
+  const Rect insp_pill{card.right() - 12.0F - insp_w, card.center_y() - 12.0F, insp_w, 24.0F};
+  ctx.dl.pill(insp_pill, lerp_color(th.surface, th.accent_soft, hov_t));
+  const Color insp_fg = lerp_color(th.subtext, th.accent, hov_t);
+  ctx.atlas.draw_text_centered_y(
+      ctx.dl, insp_pill.x + 10.0F, insp_pill.y, insp_pill.h, kInspectLbl, type::meta, insp_fg, FontStyle::semibold);
+  ctx.dl.icon(IconKind::chevron_right, insp_pill.right() - 9.0F, insp_pill.center_y(), 9.5F, insp_fg);
+
+  // Cleanly spaced combinatorial specialist mini-mascots (zero face-slicing overlaps)
+  std::vector<std::pair<MascotAppearance, std::uint32_t>> mini_mascots;
+  if (!pr.members.empty()) {
+    for (std::size_t i = 0U; i < pr.members.size() && mini_mascots.size() < 4U; ++i) {
+      mini_mascots.emplace_back(pr.members[i].appearance, static_cast<std::uint32_t>(widget_id(pr.members[i].name)));
+    }
+  } else {
+    for (std::size_t i = 0U; i < pr.branches.size() && mini_mascots.size() < 4U; ++i) {
+      mini_mascots.emplace_back(pr.branches[i].appearance,
+                                static_cast<std::uint32_t>(widget_id(pr.branches[i].id.empty() ? pr.branches[i].title
+                                                                                               : pr.branches[i].id)));
+    }
+  }
+
+  float right_limit = insp_pill.x - 10.0F;
+  if (!mini_mascots.empty() && card.w >= 340.0F) {
+    constexpr float kAvD = 18.0F;
+    constexpr float kStep = 21.0F;
+    const float cluster_w = kAvD + static_cast<float>(mini_mascots.size() - 1U) * kStep;
+    if (right_limit - cluster_w > icon_box.right() + 120.0F) {
+      const float first_cx = right_limit - cluster_w + kAvD * 0.5F;
+      for (std::size_t i = 0U; i < mini_mascots.size(); ++i) {
+        const float cx = first_cx + static_cast<float>(i) * kStep;
+        draw_mascot(ctx.dl,
+                    mini_mascots[i].first,
+                    cx,
+                    card.center_y(),
+                    kAvD * 0.5F,
+                    is_live ? CompanionMood::working : (is_waiting ? CompanionMood::guarding : CompanionMood::idle),
+                    ctx.time_sec,
+                    cbs.animate_companions && is_live,
+                    0.0F,
+                    0.35F * hov_t,
+                    mini_mascots[i].second);
+      }
+      if (is_live && cbs.animate_companions) {
+        ctx.request_frame(FrameDemand::ambient);
+      }
+      right_limit -= cluster_w + 12.0F;
+    }
+  }
+
+  // Title + concise subtitle
+  const float tx = icon_box.right() + 12.0F;
+  const float tw = std::max(40.0F, right_limit - tx);
+  const std::string_view title = pr.title.empty() ? std::string_view{"Agent team"} : std::string_view{pr.title};
+  ctx.atlas.draw_text_centered_y(
+      ctx.dl, tx, card.y + 8.0F, 20.0F, title, type::ui, th.text, FontStyle::semibold, tw, true);
+
+  const std::size_t spec_n = !pr.members.empty() ? pr.members.size() : pr.branches.size();
+  std::string sub;
+  if (spec_n > 0U) {
+    sub = spec_n == 1U ? std::string{"1 specialist"} : std::format("{} specialists", spec_n);
+  }
+  std::string_view phase_lbl = "Done";
+  Color sub_col = th.muted;
+  if (is_waiting) {
+    phase_lbl = "Waiting for approval";
+    sub_col = th.amber;
+  } else if (pr.phase == "planning") {
+    phase_lbl = "Planning team…";
+    sub_col = th.blue;
+  } else if (pr.phase == "writing") {
+    phase_lbl = "Synthesizing answer…";
+    sub_col = th.blue;
+  } else if (is_live) {
+    phase_lbl = "Working in parallel…";
+    sub_col = th.blue;
+  }
+  if (!sub.empty()) {
+    sub.append(" · ");
+  }
+  sub.append(phase_lbl);
+  if (is_done && pr.total_elapsed_sec > 0.05F) {
+    sub.append(std::format(" · {:.1f}s", pr.total_elapsed_sec));
+  }
+  ctx.atlas.draw_text_centered_y(
+      ctx.dl, tx, card.y + 29.0F, 18.0F, sub, type::meta, sub_col, is_waiting || is_live ? FontStyle::medium : FontStyle::regular, tw, true);
+
+  ctx.add_hit(
+      card,
+      [cb = cbs.on_inspect_team_run, id = pr.id]() {
+        if (cb) {
+          cb(id);
+        }
+      },
+      CursorKind::pointer);
+}
+
 void draw_floating_hover_bar(UiCtx& ctx,
                              IntentQueue& intents,
+                             const AgentSnapshot& snap,
                              ChatViewState& state,
                              const ChatCallbacks& cbs,
                              const PendingHoverBar& bar,
@@ -982,7 +1136,7 @@ void draw_floating_hover_bar(UiCtx& ctx,
 
   // Reply (quote-reply)
   const Rect reply_r{x, y, kBtn, kBtn};
-  const std::string sender_name{companion_profile(msg.speaker).name};
+  const std::string sender_name = speaker_display_name(snap, msg.speaker);
   const std::string snippet = collapse_preview_line(msg.text, 130U);
   if (interactive) {
     draw_icon_button(
@@ -1101,24 +1255,27 @@ void draw_empty_timeline_state(UiCtx& ctx,
   const CompanionId cid = (active_conv != nullptr && active_conv->avatar_companion.has_value())
                               ? *active_conv->avatar_companion
                               : snap.lead_companion;
-  const auto& prof = companion_profile(cid);
-  const auto idx = static_cast<std::size_t>(cid);
+  const MascotAppearance app = speaker_appearance(snap, cid);
+  const std::string display_name = speaker_display_name(snap, cid);
+  const auto& prof = companion_profile(app.shape);
+  const std::size_t idx = companion_slot(app.shape);
   const float bounce = idx < state.pet_bounces.size() ? state.pet_bounces[idx] : 0.0F;
   const float max_pill_row_w = std::min(760.0F, std::max(220.0F, timeline_rect.w - 48.0F));
   const float top_y = std::max(timeline_rect.y + 28.0F, timeline_rect.y + timeline_rect.h * 0.42F - 96.0F);
 
-  ctx.dl.circle(cx, top_y + 28.0F, 36.0F, prof.accent.with_alpha(th.dark ? 0.14F : 0.10F));
-  draw_avatar_companion(ctx,
-                        cx,
-                        top_y + 28.0F,
-                        54.0F,
-                        cid,
-                        snap.active_mood,
-                        cbs.animate_companions,
-                        bounce,
-                        false);
+  const Color halo_accent = appearance_accent(app);
+  ctx.dl.circle(cx, top_y + 28.0F, 36.0F, halo_accent.with_alpha(th.dark ? 0.14F : 0.10F));
+  draw_avatar_mascot(ctx,
+                     cx,
+                     top_y + 28.0F,
+                     54.0F,
+                     app,
+                     snap.active_mood,
+                     cbs.animate_companions,
+                     bounce,
+                     false);
 
-  const std::string heading = std::format("Ask {} anything.", prof.name);
+  const std::string heading = std::format("Ask {} anything.", display_name);
   const float head_w = ctx.atlas.measure_text(heading, type::display, FontStyle::semibold);
   ctx.atlas.draw_text(ctx.dl,
                       cx - std::min(head_w, max_pill_row_w) * 0.5F,
@@ -1237,13 +1394,14 @@ TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept
   if (state.search_open && focus_id == kChatSearchFocusId) {
     return &state.search_editor;
   }
+  if (state.quick_prompt_menu_open && state.quick_menu_tab == 1 && focus_id == kChatAttachSearchFocusId) {
+    return &state.attach_search_editor;
+  }
   return state.active_filter_editor(focus_id);
 }
 
 std::optional<SendMessageIntent> take_chat_composer_submission(ChatViewState& state, bool busy) {
-  if (busy) {
-    return std::nullopt;
-  }
+  static_cast<void>(busy);
   const std::string trimmed = trim_copy(state.composer.text());
   if (trimmed.empty()) {
     return std::nullopt;
@@ -1285,14 +1443,52 @@ void render_chat_view(UiCtx& ctx,
     }
   }
 
-  // Reset scroll pinning and per-message layout cache cleanly when switching rooms.
+  // Preserve per-conversation drafts and scroll offsets cleanly when switching rooms.
   const bool conv_switched = (state.last_conversation_id != snap.active_conversation_id);
+  std::optional<SavedScrollPos> restore_scroll{};
   if (conv_switched) {
+    if (!state.last_conversation_id.empty()) {
+      const bool has_draft = !state.composer.empty() || !state.attached_files.empty() ||
+                             !state.replying_to_text.empty() || !state.replying_to_sender.empty();
+      if (has_draft) {
+        state.drafts[state.last_conversation_id] = ConversationDraft{
+            .text = std::string{state.composer.text()},
+            .attached_files = state.attached_files,
+            .replying_to_sender = state.replying_to_sender,
+            .replying_to_text = state.replying_to_text,
+        };
+      } else {
+        state.drafts.erase(state.last_conversation_id);
+      }
+      state.saved_scrolls[state.last_conversation_id] = SavedScrollPos{
+          .scroll_y = state.scroll.scroll_y,
+          .pinned_to_bottom = state.scroll.pinned_to_bottom,
+      };
+    }
+
     state.last_conversation_id = snap.active_conversation_id;
     state.msg_cache.clear();
-    state.scroll.scroll_to_bottom(true);
     state.quick_prompt_menu_open = false;
     state.model_menu_open = false;
+    state.approval_preview_expanded = false;
+
+    if (const auto dit = state.drafts.find(snap.active_conversation_id); dit != state.drafts.end()) {
+      state.composer.set_text(dit->second.text, true);
+      state.attached_files = dit->second.attached_files;
+      state.replying_to_sender = dit->second.replying_to_sender;
+      state.replying_to_text = dit->second.replying_to_text;
+    } else {
+      state.composer.clear();
+      state.attached_files.clear();
+      state.replying_to_sender.clear();
+      state.replying_to_text.clear();
+    }
+
+    if (const auto sit = state.saved_scrolls.find(snap.active_conversation_id); sit != state.saved_scrolls.end()) {
+      restore_scroll = sit->second;
+    } else {
+      state.scroll.scroll_to_bottom(true);
+    }
   }
 
   // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
@@ -1346,18 +1542,9 @@ void render_chat_view(UiCtx& ctx,
   const Rect timeline_rect{area.x, timeline_top, area.w, std::max(60.0F, bottom_layout.bottom_stack_top - timeline_top - 8.0F)};
   ctx.register_scroll_region(timeline_rect, &state.scroll);
 
-  // Advance any active Parallel Run replay clocks before measuring so layout and draw agree exactly.
   for (const auto& msg : snap.messages) {
     if (msg.streaming) {
       ctx.request_frame(FrameDemand::active);
-    }
-    if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
-      if (const auto it = state.parallel_runs.find(msg.id); it != state.parallel_runs.end()) {
-        step_parallel_run_ui(it->second, *msg.parallel_run, ctx.dt_sec);
-        if (it->second.replay_active) {
-          ctx.request_frame(FrameDemand::active);
-        }
-      }
     }
   }
   if (snap.busy) {
@@ -1367,6 +1554,7 @@ void render_chat_view(UiCtx& ctx,
   // -------------------------------------------------------------------------
   // 2. Filter & Measure Timeline Items (exact bounds before first draw!)
   // -------------------------------------------------------------------------
+  const std::int64_t now_ms = chat_now_epoch_ms();
   const std::string search_query = state.search_open ? trim_copy(state.search_editor.text()) : std::string{};
   auto agent_md_style = md::MarkdownStyle::for_agent(th);
   agent_md_style.code_line_numbers = cbs.code_line_numbers;
@@ -1380,7 +1568,7 @@ void render_chat_view(UiCtx& ctx,
   float cursor_y = kTopContentPad;
 
   for (const auto& msg : snap.messages) {
-    if (!matches_search(msg, search_query)) {
+    if (!matches_search(snap, msg, search_query)) {
       continue;
     }
     if (!items.empty() && msg.date_group.empty() && is_compact_invocation(items.back().msg->kind) &&
@@ -1408,6 +1596,14 @@ void render_chat_view(UiCtx& ctx,
 
   const float total_content_h = cursor_y + bottom_content_pad;
   state.scroll.set_bounds(total_content_h, timeline_rect.h);
+  if (restore_scroll.has_value()) {
+    if (restore_scroll->pinned_to_bottom) {
+      state.scroll.scroll_to_bottom(true);
+    } else {
+      state.scroll.pinned_to_bottom = false;
+      state.scroll.scroll_to(restore_scroll->scroll_y, true);
+    }
+  }
   const bool any_stream_snapped =
       std::ranges::any_of(items, [](const MeasuredItem& it) noexcept { return it.stream_snapped; });
   if (any_stream_snapped && state.scroll.pinned_to_bottom) {
@@ -1585,12 +1781,36 @@ void render_chat_view(UiCtx& ctx,
         }
 
         const bool tall_bubble = bubble.h >= 56.0F;
+        ctx.add_context_menu(bubble, [&state, copy_cb = ctx.on_copy_text, toast_cb = ctx.on_show_toast, on_focus = cbs.on_set_focus, text = msg.text]() {
+          std::vector<ContextMenuItem> menu;
+          menu.push_back(ContextMenuItem{
+              .label = "Copy message",
+              .icon = IconKind::copy,
+              .has_icon = true,
+              .on_select = [copy_cb, toast_cb, text]() { trigger_copy(copy_cb, toast_cb, text, "Copied message"); },
+          });
+          menu.push_back(ContextMenuItem{
+              .label = "Quote reply",
+              .icon = IconKind::reply,
+              .has_icon = true,
+              .on_select =
+                  [&state, on_focus, snippet = collapse_preview_line(text, 130U)]() {
+                    state.replying_to_sender = "You";
+                    state.replying_to_text = snippet;
+                    if (on_focus) {
+                      on_focus(kChatComposerFocusId);
+                    }
+                  },
+          });
+          return menu;
+        });
 
         // Quiet timestamp optically aligned to left of bubble bottom line (cross-fades on 1-line bubbles to avoid Copy collision)
-        if (!msg.timestamp_label.empty()) {
+        const std::string user_ts = format_relative_time_ms(msg.created_at_ms, now_ms, msg.timestamp_label);
+        if (!user_ts.empty()) {
           const float ts_alpha = tall_bubble ? 1.0F : (1.0F - copy_alpha);
           if (ts_alpha > 0.01F) {
-            const float ts_w = ctx.atlas.measure_text(msg.timestamp_label, type::meta, FontStyle::regular);
+            const float ts_w = ctx.atlas.measure_text(user_ts, type::meta, FontStyle::regular);
             const float ts_x = bubble.x - ts_w - 10.0F;
             if (ts_x >= col_x) {
               const Color ts_col = lerp_color(faint_text_color(th), th.muted, copy_alpha);
@@ -1600,7 +1820,7 @@ void render_chat_view(UiCtx& ctx,
                                              ts_x,
                                              bubble.y + bubble.h - 21.0F,
                                              16.0F,
-                                             msg.timestamp_label,
+                                             user_ts,
                                              type::meta,
                                              ts_col,
                                              FontStyle::regular);
@@ -1652,14 +1872,15 @@ void render_chat_view(UiCtx& ctx,
 
       // ---- Agent Message (Left avatar + speaker + seamless natively embedded GFM Markdown) ----
       if (msg.kind == ChatItemKind::message) {
-        const auto& prof = companion_profile(msg.speaker);
-        const auto sp_idx = static_cast<std::size_t>(msg.speaker);
+        const MascotAppearance sp_app = speaker_appearance(snap, msg.speaker);
+        const std::string sp_name = speaker_display_name(snap, msg.speaker);
+        const std::size_t sp_idx = companion_slot(sp_app.shape);
         const float bounce = sp_idx < state.pet_bounces.size() ? state.pet_bounces[sp_idx] : 0.0F;
         const CompanionMood mood = msg.streaming ? CompanionMood::thinking : CompanionMood::idle;
 
         const float av_cx = col_x + 14.0F;
         const float av_cy = screen_y + 15.0F;
-        draw_avatar_companion(ctx, av_cx, av_cy, 28.0F, msg.speaker, mood, cbs.animate_companions, bounce, false);
+        draw_avatar_mascot(ctx, av_cx, av_cy, 28.0F, sp_app, mood, cbs.animate_companions, bounce, false);
         ctx.add_hit(
             Rect{av_cx - 15.0F, av_cy - 15.0F, 30.0F, 30.0F},
             [&state, sp_idx, speaker = msg.speaker, open_agent = cbs.on_open_agent]() {
@@ -1676,13 +1897,14 @@ void render_chat_view(UiCtx& ctx,
         // Speaker name + timestamp locked onto one shared typographic baseline
         const FontMetrics name_fm = ctx.atlas.metrics(type::ui, FontStyle::semibold);
         const float hdr_baseline = screen_y + name_fm.baseline_offset_for_center(18.0F);
-        const float name_w = ctx.atlas.measure_text(prof.name, type::ui, FontStyle::semibold);
-        ctx.atlas.draw_text_baseline(ctx.dl, msg_x, hdr_baseline, prof.name, type::ui, th.text, FontStyle::semibold);
+        const float name_w = ctx.atlas.measure_text(sp_name, type::ui, FontStyle::semibold);
+        ctx.atlas.draw_text_baseline(ctx.dl, msg_x, hdr_baseline, sp_name, type::ui, th.text, FontStyle::semibold);
         float hx = msg_x + name_w + 8.0F;
-        if (!msg.timestamp_label.empty()) {
+        const std::string agent_ts = format_relative_time_ms(msg.created_at_ms, now_ms, msg.timestamp_label);
+        if (!agent_ts.empty()) {
           ctx.atlas
-              .draw_text_baseline(ctx.dl, hx, hdr_baseline, msg.timestamp_label, type::meta, th.muted, FontStyle::regular);
-          hx += ctx.atlas.measure_text(msg.timestamp_label, type::meta, FontStyle::regular) + 8.0F;
+              .draw_text_baseline(ctx.dl, hx, hdr_baseline, agent_ts, type::meta, th.muted, FontStyle::regular);
+          hx += ctx.atlas.measure_text(agent_ts, type::meta, FontStyle::regular) + 8.0F;
         }
         if (msg.streaming) {
           const float pulse = 0.45F + 0.55F * std::abs(std::sin(ctx.time_sec * 3.8F));
@@ -1738,28 +1960,88 @@ void render_chat_view(UiCtx& ctx,
           }
         }
 
+        // Right-click native context menu on assistant message body
+        bool is_latest_assistant_for_menu = false;
+        if (!snap.busy && !msg.streaming) {
+          for (const auto& m_tail : std::views::reverse(snap.messages)) {
+            if (m_tail.kind == ChatItemKind::message && !m_tail.is_user) {
+              is_latest_assistant_for_menu = (m_tail.id == msg.id);
+              break;
+            }
+          }
+        }
+        ctx.add_context_menu(
+            body_rect,
+            [&intents,
+             &state,
+             copy_cb = ctx.on_copy_text,
+             toast_cb = ctx.on_show_toast,
+             on_focus = cbs.on_set_focus,
+             msg_id = msg.id,
+             sender = sp_name,
+             text = msg.text,
+             can_regen = is_latest_assistant_for_menu]() {
+              std::vector<ContextMenuItem> menu;
+              menu.push_back(ContextMenuItem{
+                  .label = "Copy Markdown",
+                  .icon = IconKind::copy,
+                  .has_icon = true,
+                  .on_select = [copy_cb, toast_cb, text]() { trigger_copy(copy_cb, toast_cb, text, "Copied message"); },
+              });
+              menu.push_back(ContextMenuItem{
+                  .label = "Quote reply",
+                  .icon = IconKind::reply,
+                  .has_icon = true,
+                  .on_select =
+                      [&state, on_focus, sender, snippet = collapse_preview_line(text, 130U)]() {
+                        state.replying_to_sender = sender;
+                        state.replying_to_text = snippet;
+                        if (on_focus) {
+                          on_focus(kChatComposerFocusId);
+                        }
+                      },
+              });
+              menu.push_back(ContextMenuItem{
+                  .label = "Save to Memory",
+                  .icon = IconKind::bookmark,
+                  .has_icon = true,
+                  .on_select =
+                      [&intents, &state, msg_id, sender, text]() {
+                        const std::string snippet = collapse_preview_line(text, 48U);
+                        intents.push(AddMemoryNoteIntent{
+                            .title = snippet.empty() ? std::format("Note from {}", sender) : snippet,
+                            .body = text,
+                            .scope = "personal",
+                            .toast_message = "Saved to Memory",
+                        });
+                        state.saved_memory_msgs.insert(msg_id);
+                      },
+              });
+              if (can_regen) {
+                menu.push_back(ContextMenuItem{
+                    .label = "Regenerate response",
+                    .icon = IconKind::rotate_ccw,
+                    .has_icon = true,
+                    .separator_before = true,
+                    .on_select = [&intents]() { intents.push(RegenerateResponseIntent{}); },
+                });
+              }
+              return menu;
+            });
+
         // Hover zone covers speaker header + message body + footer telemetry + side copy icon
         const std::uint64_t msg_hash = widget_id(msg.id);
         const Rect hover_zone{body_rect.x - 4.0F, screen_y - 2.0F, body_rect.w + 38.0F, body_rect.h + 68.0F};
         const float bar_alpha =
             ctx.smooth(widget_id("chat.hover_bar", msg_hash), ctx.is_hovered(hover_zone) ? 1.0F : 0.0F, 18.0F);
         if (bar_alpha > 0.01F) {
-          bool is_latest_assistant = false;
-          if (!snap.busy && !msg.streaming) {
-            for (const auto& m_tail : std::views::reverse(snap.messages)) {
-              if (m_tail.kind == ChatItemKind::message && !m_tail.is_user) {
-                is_latest_assistant = (m_tail.id == msg.id);
-                break;
-              }
-            }
-          }
           pending_hover_bars.push_back(PendingHoverBar{
               .msg = &msg,
               .bubble = body_rect,
               .header_right_x = hx,
               .alpha = bar_alpha,
               .msg_hash = msg_hash,
-              .can_regenerate = is_latest_assistant,
+              .can_regenerate = is_latest_assistant_for_menu,
           });
 
           // Bottom-right subtle copy button
@@ -1869,11 +2151,10 @@ void render_chat_view(UiCtx& ctx,
         continue;
       }
 
-      // ---- Parallel Run Living Execution Tree Card ----
+      // ---- Compact Dynamic Agent Team Strip (full live tree lives in Right Inspector → Activity) ----
       if (msg.kind == ChatItemKind::parallel_run && msg.parallel_run.has_value()) {
-        auto& ui = state.parallel_runs[msg.id];
         const Rect card{col_x + (col_max_w - item.card_w) * 0.5F, screen_y, item.card_w, item.card_h};
-        render_parallel_run_card(ctx, intents, *msg.parallel_run, ui, card, cbs.animate_companions);
+        draw_compact_team_run_strip(ctx, *msg.parallel_run, card, cbs);
         continue;
       }
 
@@ -1889,7 +2170,7 @@ void render_chat_view(UiCtx& ctx,
 
     // Draw deferred floating hover action bars above all bubbles & top scrim within the timeline clip.
     for (const auto& bar : pending_hover_bars) {
-      draw_floating_hover_bar(ctx, intents, state, cbs, bar, min_hover_bar_y);
+      draw_floating_hover_bar(ctx, intents, snap, state, cbs, bar, min_hover_bar_y);
     }
   }
 
@@ -1927,11 +2208,12 @@ void render_chat_view(UiCtx& ctx,
   float title_x = header_rect.x + 18.0F + left_shift;
   if (is_dm_room) {
     const CompanionId cid = *active_conv->avatar_companion;
+    const MascotAppearance hdr_app = speaker_appearance(snap, cid);
     const float header_av_cx = header_rect.x + 26.0F + left_shift;
     const float header_av_cy = header_rect.center_y();
-    const auto idx = static_cast<std::size_t>(cid);
+    const std::size_t idx = companion_slot(hdr_app.shape);
     const float bounce = idx < state.pet_bounces.size() ? state.pet_bounces[idx] : 0.0F;
-    draw_avatar_companion(ctx, header_av_cx, header_av_cy, 22.0F, cid, snap.active_mood, cbs.animate_companions, bounce, false);
+    draw_avatar_mascot(ctx, header_av_cx, header_av_cy, 22.0F, hdr_app, snap.active_mood, cbs.animate_companions, bounce, false);
     const Rect av_hit{header_av_cx - 13.0F, header_av_cy - 13.0F, 26.0F, 26.0F};
     ctx.add_hit(
         av_hit,
@@ -1989,21 +2271,29 @@ void render_chat_view(UiCtx& ctx,
     meta_x = max_left_x;
   }
 
-  // Multi-member rooms: compact clickable Forest Companion avatars right beside workspace tag (Eta-inspired).
+  // Multi-member rooms: cleanly spaced clickable mascot avatars (zero face-slicing overlaps).
   if (active_conv != nullptr && active_conv->members.size() >= 2U) {
     constexpr float kMiniAv = 18.0F;
-    constexpr float kMiniStep = 14.0F;
+    constexpr float kMiniStep = 20.0F;
     const float cluster_w = kMiniAv + static_cast<float>(active_conv->members.size() - 1U) * kMiniStep;
     if (meta_x + cluster_w < max_left_x) {
       for (std::size_t mi = 0U; mi < active_conv->members.size(); ++mi) {
         const CompanionId cid = active_conv->members[mi];
         const float cx = meta_x + kMiniAv * 0.5F + static_cast<float>(mi) * kMiniStep;
         const float cy = header_rect.center_y();
-        ctx.dl.circle(cx, cy, kMiniAv * 0.5F + 1.5F, th.surface);
-        draw_companion(ctx.dl, cid, cx, cy, kMiniAv * 0.5F, CompanionMood::idle, ctx.time_sec, cbs.animate_companions, 0.0F, 0.0F);
+        draw_mascot(ctx.dl,
+                    speaker_appearance(snap, cid),
+                    cx,
+                    cy,
+                    kMiniAv * 0.5F,
+                    CompanionMood::idle,
+                    ctx.time_sec,
+                    cbs.animate_companions,
+                    0.0F,
+                    0.0F);
         const Rect hit{cx - kMiniAv * 0.5F, cy - kMiniAv * 0.5F, kMiniAv, kMiniAv};
         if (ctx.is_hovered(hit)) {
-          ctx.set_tooltip(hit, std::format("{} · {}", companion_profile(cid).name, companion_profile(cid).role_title));
+          ctx.set_tooltip(hit, std::format("{} · {}", speaker_display_name(snap, cid), companion_profile(cid).role_title));
         }
         ctx.add_hit(
             hit,
@@ -2049,11 +2339,19 @@ void render_chat_view(UiCtx& ctx,
           toggle();
         }
       },
-      cbs.inspector_open ? "Hide inspector (Ctrl+I)" : "Show inspector (Ctrl+I)",
+      cbs.inspector_open ? "Hide inspector (Ctrl+I)"
+                         : (cbs.has_active_team ? "Show team activity in inspector (Ctrl+I)"
+                                                : "Show inspector (Ctrl+I)"),
       cbs.inspector_open,
       14.5F,
       8.0F,
       widget_id("chat.hdr.inspector"));
+  if (cbs.has_active_team && !cbs.inspector_open) {
+    const float dot_x = inspector_btn.right() - 5.5F;
+    const float dot_y = inspector_btn.y + 5.5F;
+    ctx.dl.circle(dot_x, dot_y, 4.2F, th.surface);
+    ctx.dl.circle(dot_x, dot_y, 2.8F, th.blue);
+  }
 
   // Optional search bar directly beneath the borderless header
   if (state.search_open) {

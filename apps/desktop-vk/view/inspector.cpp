@@ -122,12 +122,23 @@ constexpr std::array<InspectorTabSpec, 3> kInspectorTabs{{
   return th.subtext;
 }
 
-[[nodiscard]] bool approval_matches_active(const AgentSnapshot& snap) noexcept {
-  if (!snap.pending_approval.has_value()) {
-    return false;
+[[nodiscard]] const PendingApprovalView* active_approval_for_chat(const AgentSnapshot& snap) noexcept {
+  for (const auto& a : snap.pending_approvals) {
+    if (a.conversation_id.empty() || a.conversation_id == snap.active_conversation_id) {
+      return &a;
+    }
   }
-  const std::string& cid = snap.pending_approval->conversation_id;
-  return cid.empty() || cid == snap.active_conversation_id;
+  if (snap.pending_approval.has_value()) {
+    const std::string& cid = snap.pending_approval->conversation_id;
+    if (cid.empty() || cid == snap.active_conversation_id) {
+      return &*snap.pending_approval;
+    }
+  }
+  return nullptr;
+}
+
+[[nodiscard]] bool approval_matches_active(const AgentSnapshot& snap) noexcept {
+  return active_approval_for_chat(snap) != nullptr;
 }
 
 [[nodiscard]] const ConversationSummary* find_active_conversation(const AgentSnapshot& snap) noexcept {
@@ -139,16 +150,44 @@ constexpr std::array<InspectorTabSpec, 3> kInspectorTabs{{
   return nullptr;
 }
 
-[[nodiscard]] const ParallelRunView* find_active_team_run(const AgentSnapshot& snap) noexcept {
+[[nodiscard]] std::vector<const ParallelRunView*> collect_chat_team_runs(const AgentSnapshot& snap) {
+  std::vector<const ParallelRunView*> runs;
+  auto push_unique = [&runs](const ParallelRunView* r) {
+    if (r == nullptr) {
+      return;
+    }
+    for (const auto* existing : runs) {
+      if (!r->id.empty() && existing->id == r->id) {
+        return;
+      }
+    }
+    runs.push_back(r);
+  };
   if (snap.active_team_run.has_value()) {
-    return &*snap.active_team_run;
+    push_unique(&*snap.active_team_run);
   }
   for (const auto& m : std::views::reverse(snap.messages)) {
     if (m.kind == ChatItemKind::parallel_run && m.parallel_run.has_value()) {
-      return &*m.parallel_run;
+      push_unique(&*m.parallel_run);
     }
   }
-  return nullptr;
+  return runs;
+}
+
+[[nodiscard]] const ParallelRunView* select_inspected_team_run(const AgentSnapshot& snap,
+                                                               const InspectorViewState& state) {
+  const auto runs = collect_chat_team_runs(snap);
+  if (runs.empty()) {
+    return nullptr;
+  }
+  if (!state.selected_team_run_id.empty()) {
+    for (const auto* r : runs) {
+      if (r->id == state.selected_team_run_id) {
+        return r;
+      }
+    }
+  }
+  return runs.front();
 }
 
 void draw_inspector_card(UiCtx& ctx, Rect r) {
@@ -262,8 +301,10 @@ float draw_activity_tab(UiCtx& ctx,
   const Theme& th = ctx.theme;
   float cy = start_y;
 
-  const bool show_approval = approval_matches_active(snap);
-  const ParallelRunView* team_run = find_active_team_run(snap);
+  const PendingApprovalView* active_appr = active_approval_for_chat(snap);
+  const bool show_approval = (active_appr != nullptr);
+  const auto chat_runs = collect_chat_team_runs(snap);
+  const ParallelRunView* team_run = select_inspected_team_run(snap, state);
 
   std::vector<const ToolExecutionEntry*> conv_tools;
   for (const auto& entry : snap.computer.recent_tools) {
@@ -277,29 +318,41 @@ float draw_activity_tab(UiCtx& ctx,
                      Rect{x, cy + 24.0F, content_w, 160.0F},
                      IconKind::terminal,
                      "No activity in this chat yet",
-                     "Tool calls, edits, and runs appear here");
+                     "Agent team runs, approvals, and tools appear here");
     return 196.0F;
   }
 
   // 1. Pending approval for this conversation
   if (show_approval) {
-    const PendingApprovalView& appr = *snap.pending_approval;
-    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Needs approval", "1", th.amber);
+    const PendingApprovalView& appr = *active_appr;
+    const std::string appr_cnt = snap.pending_approvals.size() > 1U
+                                     ? std::format("1 (+{} queued)", snap.pending_approvals.size() - 1U)
+                                     : std::string{"1"};
+    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Needs approval", appr_cnt, th.amber);
     cy += kSectionHeaderH + kSectionHeaderGap;
 
     const bool has_reason = !appr.reason.empty();
-    const float card_h = has_reason ? 104.0F : 84.0F;
+    const bool has_preview = !appr.input_preview.empty();
+    const float preview_h = has_preview ? measure_code_block_h(appr.input_preview) : 0.0F;
+    const float card_h = (has_reason ? 68.0F : 48.0F) + (has_preview ? (preview_h + 8.0F) : 0.0F) + 38.0F;
     const Rect card{x, cy, content_w, card_h};
     ctx.dl.rect(card, kCardRadius, th.amber_soft, th.amber.with_alpha(th.dark ? 0.28F : 0.22F), 1.0F);
 
-    draw_avatar_companion(ctx,
-                          card.x + 22.0F,
-                          card.y + 22.0F,
-                          22.0F,
-                          appr.requester,
-                          CompanionMood::guarding,
-                          cbs.animate_companions);
-    const std::string title = std::format("{} · {}", companion_profile(appr.requester).name, appr.action_name);
+    const MascotAppearance req_app = appr.requester_appearance.value_or(
+        appr.requester == snap.lead_companion ? lead_appearance(snap) : MascotAppearance::from_legacy(appr.requester));
+    const std::string req_name = !appr.requester_name.empty()
+                                     ? appr.requester_name
+                                     : (appr.requester == snap.lead_companion
+                                            ? lead_display_name(snap)
+                                            : std::string{companion_profile(appr.requester).name});
+    draw_avatar_mascot(ctx,
+                       card.x + 22.0F,
+                       card.y + 22.0F,
+                       22.0F,
+                       req_app,
+                       CompanionMood::guarding,
+                       cbs.animate_companions);
+    const std::string title = std::format("{} · {}", req_name, appr.action_name);
     ctx.atlas.draw_text_ellipsis(ctx.dl,
                                  card.x + 38.0F,
                                  card.y + 11.0F,
@@ -316,14 +369,23 @@ float draw_activity_tab(UiCtx& ctx,
                                  type::meta,
                                  th.subtext,
                                  FontStyle::mono);
+    float inner_y = card.y + 49.0F;
     if (has_reason) {
       ctx.atlas.draw_text_ellipsis(ctx.dl,
                                    card.x + 12.0F,
-                                   card.y + 49.0F,
+                                   inner_y,
                                    std::max(40.0F, card.w - 24.0F),
                                    appr.reason,
                                    type::meta,
                                    th.subtext);
+      inner_y += 18.0F;
+    }
+    if (has_preview) {
+      const bool looks_diff = appr.input_preview.find("\n+ ") != std::string::npos ||
+                              appr.input_preview.find("\n- ") != std::string::npos ||
+                              appr.input_preview.starts_with("+ ") || appr.input_preview.starts_with("- ");
+      draw_diff_or_output_block(
+          ctx, Rect{card.x + 10.0F, inner_y + 2.0F, std::max(40.0F, card.w - 20.0F), preview_h}, appr.input_preview, looks_diff);
     }
 
     constexpr float kBtnH = 26.0F;
@@ -363,77 +425,55 @@ float draw_activity_tab(UiCtx& ctx,
     cy += card_h + kSectionGap;
   }
 
-  // 2. Team progress for this conversation
-  if (team_run != nullptr && !team_run->branches.empty()) {
-    const std::string cnt = std::to_string(team_run->branches.size());
-    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Team progress", cnt, th.muted);
+  // 2. Dynamic Agent Team live execution tree (moved here from Chat timeline)
+  if (team_run != nullptr) {
+    const std::size_t spec_n = !team_run->members.empty() ? team_run->members.size() : team_run->branches.size();
+    const std::string cnt = spec_n > 0U ? std::format("{} specialists", spec_n) : std::string{};
+    draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Agent team", cnt, th.muted);
     cy += kSectionHeaderH + kSectionHeaderGap;
 
-    constexpr float kRowH = 44.0F;
-    const float card_h = 8.0F + static_cast<float>(team_run->branches.size()) * kRowH;
-    const Rect card{x, cy, content_w, card_h};
-    draw_inspector_card(ctx, card);
-
-    float ry = card.y + 4.0F;
-    for (const ParallelRunBranch& br : team_run->branches) {
-      const Rect row{card.x + 6.0F, ry, std::max(40.0F, card.w - 12.0F), kRowH};
-      draw_avatar_companion(
-          ctx,
-          row.x + 14.0F,
-          row.center_y(),
-          20.0F,
-          br.agent,
-          br.status == RunStepStatus::running
-              ? CompanionMood::working
-              : (br.status == RunStepStatus::waiting_approval ? CompanionMood::guarding : CompanionMood::idle),
-          cbs.animate_companions && br.status == RunStepStatus::running);
-
-      Color badge_bg = th.fill(1.1F);
-      Color badge_fg = th.muted;
-      std::string_view badge_lbl = "Queued";
-      switch (br.status) {
-        case RunStepStatus::done:
-          badge_bg = th.green_soft;
-          badge_fg = th.green;
-          badge_lbl = "Done";
+    // Compact run selector pills when this chat has multiple team runs
+    if (chat_runs.size() > 1U) {
+      float rx = x;
+      for (std::size_t ri = 0U; ri < chat_runs.size() && ri < 4U; ++ri) {
+        const ParallelRunView* candidate = chat_runs[ri];
+        const bool sel = (candidate == team_run);
+        const std::string lbl = candidate->title.empty() ? std::format("Run {}", ri + 1U) : candidate->title;
+        const float pw = std::min(120.0F, std::ceil(ctx.atlas.measure_text(lbl, type::meta, FontStyle::medium) + 16.0F));
+        if (rx + pw > x + content_w) {
           break;
-        case RunStepStatus::running:
-        case RunStepStatus::retrying:
-          badge_bg = th.blue_soft;
-          badge_fg = th.blue;
-          badge_lbl = "Working";
-          break;
-        case RunStepStatus::waiting_approval:
-          badge_bg = th.amber_soft;
-          badge_fg = th.amber;
-          badge_lbl = "Waiting";
-          break;
-        case RunStepStatus::failed:
-          badge_bg = th.red_soft;
-          badge_fg = th.red;
-          badge_lbl = "Failed";
-          break;
-        case RunStepStatus::pending:
-          break;
+        }
+        const Rect pill{rx, cy, pw, 22.0F};
+        ctx.dl.pill(pill, sel ? th.accent_soft : th.panel);
+        ctx.atlas.draw_text_centered_y(ctx.dl,
+                                       pill.x + 8.0F,
+                                       pill.y,
+                                       pill.h,
+                                       lbl,
+                                       type::meta,
+                                       sel ? th.accent : th.subtext,
+                                       sel ? FontStyle::semibold : FontStyle::medium,
+                                       std::max(24.0F, pill.w - 16.0F),
+                                       true);
+        ctx.add_hit(pill, [&state, id = candidate->id]() { state.selected_team_run_id = id; }, CursorKind::pointer);
+        rx += pw + 6.0F;
       }
-      const float bw = ctx.atlas.measure_text(badge_lbl, type::meta, FontStyle::medium) + 12.0F;
-      draw_badge(ctx, row.x + row.w - bw - 4.0F, row.y + 5.0F, badge_lbl, badge_bg, badge_fg, type::meta);
-
-      const float tx = row.x + 30.0F;
-      const float tw = std::max(32.0F, row.w - 38.0F - bw);
-      ctx.atlas.draw_text_ellipsis(ctx.dl, tx, row.y + 6.0F, tw, br.title, type::label, th.text, FontStyle::semibold);
-      if (!br.summary.empty()) {
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                     tx,
-                                     row.y + 23.0F,
-                                     std::max(32.0F, row.w - 36.0F),
-                                     br.summary,
-                                     type::meta,
-                                     th.muted);
-      }
-      ry += kRowH;
+      cy += 28.0F;
     }
-    cy += card_h + kSectionGap;
+
+    const std::string ui_key = !team_run->id.empty() ? team_run->id : team_run->title;
+    ParallelRunUiState& ui_state = state.team_run_ui[ui_key];
+    step_parallel_run_ui(ui_state, *team_run, ctx.dt_sec);
+    const bool live_phase =
+        (team_run->phase == "planning" || team_run->phase == "working" || team_run->phase == "writing");
+    if (ui_state.replay_active || live_phase) {
+      ctx.request_frame(FrameDemand::active);
+    }
+
+    const float tree_h = measure_parallel_run_card(ctx.atlas, *team_run, ui_state, content_w, ctx.motion);
+    const float rendered_h = render_parallel_run_card(
+        ctx, intents, *team_run, ui_state, Rect{x, cy, content_w, tree_h}, cbs.animate_companions);
+    cy += rendered_h + kSectionGap;
   }
 
   // 3. Tools run in this conversation (click to expand diff / output inline)
@@ -871,12 +911,13 @@ float draw_context_tab(UiCtx& ctx,
 }
 
 // ---------------------------------------------------------------------------
-// Tab 2: Members (Participants of THIS Conversation Only)
+// Tab 2: Members (Lead Personal Agent + Dynamic Team Specialists in THIS chat)
 // ---------------------------------------------------------------------------
 
 float draw_members_tab(UiCtx& ctx,
-                       IntentQueue& intents,
+                       IntentQueue& /*intents*/,
                        const AgentSnapshot& snap,
+                       const InspectorViewState& state,
                        const InspectorCallbacks& cbs,
                        float x,
                        float start_y,
@@ -884,151 +925,227 @@ float draw_members_tab(UiCtx& ctx,
   const Theme& th = ctx.theme;
   float cy = start_y;
 
-  const ConversationSummary* active_conv = find_active_conversation(snap);
-  std::vector<CompanionId> member_ids;
-  if (active_conv != nullptr && !active_conv->members.empty()) {
-    member_ids = active_conv->members;
-  } else if (active_conv != nullptr && active_conv->avatar_companion.has_value()) {
-    member_ids.push_back(*active_conv->avatar_companion);
-  } else {
-    member_ids.push_back(snap.lead_companion);
-  }
-
-  std::vector<const AgentMemberState*> participants;
-  participants.reserve(member_ids.size());
-  for (const CompanionId cid : member_ids) {
-    for (const auto& a : snap.agents) {
-      if (a.id == cid) {
-        participants.push_back(&a);
-        break;
-      }
-    }
-  }
-
-  const std::string cnt = std::to_string(participants.size());
-  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "In this chat", cnt, th.muted);
+  // 1. Lead Personal Agent
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Personal agent", "", th.muted);
   cy += kSectionHeaderH + kSectionHeaderGap;
 
-  constexpr float kRowH = 54.0F;
-  const Rect card{x, cy, content_w, 8.0F + std::max<std::size_t>(1U, participants.size()) * kRowH};
-  draw_inspector_card(ctx, card);
+  const AgentMemberState* lead = nullptr;
+  for (const auto& a : snap.agents) {
+    if (a.id == snap.lead_companion) {
+      lead = &a;
+      break;
+    }
+  }
+  if (lead == nullptr && !snap.agents.empty()) {
+    lead = &snap.agents.front();
+  }
 
-  if (participants.empty()) {
-    ctx.atlas
-        .draw_text_centered_y(ctx.dl, card.x + 12.0F, card.y, card.h, "No members assigned", type::label, th.muted);
+  constexpr float kLeadRowH = 56.0F;
+  const Rect lead_card{x, cy, content_w, kLeadRowH + 8.0F};
+  draw_inspector_card(ctx, lead_card);
+  {
+    const Rect row{lead_card.x + 6.0F, lead_card.y + 4.0F, std::max(40.0F, lead_card.w - 12.0F), kLeadRowH};
+    const bool hov = ctx.is_hovered(row);
+    const float hov_t = ctx.smooth(widget_id("insp.mem.lead"), hov ? 1.0F : 0.0F, 20.0F);
+    const Color row_bg = lerp_color(th.panel, th.hover, hov_t * 0.72F);
+    if (hov_t > 0.005F) {
+      ctx.dl.rect(row, 8.0F, row_bg);
+    }
+
+    const MascotAppearance l_app = lead_appearance(snap);
+    const std::string l_name = lead_display_name(snap);
+    const AgentOnlineStatus l_status = lead != nullptr ? lead->status : AgentOnlineStatus::online;
+    const bool show_dot = (l_status == AgentOnlineStatus::working || l_status == AgentOnlineStatus::waiting);
+    draw_avatar_mascot(ctx,
+                       row.x + 20.0F,
+                       row.center_y(),
+                       30.0F,
+                       l_app,
+                       mood_for_status(l_status),
+                       cbs.animate_companions || show_dot,
+                       0.0F,
+                       show_dot,
+                       l_status,
+                       row_bg);
+
+    float right_limit = row.x + row.w - 8.0F;
+    const std::string model = compact_model_label(lead != nullptr ? lead->assigned_model : snap.model_name);
+    const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::regular);
+    ctx.atlas.draw_text_centered_y(
+        ctx.dl, right_limit - mw, row.y + 8.0F, 18.0F, model, type::meta, th.muted, FontStyle::regular);
+
+    const std::string_view st_lbl = l_status == AgentOnlineStatus::working
+                                        ? "Working"
+                                        : (l_status == AgentOnlineStatus::waiting ? "Waiting" : "Ready");
+    const Color st_col = l_status == AgentOnlineStatus::working
+                             ? th.blue
+                             : (l_status == AgentOnlineStatus::waiting ? th.amber : th.muted);
+    const float sw = ctx.atlas.measure_text(st_lbl, type::meta, FontStyle::medium);
+    ctx.atlas.draw_text_centered_y(
+        ctx.dl, right_limit - sw, row.y + 29.0F, 16.0F, st_lbl, type::meta, st_col, FontStyle::medium);
+    right_limit -= std::max(mw, sw) + 8.0F;
+
+    const float tx = row.x + 42.0F;
+    const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+                                                        tx,
+                                                        row.y + 8.0F,
+                                                        18.0F,
+                                                        l_name,
+                                                        type::ui,
+                                                        th.text,
+                                                        FontStyle::semibold,
+                                                        std::max(32.0F, right_limit - tx - 40.0F),
+                                                        true);
+    draw_badge(ctx, tx + name_w + 6.0F, row.y + 8.0F, "Lead", th.accent_soft, th.accent, type::meta);
+    const std::string_view sub = (lead != nullptr && !lead->role_title.empty()) ? std::string_view{lead->role_title}
+                                                                                : std::string_view{"Personal Agent"};
+    ctx.atlas.draw_text_centered_y(ctx.dl,
+                                   tx,
+                                   row.y + 29.0F,
+                                   16.0F,
+                                   sub,
+                                   type::meta,
+                                   th.muted,
+                                   FontStyle::regular,
+                                   std::max(32.0F, right_limit - tx),
+                                   true);
+
+    if (cbs.on_open_agents_view) {
+      ctx.add_hit(row, cbs.on_open_agents_view, CursorKind::pointer);
+    }
+  }
+  cy += lead_card.h + kSectionGap;
+
+  // 2. Dynamic Team Specialists spawned in this conversation
+  const ParallelRunView* team_run = select_inspected_team_run(snap, state);
+  const std::vector<DynamicTeamMember>* members =
+      (team_run != nullptr && !team_run->members.empty()) ? &team_run->members : nullptr;
+
+  const std::string team_cnt = members != nullptr ? std::to_string(members->size()) : std::string{};
+  draw_section_heading(ctx, Rect{x, cy, content_w, kSectionHeaderH}, "Dynamic team", team_cnt, th.muted);
+  cy += kSectionHeaderH + kSectionHeaderGap;
+
+  if (members == nullptr) {
+    const Rect empty_card{x, cy, content_w, 64.0F};
+    draw_inspector_card(ctx, empty_card);
+    ctx.atlas.draw_wrapped(ctx.dl,
+                           empty_card.x + 12.0F,
+                           empty_card.y + 12.0F,
+                           "No specialist team active in this chat. Your personal agent creates specialists on demand when parallel work helps.",
+                           type::meta,
+                           th.muted,
+                           std::max(40.0F, empty_card.w - 24.0F),
+                           FontStyle::regular);
+    cy += empty_card.h + 12.0F;
   } else {
-    float ry = card.y + 4.0F;
-    for (std::size_t i = 0U; i < participants.size(); ++i) {
-      const AgentMemberState& a = *participants[i];
-      const Rect row{card.x + 6.0F, ry, std::max(40.0F, card.w - 12.0F), kRowH};
-      const bool is_lead = (a.id == snap.lead_companion);
-      const bool hov = ctx.is_hovered(row);
-      const float hov_t =
-          ctx.smooth(widget_id("insp.mem.row", static_cast<std::uint64_t>(a.id)), hov ? 1.0F : 0.0F, 20.0F);
-      const Color row_bg = lerp_color(th.panel, th.hover, hov_t * 0.72F);
-      if (hov_t > 0.005F) {
-        ctx.dl.rect(row, 8.0F, row_bg);
-      }
+    for (std::size_t mi = 0U; mi < members->size(); ++mi) {
+      const DynamicTeamMember& m = (*members)[mi];
+      const float inner_w = std::max(60.0F, content_w - 24.0F);
+      const bool has_instr = !m.instructions.empty();
+      const float instr_h =
+          has_instr ? std::min(ctx.atlas.measure_wrapped(m.instructions, type::meta, inner_w, FontStyle::regular).height, 34.0F)
+                    : 0.0F;
+      const bool has_tools = !m.tools.empty();
+      const float card_h = 52.0F + (has_instr ? (instr_h + 8.0F) : 0.0F) + (has_tools ? 26.0F : 0.0F) + 8.0F;
+      const Rect mcard{x, cy, content_w, card_h};
+      draw_inspector_card(ctx, mcard);
 
-      const bool show_dot = (a.status == AgentOnlineStatus::working || a.status == AgentOnlineStatus::waiting);
-      draw_avatar_companion(ctx,
-                            row.x + 20.0F,
-                            row.center_y(),
-                            28.0F,
-                            a.id,
-                            mood_for_status(a.status),
-                            cbs.animate_companions || show_dot,
-                            0.0F,
-                            show_dot,
-                            a.status,
-                            row_bg);
+      const bool is_live = (m.status == RunStepStatus::running || m.status == RunStepStatus::retrying);
+      const bool is_wait = (m.status == RunStepStatus::waiting_approval);
+      const CompanionMood mood = is_live ? CompanionMood::working
+                                         : (is_wait ? CompanionMood::guarding : CompanionMood::idle);
+      draw_avatar_mascot(ctx,
+                         mcard.x + 24.0F,
+                         mcard.y + 26.0F,
+                         28.0F,
+                         m.appearance,
+                         mood,
+                         cbs.animate_companions && is_live,
+                         0.0F,
+                         false,
+                         AgentOnlineStatus::online,
+                         std::nullopt,
+                         static_cast<std::uint32_t>(widget_id(m.name)));
 
-      float right_limit = row.x + row.w - 8.0F;
-      if (!is_lead && hov) {
-        constexpr float kBtnW = 58.0F;
-        const Rect lead_btn{right_limit - kBtnW, row.center_y() - 12.0F, kBtnW, 24.0F};
-        const bool bhov = ctx.is_hovered(lead_btn);
-        ctx.dl.pill(lead_btn, bhov ? th.accent_soft : th.surface);
-        const float lw = ctx.atlas.measure_text("Set lead", type::meta, FontStyle::medium);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       lead_btn.x + (lead_btn.w - lw) * 0.5F,
-                                       lead_btn.y,
-                                       lead_btn.h,
-                                       "Set lead",
-                                       type::meta,
-                                       bhov ? th.accent : th.text,
-                                       FontStyle::medium);
-        ctx.add_hit(
-            lead_btn,
-            [&intents, id = a.id]() { intents.push(SetLeadCompanionIntent{.companion = id, .announce = true}); },
-            CursorKind::pointer);
-        right_limit = lead_btn.x - 6.0F;
-      } else {
-        const std::string model = compact_model_label(a.assigned_model);
-        const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::regular);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       right_limit - mw,
-                                       row.y + 8.0F,
-                                       18.0F,
-                                       model,
-                                       type::meta,
-                                       th.muted,
-                                       FontStyle::regular);
-        const std::string_view st_lbl = a.status == AgentOnlineStatus::working
-                                            ? "Working"
-                                            : (a.status == AgentOnlineStatus::waiting ? "Waiting" : "Ready");
-        const Color st_col = a.status == AgentOnlineStatus::working
-                                 ? th.blue
-                                 : (a.status == AgentOnlineStatus::waiting ? th.amber : th.muted);
-        const float sw = ctx.atlas.measure_text(st_lbl, type::meta, FontStyle::medium);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
-                                       right_limit - sw,
-                                       row.y + 28.0F,
-                                       16.0F,
-                                       st_lbl,
-                                       type::meta,
-                                       st_col,
-                                       FontStyle::medium);
-        right_limit -= std::max(mw, sw) + 8.0F;
+      Color badge_bg = th.fill(1.1F);
+      Color badge_fg = th.muted;
+      std::string_view badge_lbl = "Queued";
+      switch (m.status) {
+        case RunStepStatus::done:
+          badge_bg = th.green_soft;
+          badge_fg = th.green;
+          badge_lbl = "Done";
+          break;
+        case RunStepStatus::running:
+        case RunStepStatus::retrying:
+          badge_bg = th.blue_soft;
+          badge_fg = th.blue;
+          badge_lbl = "Working";
+          break;
+        case RunStepStatus::waiting_approval:
+          badge_bg = th.amber_soft;
+          badge_fg = th.amber;
+          badge_lbl = "Waiting";
+          break;
+        case RunStepStatus::failed:
+          badge_bg = th.red_soft;
+          badge_fg = th.red;
+          badge_lbl = "Failed";
+          break;
+        case RunStepStatus::pending:
+          break;
       }
+      const float bw = ctx.atlas.measure_text(badge_lbl, type::meta, FontStyle::medium) + 12.0F;
+      draw_badge(ctx, mcard.right() - bw - 10.0F, mcard.y + 10.0F, badge_lbl, badge_bg, badge_fg, type::meta);
 
-      const float tx = row.x + 42.0F;
-      const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                          tx,
-                                                          row.y + 8.0F,
-                                                          18.0F,
-                                                          a.name,
-                                                          type::ui,
-                                                          th.text,
-                                                          FontStyle::semibold,
-                                                          std::max(32.0F, right_limit - tx - (is_lead ? 38.0F : 0.0F)),
-                                                          true);
-      if (is_lead) {
-        draw_badge(ctx, tx + name_w + 6.0F, row.y + 8.0F, "Lead", th.accent_soft, th.accent, type::meta);
-      }
-      const std::string_view sub =
-          !a.role_title.empty() ? std::string_view{a.role_title} : std::string_view{companion_profile(a.id).role_title};
+      const float tx = mcard.x + 44.0F;
+      const float tw = std::max(36.0F, mcard.right() - bw - 16.0F - tx);
+      ctx.atlas.draw_text_centered_y(
+          ctx.dl, tx, mcard.y + 9.0F, 18.0F, m.name, type::ui, th.text, FontStyle::semibold, tw, true);
+      const std::string sub = !m.role.empty()
+                                  ? m.role
+                                  : std::format("{} · {}",
+                                                avatar_style_label(m.appearance.shape),
+                                                mascot_behavior_label(m.appearance.behavior));
       ctx.atlas.draw_text_centered_y(ctx.dl,
                                      tx,
-                                     row.y + 28.0F,
+                                     mcard.y + 28.0F,
                                      16.0F,
                                      sub,
                                      type::meta,
                                      th.muted,
                                      FontStyle::regular,
-                                     std::max(32.0F, right_limit - tx),
+                                     std::max(36.0F, mcard.right() - 12.0F - tx),
                                      true);
 
-      if (cbs.on_select_agent_dm) {
-        ctx.add_hit(
-            Rect{row.x, row.y, std::max(24.0F, right_limit - row.x), row.h},
-            [cb = cbs.on_select_agent_dm, id = a.id]() { cb(id); },
-            CursorKind::pointer);
+      float body_y = mcard.y + 52.0F;
+      if (has_instr) {
+        ctx.push_clip(Rect{mcard.x + 12.0F, body_y, inner_w, instr_h + 2.0F});
+        ctx.atlas.draw_wrapped(
+            ctx.dl, mcard.x + 12.0F, body_y, m.instructions, type::meta, th.subtext, inner_w, FontStyle::regular);
+        ctx.pop_clip();
+        body_y += instr_h + 8.0F;
       }
-      ry += kRowH;
+      if (has_tools) {
+        float chip_x = mcard.x + 12.0F;
+        const float max_cx = mcard.right() - 12.0F;
+        for (const auto& tool : m.tools) {
+          const float cw = std::ceil(ctx.atlas.measure_text(tool, type::meta, FontStyle::mono) + 12.0F);
+          if (chip_x + cw > max_cx) {
+            break;
+          }
+          const Rect chip{chip_x, body_y, cw, 19.0F};
+          ctx.dl.rect(chip, 5.0F, th.surface);
+          ctx.atlas.draw_text_centered_y(
+              ctx.dl, chip.x + 6.0F, chip.y, chip.h, tool, type::meta, th.subtext, FontStyle::mono);
+          chip_x += cw + 5.0F;
+        }
+      }
+
+      cy += mcard.h + 8.0F;
     }
+    cy += 4.0F;
   }
-  cy += card.h + 12.0F;
 
   if (cbs.on_open_agents_view) {
     const Rect foot{x, cy, content_w, 30.0F};
@@ -1037,7 +1154,7 @@ float draw_members_tab(UiCtx& ctx,
     if (ht > 0.005F) {
       ctx.dl.rect(foot, 8.0F, th.hover.with_alpha(ht * 0.72F));
     }
-    constexpr std::string_view kLbl = "Manage all companions →";
+    constexpr std::string_view kLbl = "Customize personal agent →";
     const float lw = ctx.atlas.measure_text(kLbl, type::label, FontStyle::medium);
     ctx.atlas.draw_text_centered_y(ctx.dl,
                                    foot.x + (foot.w - lw) * 0.5F,
@@ -1145,7 +1262,7 @@ void render_inspector_view(UiCtx& ctx,
   } else if (tab_idx == 1) {
     content_h = draw_context_tab(ctx, snap, state, cbs, content_x, start_y, content_w);
   } else {
-    content_h = draw_members_tab(ctx, intents, snap, cbs, content_x, start_y, content_w);
+    content_h = draw_members_tab(ctx, intents, snap, state, cbs, content_x, start_y, content_w);
   }
 
   ctx.dl.set_opacity(prev_op);

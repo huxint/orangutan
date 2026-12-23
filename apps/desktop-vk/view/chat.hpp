@@ -16,7 +16,6 @@
 #include "ui/stream_reveal.hpp"
 #include "ui/text_editor.hpp"
 #include "ui/widgets.hpp"
-#include "view/parallel_run.hpp"
 
 namespace orangutan::vkui {
 
@@ -45,22 +44,43 @@ struct MessageRender {
   md::DocInteractionState doc_state{};
 };
 
+/// Stable widget focus ID for the attach-file search popover input.
+inline constexpr std::uint64_t kChatAttachSearchFocusId = widget_id("chat.attach.search");
+
+/// Per-conversation draft state preserved across conversation switches.
+struct ConversationDraft {
+  std::string text{};
+  std::vector<std::string> attached_files{};
+  std::string replying_to_sender{};
+  std::string replying_to_text{};
+};
+
+/// Saved vertical scroll position for a conversation timeline.
+struct SavedScrollPos {
+  float scroll_y{0.0F};
+  bool pinned_to_bottom{true};
+};
+
 /// Persistent view state for the main conversation timeline and composer.
 struct ChatViewState {
   ScrollState scroll{.pinned_to_bottom = true};
   TextEditor composer{false};
   TextEditor search_editor{true};
+  TextEditor attach_search_editor{true};
   bool search_open{false};
   std::string replying_to_sender{};
   std::string replying_to_text{};
   std::vector<std::string> attached_files{};
+  std::unordered_map<std::string, ConversationDraft> drafts{};
+  std::unordered_map<std::string, SavedScrollPos> saved_scrolls{};
   std::unordered_set<std::string> saved_memory_msgs{};
   std::unordered_set<std::string> expanded_exchanges{};
-  std::unordered_map<std::string, ParallelRunUiState> parallel_runs{};
   std::unordered_map<std::string, MessageRender> msg_cache{};
   bool quick_prompt_menu_open{false};
   int quick_menu_tab{0};
   bool model_menu_open{false};
+  bool approval_preview_expanded{false};
+  int autocomplete_idx{0};
   bool inspector_open{true};
   bool reduce_motion{false};
   float last_col_w{0.0F};
@@ -69,7 +89,7 @@ struct ChatViewState {
   float scroll_anchor_rel_y{0.0F};
   float scroll_anchor_ratio{0.0F};
   bool scroll_anchor_by_ratio{false};
-  std::array<float, 6> pet_bounces{};
+  std::array<float, kMascotShapeCount> pet_bounces{};
 
   /// Return the active Markdown table filter TextEditor matching focus_id across cached messages, or nullptr.
   [[nodiscard]] TextEditor* active_filter_editor(std::uint64_t focus_id) noexcept;
@@ -79,12 +99,15 @@ struct ChatViewState {
 struct ChatCallbacks {
   std::function<void()> on_toggle_sidebar{};
   std::function<void()> on_toggle_inspector{};
+  std::function<void(const std::string& run_id)> on_inspect_team_run{};
   std::function<void(CompanionId)> on_open_agent{};
   std::function<void(std::uint64_t focus_id)> on_set_focus{};
   std::function<void(std::string_view highlight_id)> on_open_model_settings{};
+  std::function<void(std::string_view slash_cmd)> on_run_slash_command{};
   bool show_sidebar_toggle{false};
   bool sidebar_open{true};
   bool inspector_open{true};
+  bool has_active_team{false};
   bool animate_companions{true};
   bool code_line_numbers{true};
   bool collapse_long_code{true};

@@ -167,149 +167,89 @@ void AgentBridge::seed_showcase_state() {
       StorageFileInfo{.label = "Desktop Preferences", .filename = "desktop-preferences.json", .path = impl_->state.state_dir + "/desktop-preferences.json", .size_bytes = 412U, .exists = true},
   };
 
-  // 1. Multi-agent Conversations: Pinned Rooms, Employee DMs, and Channels
+  // 1. Dynamic Conversations (Lead Agent Oran + on-demand Agent Teams, no hardcoded fixed squad)
   impl_->state.conversations = {
       ConversationSummary{
           .id = cid,
           .title = "Orangutan Desktop",
           .kind = ConversationKind::pinned,
-          .subtitle = "4 members",
+          .subtitle = "Oran · 3 specialists",
           .avatar_companion = CompanionId::oran,
-          .preview_text = "Fern: Vulkan SDF shaders & Intelligent UI landed",
+          .preview_text = "Agent team: Vulkan SDF audit & test suites ready",
           .time_label = "03:47 PM",
           .unread_count = 0U,
-          .members = {CompanionId::oran, CompanionId::scout, CompanionId::fern, CompanionId::pebble},
+          .members = {CompanionId::oran},
           .pinned = true,
       },
       ConversationSummary{
           .id = "room-iui",
           .title = "Intelligent UI Lab",
           .kind = ConversationKind::pinned,
-          .subtitle = "4 members",
-          .avatar_companion = CompanionId::fern,
-          .preview_text = "Fern: Metrics, charts, tabs, steps, cards & actions",
+          .subtitle = "Oran",
+          .avatar_companion = CompanionId::oran,
+          .preview_text = "Oran: Metrics, charts, tabs, steps, cards & actions",
           .time_label = "03:52 PM",
           .unread_count = 0U,
-          .members = {CompanionId::oran, CompanionId::fern, CompanionId::scout, CompanionId::moss},
+          .members = {CompanionId::oran},
           .pinned = true,
       },
       ConversationSummary{
           .id = "room-release",
-          .title = "v2.0 Release Room",
+          .title = "v2.0 Release Check",
           .kind = ConversationKind::pinned,
-          .subtitle = "6 members",
-          .avatar_companion = CompanionId::pip,
-          .preview_text = "Pip: 16/16 C++26 test suites green · tag ready",
-          .time_label = "Fri",
-          .unread_count = 0U,
-          .members = {CompanionId::oran,
-                      CompanionId::scout,
-                      CompanionId::moss,
-                      CompanionId::fern,
-                      CompanionId::pebble,
-                      CompanionId::pip},
-          .pinned = true,
-      },
-      ConversationSummary{
-          .id = "dm-oran",
-          .title = "Oran · 小橙",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "Lead Architect & Orchestrator",
+          .subtitle = "Oran",
           .avatar_companion = CompanionId::oran,
-          .preview_text = "Oran: 已拆解 4 条并行子任务推进中",
-          .time_label = "03:47 PM",
+          .preview_text = "Oran: 16/16 C++26 test suites green · tag ready",
+          .time_label = "Fri",
           .unread_count = 0U,
           .members = {CompanionId::oran},
-      },
-      ConversationSummary{
-          .id = "dm-fern",
-          .title = "Fern · 小蕨",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "C++26 & Vulkan Implementation",
-          .avatar_companion = CompanionId::fern,
-          .preview_text = "Fern: 两个 PR 就绪：hatched SDF 与流式 Markdown",
-          .time_label = "03:23 AM",
-          .unread_count = 0U,
-          .members = {CompanionId::fern},
-      },
-      ConversationSummary{
-          .id = "dm-scout",
-          .title = "Scout · 阿探",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "Codebase Researcher & Profiler",
-          .avatar_companion = CompanionId::scout,
-          .preview_text = "Scout: Vulkan validation 0 errors · cache 99.7%",
-          .time_label = "09:13 AM",
-          .unread_count = 2U,
-          .members = {CompanionId::scout},
-      },
-      ConversationSummary{
-          .id = "dm-moss",
-          .title = "Moss · 小苔",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "Memory & Handbook Curator",
-          .avatar_companion = CompanionId::moss,
-          .preview_text = "Moss: SQLite FTS5 已沉淀 6 条团队长期约定",
-          .time_label = "Fri",
-          .unread_count = 0U,
-          .members = {CompanionId::moss},
-      },
-      ConversationSummary{
-          .id = "dm-pebble",
-          .title = "Pebble · 石墩",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "Security & Approval Guardian",
-          .avatar_companion = CompanionId::pebble,
-          .preview_text = "Pebble: 等待你确认写入 RELEASE_CHECKLIST.md",
-          .time_label = "Thu",
-          .unread_count = 1U,
-          .members = {CompanionId::pebble},
-      },
-      ConversationSummary{
-          .id = "dm-pip",
-          .title = "Pip · 啾啾",
-          .kind = ConversationKind::employee_dm,
-          .subtitle = "Routines & Release Cadence",
-          .avatar_companion = CompanionId::pip,
-          .preview_text = "Pip: 每晚 CI 汇总与 PR 合并触发器已开启",
-          .time_label = "Sun",
-          .unread_count = 0U,
-          .members = {CompanionId::pip},
+          .pinned = true,
       },
       ConversationSummary{
           .id = "ch-ci-ops",
           .title = "#ci-credit-keeper",
           .kind = ConversationKind::channel,
-          .subtitle = "2 members",
-          .avatar_companion = CompanionId::scout,
-          .preview_text = "Scout: CI 重复任务削减 40%，月省约 $70",
+          .subtitle = "Oran",
+          .avatar_companion = CompanionId::oran,
+          .preview_text = "Oran: CI duplicate jobs trimmed 40%, saving ~$70/mo",
           .time_label = "Dec 10",
           .unread_count = 0U,
-          .members = {CompanionId::scout, CompanionId::pip},
+          .members = {CompanionId::oran},
       },
       ConversationSummary{
           .id = "ch-vk-perf",
           .title = "#vulkan-rendering",
           .kind = ConversationKind::channel,
-          .subtitle = "3 members",
-          .avatar_companion = CompanionId::fern,
-          .preview_text = "Fern: SSBO 65536 实例压测帧耗时 1.4ms",
+          .subtitle = "Oran",
+          .avatar_companion = CompanionId::oran,
+          .preview_text = "Oran: SSBO 65536-instance frame time 1.4ms",
           .time_label = "Dec 9",
           .unread_count = 0U,
-          .members = {CompanionId::oran, CompanionId::fern, CompanionId::scout},
+          .members = {CompanionId::oran},
       },
   };
 
-  // Pending Pebble approval gate is initialized first so the inline parallel run branch stays synced.
+  // Pending dynamic specialist approval gate synced to the Inspector Agent Team tree.
   impl_->state.pending_approval = PendingApprovalView{
       .id = "appr-demo",
       .action_name = "FileWrite",
       .target = "RELEASE_CHECKLIST.md",
-      .reason = "小蕨请求将整理好的发布清单写入当前工作区",
+      .reason = "release-guard requested writing the release checklist into the workspace",
+      .input_preview = "RELEASE_CHECKLIST.md\n"
+                       "+ # Orangutan Desktop v2.0 Release Checklist\n"
+                       "+ - [x] Vulkan 1.0 validation: 0 errors across Light/Dark/Compact\n"
+                       "+ - [x] C++26 test suites: 16/16 targets passing\n"
+                       "+ - [x] Dynamic Agent Teams & Right Inspector tree verified",
       .requester = CompanionId::pebble,
+      .requester_name = "release-guard",
+      .requester_appearance = MascotAppearance{.shape = CompanionId::pebble,
+                                               .palette = MascotPalette::coral,
+                                               .accessory = MascotAccessory::halo,
+                                               .behavior = MascotBehavior::alert},
       .conversation_id = cid,
   };
-  impl_->state.waiting_agent_banner = "Pebble is waiting for an answer";
+  impl_->state.pending_approvals = {*impl_->state.pending_approval};
+  impl_->state.waiting_agent_banner = "release-guard is waiting for approval";
 
   // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Unified Non-Merged
   //    Invocations: Audit, A -> B Peer Messages, Routine Trigger, and Live Parallel Run Tree)
@@ -548,6 +488,10 @@ void AgentBridge::seed_showcase_state() {
   };
 
   impl_->state.messages = desktop_timeline;
+  if (!desktop_timeline.empty() && desktop_timeline.back().parallel_run.has_value()) {
+    impl_->conv_team_runs[cid] = *desktop_timeline.back().parallel_run;
+    impl_->state.active_team_run = *desktop_timeline.back().parallel_run;
+  }
   impl_->conv_messages[cid] = std::move(desktop_timeline);
 
   // Dedicated Intelligent UI Lab room exercising all 6 explicit blocks and every implicit upgrade.
@@ -1065,23 +1009,15 @@ void AgentBridge::seed_showcase_state() {
                    .completed = true},
   };
 
-  // 7. Token Usage & Cost Analytics (24h, 7d, 30d with hatched coding threads) + synced AgentMemberState
+  // 7. Token Usage & Cost Analytics (24h, 7d, 30d with hatched coding threads) + Lead Agent + Dynamic Team roster
   impl_->usage_records = bridge_detail::generate_showcase_usage_events(ts);
-  impl_->state.agents = bridge_detail::default_agent_members({});
-  for (auto& a : impl_->state.agents) {
-    if (a.id == CompanionId::fern) {
-      a.status = AgentOnlineStatus::working;
-      a.current_task = "Implementing Vulkan SDF hatched bars (#36)";
-    } else if (a.id == CompanionId::pebble) {
-      a.status = AgentOnlineStatus::waiting;
-      a.current_task = "Waiting approval: FileWrite(RELEASE_CHECKLIST.md)";
-    } else if (a.id == CompanionId::oran) {
-      a.current_task = "Coordinating Desktop v2.0 release";
-    } else if (a.id == CompanionId::scout) {
-      a.current_task = "Auditing prompt cache (99.7%) & CI spend";
-    }
+  impl_->state.agents = bridge_detail::default_agent_members("claude-opus-4-6");
+  if (!impl_->state.agents.empty()) {
+    impl_->state.agents.front().status = AgentOnlineStatus::waiting;
+    impl_->state.agents.front().current_task = "Coordinating 3 dynamic specialists · 1 approval pending";
   }
   impl_->rebuild_usage_locked(ts);
+  impl_->rebuild_recent_team_members_locked();
 
   // 8. Computer Telemetry (Recent Tool Executions) & Live Workspace Files
   impl_->state.computer.total_tool_calls = 48U;
@@ -1189,7 +1125,7 @@ void AgentBridge::seed_showcase_state() {
   }
 
   impl_->state.active_mood = CompanionMood::guarding;
-  impl_->state.status_line = "小队并行推进中 · 等待确认写入";
+  impl_->state.status_line = "Dynamic team active · waiting for write approval";
 }
 
 void AgentBridge::apply_showcase_stream_cut(float fraction) {

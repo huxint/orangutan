@@ -34,9 +34,19 @@ struct DesktopPreferences {
   float ui_zoom{1.00F};
   bool reduce_motion{false};
   bool animate_companions{true};
+  bool sidebar_visible{true};
   bool inspector_visible{false};
-  float sidebar_width{0.0F};    ///< 0 = default width; otherwise clamped to [190, 380].
-  float inspector_width{0.0F};  ///< 0 = default width; otherwise clamped to [248, 440].
+  float sidebar_width{0.0F};       ///< 0 = default width; otherwise clamped to [190, 380].
+  float inspector_width{0.0F};     ///< 0 = default width; otherwise clamped to [248, 440].
+  float tasks_split_ratio{0.0F};   ///< 0 = default; otherwise clamped to [0.22, 0.54].
+  float agents_left_width{0.0F};   ///< 0 = default; otherwise clamped to [188, 340].
+  float files_tree_width{0.0F};    ///< 0 = default; otherwise clamped to [190, 420].
+  float memory_left_width{0.0F};   ///< 0 = default; otherwise clamped to [220, 420].
+  std::uint32_t window_width{0U};  ///< 0 = default; otherwise clamped to [720, 7680].
+  std::uint32_t window_height{0U}; ///< 0 = default; otherwise clamped to [520, 4320].
+  bool window_maximized{false};
+  std::string last_view{};            ///< Empty = chat; otherwise "chat"|"tasks"|"routines"|"agents"|"usage"|"files"|"memory".
+  std::string last_conversation_id{}; ///< Last active conversation id restored on startup if present.
   SendKey send_key{SendKey::enter};
   StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   bool code_line_numbers{true};

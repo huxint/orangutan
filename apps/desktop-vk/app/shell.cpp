@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <ranges>
 #include <string>
@@ -35,8 +37,44 @@ constexpr std::uint64_t kSidebarSplitterId = widget_id("shell.splitter.sidebar")
 constexpr std::uint64_t kInspectorSplitterId = widget_id("shell.splitter.inspector");
 
 constexpr std::uint64_t kMemoryNewTitleFocusId = widget_id("view.memory.new_title");
+constexpr std::uint64_t kMemoryNewBodyFocusId = widget_id("view.memory.new_body");
+constexpr std::uint64_t kMemorySearchFocusId = widget_id("view.memory.search");
+constexpr std::uint64_t kFilesFilterFocusId = widget_id("view.files.filter");
 constexpr std::uint64_t kTasksNewTitleFocusId = widget_id("view.tasks.new_title");
 constexpr std::uint64_t kRoutineNewTitleFocusId = widget_id("view.routines.new_title");
+constexpr std::uint64_t kRoutineNewTriggerFocusId = widget_id("view.routines.new_trigger");
+constexpr std::uint64_t kReminderTitleFocusId = widget_id("view.routines.reminder_title");
+
+[[nodiscard]] std::string_view nav_view_slug(NavView v) noexcept {
+  switch (v) {
+    case NavView::chat:
+      return "chat";
+    case NavView::tasks:
+      return "tasks";
+    case NavView::routines:
+      return "routines";
+    case NavView::agents:
+      return "agents";
+    case NavView::usage:
+      return "usage";
+    case NavView::files:
+      return "files";
+    case NavView::memory:
+      return "memory";
+  }
+  return "chat";
+}
+
+[[nodiscard]] std::optional<NavView> parse_nav_view_slug(std::string_view slug) noexcept {
+  if (slug == "chat") return NavView::chat;
+  if (slug == "tasks") return NavView::tasks;
+  if (slug == "routines") return NavView::routines;
+  if (slug == "agents") return NavView::agents;
+  if (slug == "usage") return NavView::usage;
+  if (slug == "files") return NavView::files;
+  if (slug == "memory") return NavView::memory;
+  return std::nullopt;
+}
 
 constexpr float kMinSidebarWidth = 208.0F;
 constexpr float kMaxSidebarWidth = 360.0F;
@@ -144,6 +182,18 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
   if (prefs_.inspector_width >= kMinInspectorWidth && prefs_.inspector_width <= kMaxInspectorWidth) {
     inspector_width_ = prefs_.inspector_width;
   }
+  if (persist_preferences_) {
+    sidebar_visible_ = prefs_.sidebar_visible;
+    tasks_state_.split_ratio = std::clamp(prefs_.tasks_split_ratio, 0.24F, 0.62F);
+    agents_state_.left_width = std::clamp(prefs_.agents_left_width, 188.0F, 340.0F);
+    files_state_.tree_width = std::clamp(prefs_.files_tree_width, 180.0F, 420.0F);
+    memory_state_.left_width = std::clamp(prefs_.memory_left_width, 188.0F, 400.0F);
+    if (!cfg.explicit_view) {
+      if (const auto saved_view = parse_nav_view_slug(prefs_.last_view)) {
+        view_ = *saved_view;
+      }
+    }
+  }
   motion_.set_reduced(prefs_.reduce_motion);
   chat_state_.reduce_motion = prefs_.reduce_motion;
 
@@ -168,12 +218,15 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
     }
   }
 
-  if (!cfg.initial_conversation_id.empty()) {
+  const std::string target_conv_id = !cfg.initial_conversation_id.empty()
+                                         ? cfg.initial_conversation_id
+                                         : (persist_preferences_ ? prefs_.last_conversation_id : std::string{});
+  if (!target_conv_id.empty()) {
     const auto snap = bridge_.snapshot();
-    if (snap && !snap->busy && snap->active_conversation_id != cfg.initial_conversation_id &&
+    if (snap && snap->active_conversation_id != target_conv_id &&
         std::ranges::any_of(snap->conversations,
-                            [&](const ConversationSummary& c) { return c.id == cfg.initial_conversation_id; })) {
-      bridge_.select_conversation(cfg.initial_conversation_id);
+                            [&](const ConversationSummary& c) { return c.id == target_conv_id; })) {
+      bridge_.select_conversation(target_conv_id);
     }
   }
 
@@ -251,9 +304,18 @@ void DesktopApp::flush_preferences() {
     return;
   }
   prefs_.animate_companions = animate_companions_;
+  prefs_.sidebar_visible = sidebar_visible_;
   prefs_.inspector_visible = inspector_visible_;
   prefs_.sidebar_width = sidebar_width_;
   prefs_.inspector_width = inspector_width_;
+  prefs_.tasks_split_ratio = tasks_state_.split_ratio;
+  prefs_.agents_left_width = agents_state_.left_width;
+  prefs_.files_tree_width = files_state_.tree_width;
+  prefs_.memory_left_width = memory_state_.left_width;
+  prefs_.last_view = std::string{nav_view_slug(view_)};
+  if (const auto snap = bridge_.snapshot(); snap && !snap->active_conversation_id.empty()) {
+    prefs_.last_conversation_id = snap->active_conversation_id;
+  }
   bridge_.save_preferences(prefs_);
   prefs_dirty_ = false;
   prefs_save_timer_ = 0.0F;
@@ -261,6 +323,7 @@ void DesktopApp::flush_preferences() {
 
 void DesktopApp::set_view(NavView v) noexcept {
   sidebar_state_.account_menu_open = false;
+  context_menu_open_ = false;
   active_drawer_ = OverlayDrawer::none;
   if (view_ == v) {
     return;
@@ -271,6 +334,7 @@ void DesktopApp::set_view(NavView v) noexcept {
   const int prev_group = nav_group_for_view(view_);
   const int next_group = nav_group_for_view(v);
   view_ = v;
+  mark_prefs_dirty();
   active_drag_id_ = 0ULL;
   drag_started_during_press_ = false;
   if (prev_group != next_group) {
@@ -328,6 +392,14 @@ void DesktopApp::set_open_url_callback(std::function<void(std::string_view)> on_
   on_open_url_ = std::move(on_open_url);
 }
 
+void DesktopApp::set_primary_selection_callback(std::function<void(std::string_view)> on_set_primary) {
+  on_set_primary_selection_ = std::move(on_set_primary);
+}
+
+void DesktopApp::set_toggle_fullscreen_callback(std::function<void()> on_toggle_fullscreen) {
+  on_toggle_fullscreen_ = std::move(on_toggle_fullscreen);
+}
+
 void DesktopApp::set_focus(std::uint64_t focus_id) noexcept {
   active_focus_id_ = focus_id;
 }
@@ -338,6 +410,88 @@ void DesktopApp::show_toast(std::string text, float duration_sec) {
   }
   toast_text_ = std::move(text);
   toast_timer_ = std::max(duration_sec, 0.5F);
+  toast_action_label_.clear();
+  toast_action_cb_ = {};
+}
+
+void DesktopApp::show_action_toast(std::string text,
+                                   std::string action_label,
+                                   std::function<void()> on_action,
+                                   float duration_sec) {
+  if (text.empty()) {
+    return;
+  }
+  toast_text_ = std::move(text);
+  toast_timer_ = std::max(duration_sec, 1.5F);
+  toast_action_label_ = std::move(action_label);
+  toast_action_cb_ = [this, cb = std::move(on_action)]() mutable {
+    toast_action_label_.clear();
+    toast_action_cb_ = {};
+    if (cb) {
+      cb();
+    }
+  };
+}
+
+void DesktopApp::inspect_team_run(const std::string& run_id) {
+  sidebar_state_.account_menu_open = false;
+  context_menu_open_ = false;
+  if (view_ != NavView::chat) {
+    set_view(NavView::chat);
+  }
+  inspector_state_.active_tab = InspectorTab::coding;
+  inspector_state_.selected_team_run_id = run_id;
+  inspector_state_.scroll.scroll_to(0.0F, false);
+  if (size_class_ != WindowSizeClass::expanded) {
+    active_drawer_ = OverlayDrawer::inspector;
+    rendered_drawer_ = OverlayDrawer::inspector;
+  } else if (!inspector_visible_) {
+    inspector_visible_ = true;
+    mark_prefs_dirty();
+  }
+  chat_state_.inspector_open = inspector_effectively_open();
+}
+
+void DesktopApp::run_slash_command(std::string_view command) {
+  const std::string trimmed = trim_copy(command);
+  if (trimmed.empty()) {
+    return;
+  }
+  std::string cmd;
+  for (const char ch : trimmed) {
+    if (ch == ' ' || ch == '\t' || ch == '\n') {
+      break;
+    }
+    cmd.push_back(ascii_lower(ch));
+  }
+  if (cmd == "/new") {
+    start_new_chat();
+  } else if (cmd == "/tasks") {
+    set_view(NavView::tasks);
+  } else if (cmd == "/routines") {
+    set_view(NavView::routines);
+  } else if (cmd == "/agents") {
+    set_view(NavView::agents);
+  } else if (cmd == "/usage") {
+    set_view(NavView::usage);
+  } else if (cmd == "/library" || cmd == "/files") {
+    set_view(NavView::files);
+  } else if (cmd == "/memory") {
+    set_view(NavView::memory);
+  } else if (cmd == "/inspector") {
+    toggle_inspector();
+  } else if (cmd == "/theme") {
+    set_dark_mode(!dark_mode_);
+    show_toast(dark_mode_ ? "Dark mode" : "Light mode");
+  } else if (cmd == "/settings") {
+    open_settings(settings_state_.active_page);
+  } else if (cmd == "/clear") {
+    chat_state_.composer.clear();
+    chat_state_.attached_files.clear();
+    chat_state_.replying_to_sender.clear();
+    chat_state_.replying_to_text.clear();
+    show_toast("Cleared draft");
+  }
 }
 
 void DesktopApp::toggle_sidebar() noexcept {
@@ -631,12 +785,19 @@ void DesktopApp::dispatch(const DesktopIntent& intent) {
       .prefs = prefs_,
       .mark_prefs_dirty = [this]() { mark_prefs_dirty(); },
       .show_toast = [this](std::string msg) { show_toast(std::move(msg)); },
+      .show_action_toast =
+          [this](std::string msg, std::string act_lbl, std::function<void()> act_cb) {
+            show_action_toast(std::move(msg), std::move(act_lbl), std::move(act_cb));
+          },
       .set_view = [this](NavView v) { set_view(v); },
       .set_focus = [this](std::uint64_t fid) { set_focus(fid); },
       .converge_chat_reveals = [this]() { converge_chat_reveals(chat_state_); },
       .open_workspace_file = [this](const std::string& rel) { open_workspace_file(rel); },
   };
   dispatch_intent(intent, dctx);
+  if (std::holds_alternative<SelectConversationIntent>(intent) || std::holds_alternative<NewConversationIntent>(intent)) {
+    mark_prefs_dirty();
+  }
 }
 
 void DesktopApp::drain_intents() {
@@ -676,24 +837,8 @@ void DesktopApp::submit_new_channel() {
   if (!title.starts_with('#')) {
     title.insert(title.begin(), '#');
   }
-  constexpr std::array<CompanionId, 6U> kOrder{
-      CompanionId::oran,
-      CompanionId::scout,
-      CompanionId::moss,
-      CompanionId::fern,
-      CompanionId::pebble,
-      CompanionId::pip,
-  };
-  std::vector<CompanionId> members;
-  for (std::size_t i = 0U; i < kOrder.size(); ++i) {
-    if (sidebar_state_.new_channel_members[i]) {
-      members.push_back(kOrder[i]);
-    }
-  }
-  if (members.empty()) {
-    members = {CompanionId::oran, CompanionId::scout, CompanionId::fern};
-  }
-  dispatch(CreateChannelIntent{.title = std::move(title), .members = std::move(members)});
+  const CompanionId lead = bridge_.snapshot()->lead_companion;
+  dispatch(CreateChannelIntent{.title = std::move(title), .members = {lead}});
   sidebar_state_.new_channel_editor.clear();
   sidebar_state_.creating_channel = false;
 }
@@ -713,28 +858,31 @@ void DesktopApp::copy_latest_assistant_message() {
 }
 
 void DesktopApp::scroll_active_view_page(float pages) {
-  const float delta_px = -pages * 320.0F;
+  auto scroll_vp = [pages](ScrollState& st) {
+    const float page_px = std::max(180.0F, st.last_viewport_h > 0.5F ? st.last_viewport_h * 0.85F : 320.0F);
+    st.scroll_by(-pages * page_px);
+  };
   switch (view_) {
     case NavView::chat:
-      chat_state_.scroll.scroll_by(delta_px);
+      scroll_vp(chat_state_.scroll);
       break;
     case NavView::agents:
-      agents_state_.scroll.scroll_by(delta_px);
+      scroll_vp(agents_state_.scroll);
       break;
     case NavView::usage:
-      usage_state_.scroll.scroll_by(delta_px);
+      scroll_vp(usage_state_.scroll);
       break;
     case NavView::tasks:
-      tasks_state_.scroll.scroll_by(delta_px);
+      scroll_vp(tasks_state_.detail_scroll);
       break;
     case NavView::memory:
-      memory_state_.scroll.scroll_by(delta_px);
+      scroll_vp(memory_state_.scroll);
       break;
     case NavView::routines:
-      routines_state_.scroll.scroll_by(delta_px);
+      scroll_vp(routines_state_.scroll);
       break;
     case NavView::files:
-      files_state_.preview_scroll.scroll_by(delta_px);
+      scroll_vp(files_state_.preview_scroll);
       break;
   }
 }
@@ -751,6 +899,8 @@ void DesktopApp::on_mouse_move(float x, float y) {
 void DesktopApp::on_mouse_down(float x, float y) {
   mouse_x_ = x;
   mouse_y_ = y;
+  mouse_press_x_ = x;
+  mouse_press_y_ = y;
   mouse_down_ = true;
   pending_mouse_pressed_ = true;
   drag_started_during_press_ = false;
@@ -775,6 +925,101 @@ void DesktopApp::on_mouse_up(float x, float y) {
   pending_mouse_released_ = true;
   mouse_release_x_ = x;
   mouse_release_y_ = y;
+}
+
+void DesktopApp::on_right_click(float x, float y) {
+  mouse_x_ = x;
+  mouse_y_ = y;
+  sidebar_state_.account_menu_open = false;
+  context_menu_open_ = false;
+  context_menu_items_.clear();
+  for (const auto& target : std::views::reverse(last_context_menus_)) {
+    if (target.rect.contains(x, y) && target.build_items) {
+      auto items = target.build_items();
+      if (!items.empty()) {
+        context_menu_items_ = std::move(items);
+        context_menu_x_ = x;
+        context_menu_y_ = y;
+        context_menu_open_ = true;
+        last_frame_demand_ = FrameDemand::active;
+      }
+      break;
+    }
+  }
+}
+
+void DesktopApp::on_middle_click(float x, float y, std::string_view primary_text) {
+  mouse_x_ = x;
+  mouse_y_ = y;
+  if (primary_text.empty()) {
+    return;
+  }
+  on_paste(primary_text);
+  last_frame_demand_ = FrameDemand::active;
+}
+
+void DesktopApp::on_file_dropped(std::string_view host_path) {
+  if (host_path.empty()) {
+    return;
+  }
+  const auto snap = bridge_.snapshot();
+  if (!snap || snap->workspace_path.empty()) {
+    return;
+  }
+  std::error_code ec;
+  const auto ws_root = std::filesystem::weakly_canonical(std::filesystem::path{snap->workspace_path}, ec);
+  const auto target = std::filesystem::weakly_canonical(std::filesystem::path{host_path}, ec);
+  if (ec || std::filesystem::is_directory(target, ec)) {
+    show_toast("Drop a workspace file to attach it");
+    return;
+  }
+  const auto rel = std::filesystem::relative(target, ws_root, ec);
+  const std::string rel_str = rel.generic_string();
+  if (ec || rel_str.empty() || rel_str.starts_with("..")) {
+    show_toast("File is outside the current workspace");
+    return;
+  }
+  if (!std::ranges::contains(chat_state_.attached_files, rel_str)) {
+    if (chat_state_.attached_files.size() >= 4U) {
+      chat_state_.attached_files.erase(chat_state_.attached_files.begin());
+    }
+    chat_state_.attached_files.push_back(rel_str);
+  }
+  set_view(NavView::chat);
+  active_focus_id_ = kChatComposerFocusId;
+  show_toast(std::format("Attached {}", target.filename().string()));
+  last_frame_demand_ = FrameDemand::active;
+}
+
+void DesktopApp::on_window_geometry_changed(int width, int height, bool maximized) noexcept {
+  if (!persist_preferences_) {
+    return;
+  }
+  bool changed = false;
+  if (prefs_.window_maximized != maximized) {
+    prefs_.window_maximized = maximized;
+    changed = true;
+  }
+  if (!maximized && width >= 720 && width <= 7680 && height >= 520 && height <= 4320) {
+    const auto w = static_cast<std::uint32_t>(width);
+    const auto h = static_cast<std::uint32_t>(height);
+    if (prefs_.window_width != w || prefs_.window_height != h) {
+      prefs_.window_width = w;
+      prefs_.window_height = h;
+      changed = true;
+    }
+  }
+  if (changed) {
+    mark_prefs_dirty();
+  }
+}
+
+bool DesktopApp::consume_attention_request() noexcept {
+  if (!pending_attention_flash_) {
+    return false;
+  }
+  pending_attention_flash_ = false;
+  return true;
 }
 
 void DesktopApp::on_mouse_leave() noexcept {
@@ -843,9 +1088,38 @@ void DesktopApp::on_paste(std::string_view utf8) {
 void DesktopApp::on_key_down(const KeyEvent& ev) {
   shift_down_ = ev.shift;
 
-  // Global shortcuts: Ctrl+K, Ctrl+,, Ctrl+Shift+T, Ctrl+=/-/0
+  if (ev.code == KeyCode::f11) {
+    if (on_toggle_fullscreen_) {
+      on_toggle_fullscreen_();
+    }
+    return;
+  }
+
+  // Global shortcuts: Ctrl+K, Ctrl+,, Ctrl+Q, Ctrl+W, Ctrl+Shift+T, Ctrl+=/-/0
   if (ev.ctrl && !ev.alt && ev.code == KeyCode::character) {
     const char c = ascii_lower(ev.ch);
+    if (!ev.shift && c == 'q') {
+      if (on_window_close_) {
+        on_window_close_();
+      }
+      return;
+    }
+    if (!ev.shift && c == 'w') {
+      if (context_menu_open_) {
+        context_menu_open_ = false;
+      } else if (palette_state_.open) {
+        close_command_palette();
+      } else if (settings_open_) {
+        close_settings();
+      } else if (active_drawer_ != OverlayDrawer::none) {
+        active_drawer_ = OverlayDrawer::none;
+      } else if (view_ == NavView::chat && inspector_visible_) {
+        inspector_visible_ = false;
+        chat_state_.inspector_open = false;
+        mark_prefs_dirty();
+      }
+      return;
+    }
     if (!ev.shift && c == 'k') {
       if (palette_state_.open) {
         close_command_palette();
@@ -895,7 +1169,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       const AgentSnapshot& snap = *snap_ptr;
       const std::string q = trim_copy(palette_state_.editor.text());
       const CommandPaletteCallbacks pcbs = make_palette_callbacks();
-      std::vector<PaletteEntry> entries = build_palette_entries(snap, q, pcbs);
+      std::vector<PaletteEntry> entries = build_palette_entries(snap, q, pcbs, palette_state_.recent_ids);
       const int n = static_cast<int>(entries.size());
       if (n > 0) {
         palette_state_.selected_idx = std::clamp(palette_state_.selected_idx, 0, n - 1);
@@ -910,7 +1184,14 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           return;
         }
         if (ev.code == KeyCode::enter) {
-          std::function<void()> act = std::move(entries[static_cast<std::size_t>(palette_state_.selected_idx)].action);
+          auto& chosen = entries[static_cast<std::size_t>(palette_state_.selected_idx)];
+          std::string eid = chosen.id;
+          std::function<void()> act = std::move(chosen.action);
+          std::erase(palette_state_.recent_ids, eid);
+          palette_state_.recent_ids.insert(palette_state_.recent_ids.begin(), std::move(eid));
+          if (palette_state_.recent_ids.size() > 6U) {
+            palette_state_.recent_ids.resize(6U);
+          }
           close_command_palette();
           if (act) {
             act();
@@ -968,6 +1249,9 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
           case '5':
             set_view(NavView::memory);
             return;
+          case '6':
+            set_view(NavView::usage);
+            return;
           case 'n':
             start_new_chat();
             return;
@@ -981,6 +1265,19 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
             if (view_ == NavView::chat) {
               chat_state_.search_open = true;
               active_focus_id_ = kChatSearchFocusId;
+              return;
+            }
+            if (view_ == NavView::files) {
+              active_focus_id_ = kFilesFilterFocusId;
+              return;
+            }
+            if (view_ == NavView::memory) {
+              active_focus_id_ = kMemorySearchFocusId;
+              return;
+            }
+            if (sidebar_effectively_open()) {
+              sidebar_state_.search_open = true;
+              active_focus_id_ = kSidebarSearchFocusId;
               return;
             }
             break;
@@ -1003,6 +1300,10 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
 
     // Layered Escape dismissal
     if (ev.code == KeyCode::escape) {
+      if (context_menu_open_) {
+        context_menu_open_ = false;
+        return;
+      }
       if (sidebar_state_.account_menu_open) {
         sidebar_state_.account_menu_open = false;
         return;
@@ -1198,27 +1499,114 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
       }
       break;
     case KeyCode::tab:
-      if (!ed->is_single_line()) {
+      if (active_focus_id_ == kMemoryNewTitleFocusId) {
+        set_focus(kMemoryNewBodyFocusId);
+      } else if (active_focus_id_ == kMemoryNewBodyFocusId && ev.shift) {
+        set_focus(kMemoryNewTitleFocusId);
+      } else if (active_focus_id_ == kRoutineNewTitleFocusId) {
+        set_focus(kRoutineNewTriggerFocusId);
+      } else if (active_focus_id_ == kRoutineNewTriggerFocusId && ev.shift) {
+        set_focus(kRoutineNewTitleFocusId);
+      } else if (active_focus_id_ == kAgentsNameEditorId) {
+        set_focus(kAgentsHandbookEditorId);
+      } else if (active_focus_id_ == kAgentsHandbookEditorId && ev.shift) {
+        set_focus(kAgentsNameEditorId);
+      } else if (!ed->is_single_line()) {
         ed->insert_text("  ");
       }
       break;
     case KeyCode::enter:
+      if (ed->has_composition()) {
+        break;
+      }
       if (active_focus_id_ == kChatComposerFocusId) {
+        const std::string raw_draft = trim_copy(chat_state_.composer.text());
+        if (!ev.shift && !ev.ctrl && raw_draft.starts_with('/') && !raw_draft.contains('\n')) {
+          chat_state_.composer.clear();
+          run_slash_command(raw_draft);
+          break;
+        }
         const bool should_send = (prefs_.send_key == SendKey::ctrl_enter) ? ev.ctrl : !ev.shift;
         if (!should_send) {
           ed->insert_newline();
         } else {
-          const bool busy = bridge_.snapshot()->busy;
-          if (auto intent = take_chat_composer_submission(chat_state_, busy)) {
+          if (auto intent = take_chat_composer_submission(chat_state_, false)) {
             dispatch(*intent);
-          } else if (busy && !trim_copy(chat_state_.composer.text()).empty()) {
-            show_toast("Wait for the current response to finish");
           }
         }
       } else if (active_focus_id_ == kSidebarNewChannelFocusId) {
         submit_new_channel();
       } else if (active_focus_id_ == kSidebarRenameFocusId) {
         commit_sidebar_rename();
+      } else if (active_focus_id_ == kTasksNewTitleFocusId) {
+        const std::string title = trim_copy(tasks_state_.new_task_title.text());
+        if (!title.empty()) {
+          dispatch(AddCodingThreadIntent{
+              .title = title,
+              .assignee = bridge_.snapshot()->lead_companion,
+          });
+          tasks_state_.new_task_title.clear();
+          tasks_state_.creating_task = false;
+        }
+      } else if (active_focus_id_ == kRoutineNewTitleFocusId || active_focus_id_ == kRoutineNewTriggerFocusId) {
+        const std::string title = trim_copy(routines_state_.routine_title.text());
+        if (!title.empty()) {
+          const std::string trig = trim_copy(routines_state_.routine_trigger.text());
+          dispatch(AddRoutineIntent{
+              .title = title,
+              .trigger_desc = trig.empty() ? "Manual or scheduled check" : trig,
+              .schedule_label = "Manual",
+          });
+          routines_state_.routine_title.clear();
+          routines_state_.routine_trigger.clear();
+          routines_state_.creating_routine = false;
+        }
+      } else if (active_focus_id_ == kReminderTitleFocusId) {
+        const std::string title = trim_copy(routines_state_.reminder_title.text());
+        if (!title.empty()) {
+          constexpr std::array<std::int64_t, 3> kDelayMs{
+              30LL * 60LL * 1000LL,
+              2LL * 60LL * 60LL * 1000LL,
+              24LL * 60LL * 60LL * 1000LL,
+          };
+          const int idx = std::clamp(routines_state_.reminder_delay_idx, 0, 2);
+          const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::system_clock::now().time_since_epoch())
+                                  .count();
+          dispatch(AddReminderIntent{
+              .title = title,
+              .due_at_ms = now_ms + kDelayMs[static_cast<std::size_t>(idx)],
+          });
+          routines_state_.reminder_title.clear();
+        }
+      } else if ((active_focus_id_ == kMemoryNewTitleFocusId || (active_focus_id_ == kMemoryNewBodyFocusId && ev.ctrl)) &&
+                 memory_state_.creating_note) {
+        const std::string title = trim_copy(memory_state_.title_editor.text());
+        const std::string body = trim_copy(memory_state_.body_editor.text());
+        if (!title.empty() && !body.empty()) {
+          const std::string scope = (memory_state_.new_scope_idx == 1) ? "shared" : "personal";
+          if (!memory_state_.editing_note_id.empty()) {
+            dispatch(UpdateMemoryNoteIntent{
+                .id = memory_state_.editing_note_id,
+                .title = title,
+                .body = body,
+                .scope = scope,
+                .old_scope = memory_state_.editing_original_scope,
+            });
+          } else {
+            dispatch(AddMemoryNoteIntent{
+                .title = title,
+                .body = body,
+                .scope = scope,
+                .toast_message = "Note saved",
+            });
+          }
+          memory_state_.title_editor.clear();
+          memory_state_.body_editor.clear();
+          memory_state_.editing_note_id.clear();
+          memory_state_.editing_original_scope.clear();
+          memory_state_.creating_note = false;
+        }
       } else if (!ed->is_single_line()) {
         ed->insert_newline();
       }
@@ -1227,6 +1615,7 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
     case KeyCode::page_up:
     case KeyCode::page_down:
     case KeyCode::escape:
+    case KeyCode::f11:
     case KeyCode::character:
       break;
   }
@@ -1239,6 +1628,8 @@ void DesktopApp::tick(float dt_sec) {
     toast_timer_ = std::max(0.0F, toast_timer_ - dt_sec_);
     if (toast_timer_ <= 0.0F) {
       toast_text_.clear();
+      toast_action_label_.clear();
+      toast_action_cb_ = {};
     }
   }
   for (float& bounce : sidebar_state_.pet_bounces) {
@@ -1266,7 +1657,7 @@ SidebarCallbacks DesktopApp::build_sidebar_callbacks() {
       .window_focused = window_focused_,
       .dark_mode = dark_mode_,
       .theme_mode = prefs_.theme,
-      .animate_companions = animate_companions_,
+      .animate_companions = animate_companions_ && window_focused_,
       .on_select_view = [this](NavView next) { set_view(next); },
       .on_open_palette = [this]() { open_command_palette(); },
       .on_toggle_sidebar = [this]() { toggle_sidebar(); },
@@ -1340,7 +1731,7 @@ InspectorCallbacks DesktopApp::make_inspector_callbacks(bool is_drawer) {
       .on_open_files_view = [this]() { set_view(NavView::files); },
       .on_open_file = [this](const std::string& rel_path) { open_workspace_file(rel_path); },
       .on_open_agents_view = [this]() { set_view(NavView::agents); },
-      .animate_companions = animate_companions_,
+      .animate_companions = animate_companions_ && window_focused_,
       .show_close_button = is_drawer,
       .header_right_inset = is_drawer ? 0.0F : kWindowControlsReserve,
   };
@@ -1394,9 +1785,14 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx,
 
   if (chat_rect.w > 0.0F && chat_rect.h > 0.0F) {
     draw_sheet(ctx, chat_rect, kSheetRadius);
+    const bool active_team_now =
+        snap.active_team_run.has_value() &&
+        (snap.active_team_run->phase == "planning" || snap.active_team_run->phase == "working" ||
+         snap.active_team_run->phase == "waiting");
     ChatCallbacks chat_cbs{
         .on_toggle_sidebar = [this]() { toggle_sidebar(); },
         .on_toggle_inspector = [this]() { toggle_inspector(); },
+        .on_inspect_team_run = [this](const std::string& run_id) { inspect_team_run(run_id); },
         .on_open_agent =
             [this](CompanionId cid) {
               dispatch(SelectAgentDmIntent{.companion = cid, .open_chat = false});
@@ -1405,10 +1801,12 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx,
         .on_set_focus = [this](std::uint64_t fid) { set_focus(fid); },
         .on_open_model_settings =
             [this](std::string_view highlight_id) { open_settings(SettingsPage::models, highlight_id); },
+        .on_run_slash_command = [this](std::string_view cmd) { run_slash_command(cmd); },
         .show_sidebar_toggle = !docked_sidebar_target,
         .sidebar_open = eff_sidebar_open,
         .inspector_open = eff_inspector_open,
-        .animate_companions = animate_companions_,
+        .has_active_team = active_team_now,
+        .animate_companions = animate_companions_ && window_focused_,
         .code_line_numbers = prefs_.code_line_numbers,
         .collapse_long_code = prefs_.collapse_long_code,
         .send_key = prefs_.send_key,
@@ -1606,8 +2004,13 @@ void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect s
                                                        th.text,
                                                        FontStyle::semibold);
 
+  const std::size_t total_agents = snap.agents.size() + snap.recent_team_members.size();
   const std::string count_text =
-      std::format("{} {}", snap.agents.size(), snap.agents.size() == 1U ? "companion" : "companions");
+      snap.recent_team_members.empty()
+          ? std::string{"Personal Agent"}
+          : std::format("1 lead · {} {}", snap.recent_team_members.size(),
+                        snap.recent_team_members.size() == 1U ? "specialist" : "specialists");
+  static_cast<void>(total_agents);
   const float right_limit = header.right() - kWindowControlsReserve - 12.0F;
   const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
   if (right_limit - count_w > title_x + title_w + 16.0F) {
@@ -1622,6 +2025,7 @@ void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect s
   }
 
   const Rect body{sheet.x, sheet.y + kHeaderBarHeight, sheet.w, std::max(0.0F, sheet.h - kHeaderBarHeight)};
+  const float prev_agents_left = agents_state_.left_width;
   render_agents_view(
       ctx,
       intent_queue_,
@@ -1634,7 +2038,16 @@ void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect s
       [this](const std::string& tid) {
         tasks_state_.selected_thread_id = tid;
         set_view(NavView::tasks);
+      },
+      [this](const std::string& conv_id) {
+        if (!conv_id.empty()) {
+          dispatch(SelectConversationIntent{.conversation_id = conv_id, .mark_read = true});
+        }
+        set_view(NavView::chat);
       });
+  if (std::abs(agents_state_.left_width - prev_agents_left) > 0.5F) {
+    mark_prefs_dirty();
+  }
 }
 
 void DesktopApp::render_usage_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sheet, bool show_sidebar_toggle) {
@@ -1912,6 +2325,34 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       show_toast(snap.due_reminder_notice, 4.5F);
     }
   }
+  if (snap.storage_error_seq != last_storage_error_seq_) {
+    last_storage_error_seq_ = snap.storage_error_seq;
+    if (!snap.storage_error_notice.empty()) {
+      show_toast(snap.storage_error_notice, 5.0F);
+    }
+  }
+  if (snap.attention_seq != last_attention_seq_) {
+    last_attention_seq_ = snap.attention_seq;
+    if (!window_focused_) {
+      pending_attention_flash_ = true;
+    }
+  }
+
+  // Auto-open the docked Right Inspector (Activity tab) once when a new dynamic Agent Team starts
+  // on expanded viewports (>= 1160px), respecting manual close thereafter.
+  if (snap.active_team_run.has_value()) {
+    const ParallelRunView& tr = *snap.active_team_run;
+    const bool live_team = (tr.phase == "planning" || tr.phase == "working" || tr.phase == "waiting");
+    if (live_team && !tr.id.empty() && tr.id != auto_opened_team_run_id_) {
+      auto_opened_team_run_id_ = tr.id;
+      inspector_state_.active_tab = InspectorTab::coding;
+      inspector_state_.selected_team_run_id = tr.id;
+      if (size_class_ == WindowSizeClass::expanded && !inspector_visible_) {
+        inspector_visible_ = true;
+        chat_state_.inspector_open = true;
+      }
+    }
+  }
 
   const bool drawer_capturing = active_drawer_ != OverlayDrawer::none;
   UiCtx ctx{
@@ -1925,8 +2366,8 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .time_sec = time_sec_,
       .dt_sec = dt_sec_,
       .window_resizing = live_resizing,
-      .mouse_x = (modal_open() || drawer_capturing) ? -1.0F : mouse_x_,
-      .mouse_y = (modal_open() || drawer_capturing) ? -1.0F : mouse_y_,
+      .mouse_x = (modal_open() || drawer_capturing || context_menu_open_) ? -1.0F : mouse_x_,
+      .mouse_y = (modal_open() || drawer_capturing || context_menu_open_) ? -1.0F : mouse_y_,
       .mouse_down = mouse_down_,
       .mouse_pressed = pending_mouse_pressed_,
       .mouse_released = pending_mouse_released_,
@@ -1944,10 +2385,22 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       .pending_tooltip = std::nullopt,
       .toast_text = toast_text_,
       .toast_timer = toast_timer_,
+      .toast_action_label = toast_action_label_,
+      .toast_action_cb = toast_action_cb_,
       .on_copy_text =
           [this](std::string_view text) {
             if (on_set_clipboard_) {
               on_set_clipboard_(text);
+            }
+          },
+      .on_paste_text =
+          [this]() -> std::string {
+            return on_get_clipboard_ ? on_get_clipboard_() : std::string{};
+          },
+      .on_set_primary_selection =
+          [this](std::string_view text) {
+            if (on_set_primary_selection_) {
+              on_set_primary_selection_(text);
             }
           },
       .on_open_url =
@@ -2030,6 +2483,10 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     dl.set_opacity(prev_view_op * std::clamp(0.35F + 0.65F * view_enter_t, 0.0F, 1.0F));
   }
 
+  // Persist hub splitter preferences when user drags splitters.
+  const float prev_tasks_split = tasks_state_.split_ratio;
+  const float prev_files_tree = files_state_.tree_width;
+  const float prev_mem_left = memory_state_.left_width;
   switch (view_) {
     case NavView::chat:
       render_chat_workspace(ctx, snap, main_area, docked_sidebar_target, target_main_w);
@@ -2052,6 +2509,11 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
       draw_sheet(ctx, main_area, kSheetRadius);
       render_files_hub(ctx, snap, main_area, !docked_sidebar_target);
       break;
+  }
+  if (std::abs(tasks_state_.split_ratio - prev_tasks_split) > 0.002F ||
+      std::abs(files_state_.tree_width - prev_files_tree) > 0.5F ||
+      std::abs(memory_state_.left_width - prev_mem_left) > 0.5F) {
+    mark_prefs_dirty();
   }
 
   if (animating_view) {
@@ -2212,17 +2674,38 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   const CommandPaletteCallbacks palette_cbs = make_palette_callbacks();
   render_command_palette(ctx, snap, palette_state_, palette_cbs);
 
-  // Persist focus, drag & cursor state computed during the frame
+  // Persist focus, drag, IME anchor, context-menu targets & cursor state computed during the frame
   active_focus_id_ = ctx.active_focus_id;
   active_drag_id_ = ctx.active_drag_id;
   drag_anchor_y_ = ctx.drag_anchor_y;
   drag_initial_scroll_ = ctx.drag_initial_scroll;
+  last_ime_rect_ = ctx.active_ime_rect;
+  last_context_menus_ = ctx.context_menus;
+
+  // Floating tooltip, right-click context menu & interactive toast overlays (rendered BEFORE click dispatch so
+  // clicking [Undo] or a Context Menu item hits the topmost target cleanly without leaking underneath).
+  if (context_menu_open_) {
+    ctx.mouse_x = mouse_x_;
+    ctx.mouse_y = mouse_y_;
+    ctx.pending_tooltip.reset();
+    draw_context_menu_overlay(ctx, context_menu_x_, context_menu_y_, context_menu_items_, [this]() {
+      context_menu_open_ = false;
+      context_menu_items_.clear();
+    });
+  }
+  ctx.toast_text = toast_text_;
+  ctx.toast_timer = toast_timer_;
+  ctx.toast_action_label = toast_action_label_;
+  ctx.toast_action_cb = toast_action_cb_;
+  draw_tooltip_overlay(ctx);
+  draw_toast_overlay(ctx);
+
   desired_cursor_ = ctx.desired_cursor;
 
   if (motion_.has_active_motion() || toast_timer_ > 0.0F || active_drag_id_ != 0ULL || atlas.atlas_overflowed()) {
     ctx.request_frame(FrameDemand::active);
   }
-  if (snap.busy) {
+  if (snap.busy && window_focused_) {
     ctx.request_frame(FrameDemand::ambient);
   }
   last_frame_demand_ = ctx.frame_demand;
@@ -2234,7 +2717,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
 
   // Dispatch buffered scroll wheel to the topmost clipped scroll region
   if (std::abs(pending_wheel_dy_) > 1e-4F) {
-    if (!ctx.wheel_consumed) {
+    if (!ctx.wheel_consumed && !context_menu_open_) {
       ctx.dispatch_wheel(mouse_x_, mouse_y_, pending_wheel_dy_, 48.0F);
     }
     pending_wheel_dy_ = 0.0F;
@@ -2242,15 +2725,15 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
   pending_wheel_dx_ = 0.0F;
 
   // Clear read-only Markdown selection if clicked outside selectable text
-  if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !modal_open()) {
+  if (pending_mouse_pressed_ && !ctx.selection_hit_this_frame && !modal_open() && !context_menu_open_) {
     text_selection_.clear();
   }
 
-  // Dispatch click on mouse release when not consumed by drag, then drain emitted UI intents
+  // Dispatch click on mouse release when not consumed by drag, requiring press & release on the same target.
   if (pending_mouse_released_) {
     text_selection_.press_tracking = false;
     if (!drag_started_during_press_ && active_drag_id_ == 0ULL) {
-      ctx.dispatch_click(mouse_release_x_, mouse_release_y_);
+      ctx.dispatch_click(mouse_press_x_, mouse_press_y_, mouse_release_x_, mouse_release_y_);
       last_frame_demand_ = FrameDemand::active;
     }
     active_drag_id_ = 0ULL;
@@ -2261,12 +2744,6 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
 
   pending_mouse_pressed_ = false;
   pending_double_click_ = false;
-
-  // Floating tooltip & toast overlays
-  ctx.toast_text = toast_text_;
-  ctx.toast_timer = toast_timer_;
-  draw_tooltip_overlay(ctx);
-  draw_toast_overlay(ctx);
 
   // Soft outer window corner cutout & whisper frame stroke on floating CSD windows
   const float target_win_r = (!maximized_now && window_transparent_) ? kWindowCornerRadius : 0.0F;

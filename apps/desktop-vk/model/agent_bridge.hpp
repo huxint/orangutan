@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,8 +48,13 @@ public:
   void select_conversation(std::string id);
   void rename_conversation(std::string id, std::string title);
   void toggle_pin_conversation(std::string id);
-  void delete_conversation(std::string id);
-  std::string create_channel(std::string title, std::vector<CompanionId> members);
+  struct DeletedConversation {
+    ConversationSummary summary{};
+    std::vector<ChatMessage> messages{};
+  };
+  std::optional<DeletedConversation> delete_conversation(std::string id);
+  void restore_conversation(ConversationSummary summary, std::vector<ChatMessage> messages);
+  std::string create_channel(std::string title, std::vector<CompanionId> members = {});
   void select_agent_dm(CompanionId companion);
   void mark_conversation_read(std::string id);
 
@@ -60,6 +67,8 @@ public:
   bool regenerate_last_response();
   void toggle_reaction(std::string msg_id, std::string reaction_key);
   void stop_active_turn();
+  void cancel_queued_prompt(std::size_t index);
+  void clear_queued_prompts();
   void resolve_approval(std::string approval_id, bool approve);
   void resolve_approval(bool approve);
 
@@ -69,11 +78,13 @@ public:
                           std::string body,
                           std::string scope = "personal",
                           std::string old_scope = {});
-  void delete_memory_note(std::string id, std::string scope = "personal");
+  std::optional<MemoryNoteView> delete_memory_note(std::string id, std::string scope = "personal");
+  void restore_memory_note(MemoryNoteView note);
 
   void add_reminder(std::string title, std::int64_t due_at_ms);
   void toggle_reminder(std::string id, bool completed);
-  void delete_reminder(std::string id);
+  std::optional<ReminderView> delete_reminder(std::string id);
+  void restore_reminder(ReminderView reminder);
 
   void toggle_routine(std::string routine_id, bool enabled);
   void add_routine(std::string title,
@@ -81,15 +92,22 @@ public:
                    std::string schedule_label = {},
                    RoutineIconKind icon_kind = RoutineIconKind::git_branch);
   bool run_routine_now(std::string routine_id);
-  void delete_routine(std::string routine_id);
+  std::optional<RoutineView> delete_routine(std::string routine_id);
+  void restore_routine(RoutineView routine);
 
   void settle_coding_thread(std::string thread_id);
   void reopen_coding_thread(std::string thread_id);
   bool run_coding_thread(std::string thread_id);
-  void delete_coding_thread(std::string thread_id);
+  std::optional<CodingThreadView> delete_coding_thread(std::string thread_id);
+  void restore_coding_thread(CodingThreadView thread);
   void add_coding_thread(std::string title, CompanionId assignee, std::string summary = {}, std::string pr_tag = {});
 
-  void update_agent_config(CompanionId id, std::string model, ReasoningEffort effort, std::string handbook);
+  void update_agent_config(CompanionId id,
+                           std::string model,
+                           ReasoningEffort effort,
+                           std::optional<std::string> handbook = std::nullopt,
+                           std::optional<std::string> display_name = std::nullopt,
+                           std::optional<MascotAppearance> appearance = std::nullopt);
   void set_model_and_effort(std::string model, ReasoningEffort effort);
   void set_context_budget(std::uint64_t tokens);
 
@@ -116,7 +134,8 @@ private:
                    std::string quoted_text,
                    std::vector<std::string> attached_files,
                    std::string linked_thread_id,
-                   bool append_user_message);
+                   bool append_user_message,
+                   std::string target_conversation_id = {});
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

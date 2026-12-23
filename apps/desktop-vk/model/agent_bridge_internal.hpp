@@ -57,7 +57,7 @@ namespace bridge_detail {
 inline constexpr std::string_view kPersonalScopeKey = "personal:owner";
 inline constexpr std::string_view kSharedScopeKey = "workspace:shared";
 inline constexpr std::string_view kAgentKey = "oran";
-inline constexpr std::size_t kCompanionCount = 6U;
+inline constexpr std::size_t kCompanionCount = kMascotShapeCount;
 inline constexpr std::size_t kMaxWorkspaceEntries = 1024U;
 inline constexpr std::uint8_t kMaxWorkspaceDepth = 3U;
 inline constexpr std::size_t kMaxPreviewBytes = 32U * 1024U;
@@ -77,7 +77,12 @@ inline constexpr std::string_view kDesktopIntelligentUiGuidance =
     "- ```ui:cards``` JSON: {\"columns\":2,\"items\":[{\"title\",\"subtitle\",\"badge\",\"recommended\":true,\"points\":[],\"footer\"}]}\n"
     "- ```ui:actions``` JSON: {\"prompt\",\"items\":[{\"label\",\"kind\":\"send|prefill|open_file|copy|open_url\",\"value\",\"primary\":true}]}\n"
     "Editorial restraint: keep routine answers in concise prose; use Intelligent UI blocks only for real metrics, "
-    "charts, multi-option comparisons, pipelines, or actionable next steps, and never fabricate data.";
+    "charts, multi-option comparisons, pipelines, or actionable next steps, and never fabricate data.\n"
+    "Dynamic Agent Teams: there is no fixed built-in team. When a task benefits from parallel specialists, call "
+    "TeamCreate / TeamMemberAdd and invent each specialist's name, optional short role, and combinatorial look "
+    "(avatar: sprout|fox|cloud|droplet|shield|spark|owl|star; color: tangerine|amber|emerald|sky|coral|violet|teal|"
+    "rose|slate; accessory: none|sprout|glasses|visor|halo|antenna|crown|star_pin; behavior: balanced|curious|"
+    "energetic|calm|alert|playful).";
 
 inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
     CompanionId::oran,
@@ -86,6 +91,8 @@ inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
     CompanionId::fern,
     CompanionId::pebble,
     CompanionId::pip,
+    CompanionId::owl,
+    CompanionId::star,
 };
 
 [[nodiscard]] std::int64_t now_ms() noexcept;
@@ -96,10 +103,11 @@ inline constexpr std::array<CompanionId, kCompanionCount> kAllCompanions{
 [[nodiscard]] RoutineIconKind icon_kind_from_int(std::int64_t raw) noexcept;
 [[nodiscard]] std::string truncate_utf8(std::string_view text, std::size_t max_bytes);
 [[nodiscard]] std::string summarize_target(std::string_view tool_name, std::string_view input_json);
+[[nodiscard]] std::string format_approval_preview(std::string_view tool_name, std::string_view input_json);
 [[nodiscard]] std::string extract_file_diff_excerpt(std::string_view tool_name, std::string_view input_json);
 [[nodiscard]] CompanionId companion_for_team_member(std::string_view member_name, CompanionId fallback) noexcept;
 [[nodiscard]] std::vector<AgentMemberState> default_agent_members(std::string_view default_model);
-[[nodiscard]] ConversationSummary make_companion_dm_conversation(CompanionId companion, std::int64_t ts_ms);
+[[nodiscard]] ConversationSummary make_lead_conversation(std::string id, CompanionId lead, std::int64_t ts_ms, bool pinned);
 [[nodiscard]] TokenUsageSnapshot build_usage_snapshot(std::int64_t now_epoch_ms,
                                                       const std::vector<UsageEventRecord>& events);
 [[nodiscard]] std::vector<UsageEventRecord> generate_showcase_usage_events(std::int64_t now_epoch_ms);
@@ -193,6 +201,15 @@ struct AgentBridge::Impl {
   };
   std::vector<InflightTool> inflight_tools;
 
+  struct QueuedTurn {
+    std::string conv_id{};
+    std::string text{};
+    std::string quoted_sender{};
+    std::string quoted_text{};
+    std::vector<std::string> attached_files{};
+  };
+  std::deque<QueuedTurn> queued_turns;
+
   struct ApprovalGate {
     std::shared_ptr<asio::steady_timer> timer;
     std::optional<bool> decision;
@@ -283,22 +300,87 @@ struct AgentBridge::Impl {
     write_draining = false;
   }
 
+  void report_storage_error(std::string_view context, const core::Error& err) {
+    StateWrite lock{*this};
+    if (showcase_pinned) {
+      return;
+    }
+    state.storage_error_notice = std::format("Storage error ({}): {}", context, err.message());
+    ++state.storage_error_seq;
+  }
+
+  void sync_queued_prompts_locked() {
+    state.queued_prompts.clear();
+    state.queued_prompts.reserve(queued_turns.size());
+    for (const auto& q : queued_turns) {
+      state.queued_prompts.push_back(q.text);
+    }
+  }
+
+  void rebuild_recent_team_members_locked() {
+    std::vector<DynamicTeamMember> out;
+    auto conv_title_for = [this](std::string_view cid) -> std::string {
+      for (const auto& c : state.conversations) {
+        if (c.id == cid) {
+          return c.title;
+        }
+      }
+      return {};
+    };
+    auto append_from = [&](const std::string& cid, const ParallelRunView& run) {
+      const std::string ctitle = conv_title_for(cid);
+      for (const auto& m : run.members) {
+        if (m.name.empty()) {
+          continue;
+        }
+        const bool dup = std::ranges::any_of(out, [&](const DynamicTeamMember& existing) {
+          return existing.name == m.name && existing.conversation_id == cid;
+        });
+        if (!dup) {
+          DynamicTeamMember copy = m;
+          copy.conversation_id = cid;
+          copy.conversation_title = ctitle;
+          out.push_back(std::move(copy));
+        }
+      }
+    };
+    // Active conversation's team members first.
+    if (const auto it = conv_team_runs.find(state.active_conversation_id); it != conv_team_runs.end()) {
+      append_from(it->first, it->second);
+    }
+    for (const auto& c : state.conversations) {
+      if (c.id == state.active_conversation_id) {
+        continue;
+      }
+      if (const auto it = conv_team_runs.find(c.id); it != conv_team_runs.end()) {
+        append_from(c.id, it->second);
+      }
+    }
+    state.recent_team_members = std::move(out);
+  }
+
   void persist_conversation_async(ConversationSummary conv, std::int64_t ts_ms) {
     enqueue_write([this, conv = std::move(conv), ts_ms]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->upsert_conversation(std::move(conv), ts_ms));
+      if (auto res = co_await desktop_store->upsert_conversation(std::move(conv), ts_ms); !res) {
+        report_storage_error("save chat", res.error());
+      }
     });
   }
 
   void persist_messages_async(std::string conv_id, std::vector<ChatMessage> msgs) {
     enqueue_write([this, conv_id = std::move(conv_id), msgs = std::move(msgs)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)));
+      if (auto res = co_await desktop_store->save_conversation_messages(std::move(conv_id), std::move(msgs)); !res) {
+        report_storage_error("save messages", res.error());
+      }
     });
   }
 
   void persist_message_upsert_async(std::string conv_id, std::size_t seq, ChatMessage msg) {
     enqueue_write(
         [this, conv_id = std::move(conv_id), seq, msg = std::move(msg)]() mutable -> async::Awaitable<void> {
-          static_cast<void>(co_await desktop_store->upsert_message(std::move(conv_id), seq, std::move(msg)));
+          if (auto res = co_await desktop_store->upsert_message(std::move(conv_id), seq, std::move(msg)); !res) {
+            report_storage_error("save message", res.error());
+          }
         });
   }
 
@@ -307,7 +389,9 @@ struct AgentBridge::Impl {
       return;
     }
     enqueue_write([this, conv_id = std::move(conv_id), msgs = std::move(msgs)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->upsert_messages(std::move(conv_id), std::move(msgs)));
+      if (auto res = co_await desktop_store->upsert_messages(std::move(conv_id), std::move(msgs)); !res) {
+        report_storage_error("save messages", res.error());
+      }
     });
   }
 
@@ -410,31 +494,41 @@ struct AgentBridge::Impl {
 
   void persist_delete_conversation_async(std::string conv_id) {
     enqueue_write([this, conv_id = std::move(conv_id)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->delete_conversation(std::move(conv_id)));
+      if (auto res = co_await desktop_store->delete_conversation(std::move(conv_id)); !res) {
+        report_storage_error("delete chat", res.error());
+      }
     });
   }
 
   void persist_agent_override_async(AgentOverrideRecord rec) {
     enqueue_write([this, rec = std::move(rec)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->upsert_agent_override(std::move(rec)));
+      if (auto res = co_await desktop_store->upsert_agent_override(std::move(rec)); !res) {
+        report_storage_error("save agent config", res.error());
+      }
     });
   }
 
   void persist_coding_thread_async(CodingThreadView thread, std::int64_t ts_ms) {
     enqueue_write([this, thread = std::move(thread), ts_ms]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->upsert_coding_thread(std::move(thread), ts_ms));
+      if (auto res = co_await desktop_store->upsert_coding_thread(std::move(thread), ts_ms); !res) {
+        report_storage_error("save thread", res.error());
+      }
     });
   }
 
   void persist_delete_coding_thread_async(std::string id) {
     enqueue_write([this, id = std::move(id)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->delete_coding_thread(std::move(id)));
+      if (auto res = co_await desktop_store->delete_coding_thread(std::move(id)); !res) {
+        report_storage_error("delete thread", res.error());
+      }
     });
   }
 
   void persist_usage_event_async(UsageEventRecord rec) {
     enqueue_write([this, rec = std::move(rec)]() mutable -> async::Awaitable<void> {
-      static_cast<void>(co_await desktop_store->insert_usage_event(std::move(rec)));
+      if (auto res = co_await desktop_store->insert_usage_event(std::move(rec)); !res) {
+        report_storage_error("save usage", res.error());
+      }
     });
   }
 
@@ -460,18 +554,46 @@ struct AgentBridge::Impl {
       co_return;
     }
 
+    if (!convs_res) {
+      state.storage_error_notice = std::format("Storage error (load chats): {}", convs_res.error().message());
+      ++state.storage_error_seq;
+    } else if (!msgs_res) {
+      state.storage_error_notice = std::format("Storage error (load messages): {}", msgs_res.error().message());
+      ++state.storage_error_seq;
+    }
+
     if (agents_res) {
       for (const auto& ov : *agents_res) {
-        for (auto& a : state.agents) {
-          if (a.id == ov.companion) {
-            if (!ov.assigned_model.empty()) {
-              a.assigned_model = ov.assigned_model;
-            }
-            a.reasoning_effort = ov.reasoning_effort;
-            if (!ov.handbook_excerpt.empty()) {
-              a.handbook_excerpt = ov.handbook_excerpt;
-            }
-            break;
+        auto it = std::ranges::find(state.agents, ov.companion, &AgentMemberState::id);
+        const MascotAppearance default_app =
+            (ov.companion == CompanionId::oran) ? MascotAppearance::lead_default()
+                                                : MascotAppearance::from_legacy(ov.companion);
+        const MascotAppearance parsed_app =
+            ov.appearance_spec.empty() ? default_app : parse_appearance_spec(ov.appearance_spec, default_app);
+        if (it == state.agents.end()) {
+          const auto& prof = companion_profile(ov.companion);
+          state.agents.push_back(AgentMemberState{
+              .id = ov.companion,
+              .name = ov.display_name.empty() ? std::string{prof.name} : ov.display_name,
+              .role_title = std::string{prof.role_title},
+              .appearance = parsed_app,
+              .status = AgentOnlineStatus::online,
+              .assigned_model = ov.assigned_model.empty() ? state.settings.model_name : ov.assigned_model,
+              .reasoning_effort = ov.reasoning_effort,
+              .handbook_excerpt = ov.handbook_excerpt,
+              .current_task = "Ready",
+          });
+        } else {
+          if (!ov.assigned_model.empty()) {
+            it->assigned_model = ov.assigned_model;
+          }
+          it->reasoning_effort = ov.reasoning_effort;
+          it->handbook_excerpt = ov.handbook_excerpt;
+          if (!ov.display_name.empty()) {
+            it->name = ov.display_name;
+          }
+          if (!ov.appearance_spec.empty()) {
+            it->appearance = parsed_app;
           }
         }
       }
@@ -484,23 +606,22 @@ struct AgentBridge::Impl {
           c.session_id = core::parse_turn_id_hex(c.id) ? c.id : bridge_detail::make_id();
         }
       }
-      // Ensure every Forest Companion DM remains reachable in the sidebar.
-      for (const auto cid : bridge_detail::kAllCompanions) {
-        const bool exists = std::ranges::any_of(loaded, [cid](const ConversationSummary& c) {
-          return c.kind == ConversationKind::employee_dm && c.avatar_companion == cid;
-        });
-        if (!exists) {
-          loaded.push_back(bridge_detail::make_companion_dm_conversation(cid, now));
-        }
-      }
       state.conversations = std::move(loaded);
       conv_messages.clear();
+      conv_team_runs.clear();
       if (msgs_res) {
         conv_messages = std::move(*msgs_res);
       }
       for (const auto& c : state.conversations) {
-        conv_messages.try_emplace(c.id);
+        auto& list = conv_messages[c.id];
+        for (const auto& m : std::views::reverse(list)) {
+          if (m.kind == ChatItemKind::parallel_run && m.parallel_run.has_value()) {
+            conv_team_runs[c.id] = *m.parallel_run;
+            break;
+          }
+        }
       }
+      rebuild_recent_team_members_locked();
       if (!state.conversations.empty()) {
         const auto& first = state.conversations.front();
         state.active_conversation_id = first.id;
@@ -578,8 +699,22 @@ struct AgentBridge::Impl {
         }
       }
     }
+    for (auto& [cid, run] : conv_team_runs) {
+      if (resolve_parallel_run_approval(run, approval_id, allow)) {
+        updated = true;
+        if (cid == state.active_conversation_id) {
+          state.active_team_run = run;
+        }
+      }
+    }
     if (resolve_parallel_run_approval(state.messages, approval_id, allow)) {
       updated = true;
+    }
+    if (state.active_team_run.has_value() && resolve_parallel_run_approval(*state.active_team_run, approval_id, allow)) {
+      updated = true;
+    }
+    if (updated) {
+      rebuild_recent_team_members_locked();
     }
     return updated;
   }
@@ -674,10 +809,24 @@ struct AgentBridge::Impl {
         .identity = "owner",
     };
     auto team_res = background_tasks->get_team(owner);
-    if (!team_res || team_res->tasks.empty()) {
+    if (!team_res || (team_res->members.empty() && team_res->tasks.empty())) {
       return;
     }
     const bootstrap::TeamSnapshot& team = *team_res;
+    std::vector<TeamMemberProjection> projected_members;
+    projected_members.reserve(team.members.size());
+    for (const auto& m : team.members) {
+      projected_members.push_back(TeamMemberProjection{
+          .name = m.name,
+          .role = m.role,
+          .avatar = m.avatar,
+          .color = m.color,
+          .accessory = m.accessory,
+          .behavior = m.behavior,
+          .instructions = m.instructions,
+          .tools = m.tools,
+      });
+    }
     std::vector<TeamTaskProjection> projected;
     projected.reserve(team.tasks.size());
     for (const auto& t : team.tasks) {
@@ -717,10 +866,17 @@ struct AgentBridge::Impl {
           label = "Cancelled";
           break;
       }
+      std::string explicit_avatar;
+      for (const auto& m : team.members) {
+        if (m.name == t.member) {
+          explicit_avatar = m.avatar;
+          break;
+        }
+      }
       projected.push_back(TeamTaskProjection{
           .key = t.key,
           .member = t.member,
-          .companion = bridge_detail::companion_for_team_member(t.member, lead),
+          .companion = avatar_for_dynamic_name(t.member, explicit_avatar),
           .status = st,
           .status_label = std::move(label),
           .report = t.report,
@@ -749,23 +905,30 @@ struct AgentBridge::Impl {
       const auto& sc = conv_session_context[conv_id];
       const std::uint64_t tok = sc.last_input_tokens + sc.last_output_tokens + sc.last_cache_read_tokens;
 
-      ParallelRunView run =
-          project_team_to_parallel_run(team.team_id, team.goal, team.stopped, projected, tool_cnt, tok, elapsed_sec);
+      ParallelRunView run = project_team_to_parallel_run(team.team_id,
+                                                         team.goal,
+                                                         team.stopped,
+                                                         projected,
+                                                         tool_cnt,
+                                                         tok,
+                                                         elapsed_sec,
+                                                         projected_members);
       const std::string msg_id = run.id;
       const std::string phase = run.phase;
       const std::string query = run.query;
-      const auto branch_cnt = static_cast<std::uint32_t>(run.branches.size());
+      const auto member_cnt = static_cast<std::uint32_t>(std::max(run.members.size(), run.branches.size()));
 
       conv_team_runs[conv_id] = run;
+      rebuild_recent_team_members_locked();
       auto& msgs = conv_messages[conv_id];
       auto it = std::ranges::find(msgs, msg_id, &ChatMessage::id);
       std::size_t touched_seq = msgs.size();
       if (it != msgs.end()) {
         touched_seq = static_cast<std::size_t>(it - msgs.begin());
-        it->streaming = (phase == "working");
+        it->streaming = (phase == "working" || phase == "planning");
         it->status = phase;
-        it->turns_count = branch_cnt;
-        it->tool_summary = std::format("{} team tasks", branch_cnt);
+        it->turns_count = member_cnt;
+        it->tool_summary = std::format("{} specialists", member_cnt);
         it->parallel_run = run;
       } else {
         auto insert_pos =
@@ -779,12 +942,13 @@ struct AgentBridge::Impl {
                         .is_user = false,
                         .speaker = lead,
                         .text = query,
-                        .streaming = (phase == "working"),
+                        .streaming = (phase == "working" || phase == "planning"),
                         .kind = ChatItemKind::parallel_run,
+                        .created_at_ms = now,
                         .timestamp_label = ts_label,
                         .tool_name = "Agent team",
-                        .tool_summary = std::format("{} team tasks", branch_cnt),
-                        .turns_count = branch_cnt,
+                        .tool_summary = std::format("{} specialists", member_cnt),
+                        .turns_count = member_cnt,
                         .status = phase,
                         .parallel_run = run,
                     });
@@ -828,33 +992,83 @@ struct AgentBridge::Impl {
               }
 
               const auto aid = bridge_detail::make_id();
-              const CompanionId requester = [&] {
+              std::string turn_sid;
+              CompanionId turn_lead = CompanionId::oran;
+              {
                 std::lock_guard lock{mu};
-                return bridge_detail::companion_from_agent_key(ask->who.agent_key, state.lead_companion);
-              }();
+                turn_sid = active_turn_session_id;
+                turn_lead = active_turn_lead;
+              }
+              CompanionId requester = bridge_detail::companion_from_agent_key(ask->who.agent_key, turn_lead);
+              std::string requester_name{companion_profile(requester).name};
+              std::optional<MascotAppearance> requester_appearance;
+              {
+                std::lock_guard lock{mu};
+                for (const auto& a : state.agents) {
+                  if (a.id == requester) {
+                    if (!a.name.empty()) {
+                      requester_name = a.name;
+                    }
+                    requester_appearance = a.appearance;
+                    break;
+                  }
+                }
+              }
+              if (background_tasks && !turn_sid.empty()) {
+                if (const auto parsed_sid = core::parse_turn_id_hex(turn_sid)) {
+                  const bootstrap::TaskOwner owner{
+                      .session_id = *parsed_sid,
+                      .scope_key = std::string{bridge_detail::kPersonalScopeKey},
+                      .agent_key = std::string{companion_profile(turn_lead).key},
+                      .identity = "owner",
+                  };
+                  if (auto team_res = background_tasks->get_team(owner)) {
+                    for (const auto& m : team_res->members) {
+                      if (m.agent_key == ask->who.agent_key || m.name == ask->who.agent_key) {
+                        requester_name = m.name;
+                        const MascotAppearance app =
+                            appearance_for_dynamic_name(m.name, m.avatar, m.color, m.accessory, m.behavior);
+                        requester = app.shape;
+                        requester_appearance = app;
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              const std::string_view safe_input =
+                  ask->redacted_input_json.has_value() ? std::string_view{*ask->redacted_input_json}
+                                                       : std::string_view{ask->input_json};
+              const std::string target = bridge_detail::summarize_target(ask->tool_name, safe_input);
+              const std::string input_preview = bridge_detail::format_approval_preview(ask->tool_name, safe_input);
+
               auto timer = std::make_shared<asio::steady_timer>(*strand);
               timer->expires_at(std::chrono::steady_clock::time_point::max());
               {
                 StateWrite lock{*this};
                 approval_gates[aid] = ApprovalGate{.timer = timer, .decision = std::nullopt};
                 state.active_mood = CompanionMood::guarding;
-                state.status_line = std::format("{} 正在等你确认关键操作", companion_profile(requester).nickname);
-                state.waiting_agent_banner =
-                    std::format("{} is waiting for an answer", companion_profile(requester).name);
+                state.status_line = std::format("{} is waiting for approval", requester_name);
+                state.waiting_agent_banner = std::format("{} is waiting for approval", requester_name);
                 for (auto& a : state.agents) {
                   if (a.id == requester) {
                     a.status = AgentOnlineStatus::waiting;
                     a.current_task = std::format("Awaiting approval: {}", ask->tool_name);
                   }
                 }
-                state.pending_approval = PendingApprovalView{
+                state.pending_approvals.push_back(PendingApprovalView{
                     .id = aid,
                     .action_name = ask->tool_name,
-                    .target = bridge_detail::summarize_target(ask->tool_name, ask->input_json),
+                    .target = target,
                     .reason = ask->decision_reason,
+                    .input_preview = input_preview,
                     .requester = requester,
+                    .requester_name = requester_name,
+                    .requester_appearance = requester_appearance,
                     .conversation_id = active_turn_conv_id,
-                };
+                });
+                state.pending_approval = state.pending_approvals.front();
+                ++state.attention_seq;
               }
 
               auto [ec] = co_await timer->async_wait(asio::as_tuple(asio::use_awaitable));
@@ -867,19 +1081,28 @@ struct AgentBridge::Impl {
                   approved = it->second.decision.value_or(false);
                   approval_gates.erase(it);
                 }
-                if (state.pending_approval && state.pending_approval->id == aid) {
+                std::erase_if(state.pending_approvals, [&](const PendingApprovalView& p) { return p.id == aid; });
+                if (!state.pending_approvals.empty()) {
+                  state.pending_approval = state.pending_approvals.front();
+                  const std::string next_name = state.pending_approval->requester_name.empty()
+                                                    ? std::string{companion_profile(state.pending_approval->requester).name}
+                                                    : state.pending_approval->requester_name;
+                  state.waiting_agent_banner = std::format("{} is waiting for approval", next_name);
+                  state.active_mood = CompanionMood::guarding;
+                  state.status_line = state.waiting_agent_banner;
+                } else {
                   state.pending_approval.reset();
+                  state.waiting_agent_banner.clear();
+                  state.active_mood = CompanionMood::working;
+                  state.status_line = approved ? "Approved, continuing…" : "Action declined";
                 }
                 static_cast<void>(resolve_parallel_runs_locked(aid, approved));
-                state.waiting_agent_banner.clear();
                 for (auto& a : state.agents) {
                   if (a.id == requester) {
-                    a.status = AgentOnlineStatus::online;
+                    a.status = state.pending_approvals.empty() ? AgentOnlineStatus::online : AgentOnlineStatus::waiting;
                     a.current_task = approved ? "Approved workspace action" : "Blocked unapproved action";
                   }
                 }
-                state.active_mood = CompanionMood::working;
-                state.status_line = approved ? "已确认，小队继续推进中…" : "已取消该操作";
               }
               if (approved) {
                 co_return hook::HookDecision{.kind = hook::HookDecisionKind::proceed};
@@ -949,7 +1172,7 @@ struct AgentBridge::Impl {
                   const auto now = bridge_detail::now_ms();
                   const auto ts_label = bridge_detail::format_clock_12h(now);
                   StateWrite lock{*this};
-                  const auto who = bridge_detail::companion_from_agent_key(tb->who.agent_key, state.lead_companion);
+                  const auto who = bridge_detail::companion_from_agent_key(tb->who.agent_key, active_turn_lead);
                   const auto tool_entry_id = bridge_detail::make_id();
                   ++state.computer.total_tool_calls;
                   state.computer.recent_tools.insert(state.computer.recent_tools.begin(),
@@ -988,6 +1211,7 @@ struct AgentBridge::Impl {
                                     .text = {},
                                     .streaming = true,
                                     .kind = ChatItemKind::tool_trace,
+                                    .created_at_ms = now,
                                     .timestamp_label = ts_label,
                                     .tool_name = tb->tool_name,
                                     .tool_summary = target,
@@ -1046,7 +1270,7 @@ struct AgentBridge::Impl {
                       ta->succeeded ? bridge_detail::truncate_utf8(ta->output_text, 320U) : bridge_detail::truncate_utf8(ta->error_message, 320U);
                   {
                     StateWrite lock{*this};
-                    const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, state.lead_companion);
+                    const auto who = bridge_detail::companion_from_agent_key(ta->who.agent_key, active_turn_lead);
                     const std::string status_str =
                         ta->succeeded ? "done" : (ta->error_kind == "permission_denied" ? "denied" : "error");
 
@@ -1219,7 +1443,7 @@ struct AgentBridge::Impl {
                   {
                     StateWrite lock{*this};
                     ++state.computer.total_turns;
-                    const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, state.lead_companion);
+                    const auto who = bridge_detail::companion_from_agent_key(pr->who.agent_key, active_turn_lead);
                     if (!active_turn_conv_id.empty() && (!pr->served_profile.empty() || !pr->served_model.empty())) {
                       auto& sc = conv_session_context[active_turn_conv_id];
                       if (!pr->served_profile.empty()) {

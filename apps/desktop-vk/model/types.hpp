@@ -95,7 +95,10 @@ struct PendingApprovalView {
   std::string action_name{};
   std::string target{};
   std::string reason{};
-  CompanionId requester{CompanionId::oran};  ///< Agent whose tool call raised the approval.
+  std::string input_preview{};               ///< Redacted command, diff, or JSON arguments for user review.
+  CompanionId requester{CompanionId::oran};  ///< Visual avatar of the agent whose tool call raised the approval.
+  std::string requester_name{};              ///< Dynamic specialist name (or lead name if empty).
+  std::optional<MascotAppearance> requester_appearance{};  ///< Combinatorial avatar for the requester.
   std::string conversation_id{};             ///< Conversation awaiting this approval.
 };
 
@@ -121,6 +124,21 @@ enum class RunStepIcon : std::uint8_t {
   chart,
 };
 
+/// Specialist dynamically created by the lead agent for an on-demand Agent Team.
+struct DynamicTeamMember {
+  std::string name{};                         ///< Lead-chosen specialist name (e.g. "shader-auditor").
+  std::string role{};                         ///< Optional lead-chosen short display role.
+  std::string instructions{};                 ///< Remit and constraints given by the lead agent.
+  CompanionId avatar{CompanionId::scout};     ///< Lead-chosen procedural vector silhouette.
+  std::string avatar_key{};                   ///< Semantic avatar key ("fox"|"cloud"|"droplet"|"shield"|"spark"|"owl"|"star"|"sprout").
+  MascotAppearance appearance{MascotAppearance::from_legacy(CompanionId::scout)};  ///< Full combinatorial avatar & behavior.
+  std::vector<std::string> tools{};           ///< Explicit subset of tools granted to this specialist.
+  RunStepStatus status{RunStepStatus::pending};
+  std::string current_task{};
+  std::string conversation_id{};
+  std::string conversation_title{};
+};
+
 /// Single timestamped execution step inside a branch or coding thread trace.
 struct ParallelRunStep {
   std::string label{};
@@ -130,10 +148,13 @@ struct ParallelRunStep {
   float done_offset_sec{0.0F};
 };
 
-/// One companion's parallel execution branch inside a coordinated run tree.
+/// One dynamic specialist's execution branch inside an Agent Team run tree.
 struct ParallelRunBranch {
   std::string id{};
   CompanionId agent{CompanionId::scout};
+  MascotAppearance appearance{MascotAppearance::from_legacy(CompanionId::scout)};
+  std::string member_name{};  ///< Lead-chosen dynamic specialist name.
+  std::string member_role{};  ///< Optional short display role.
   std::string title{};
   RunStepStatus status{RunStepStatus::done};
   float elapsed_sec{0.0F};
@@ -143,15 +164,17 @@ struct ParallelRunBranch {
   std::optional<PendingApprovalView> inline_approval{};
 };
 
-/// Coordinated multi-agent parallel execution tree rendered inline in the chat timeline.
+/// Coordinated dynamic Agent Team execution tree rendered in the Right Inspector.
 struct ParallelRunView {
   std::string id{};
-  std::string title{"Parallel run"};
+  std::string title{"Agent team"};
   std::string query{};
   std::string phase{"done"};  // "planning" | "working" | "waiting" | "writing" | "done"
+  bool stopped{false};
   float total_elapsed_sec{0.0F};
   std::uint32_t sources_count{0};
   std::uint64_t total_tokens{0};
+  std::vector<DynamicTeamMember> members{};
   std::vector<ParallelRunBranch> branches{};
   std::string answer_lead{};
   std::vector<std::string> answer_points{};
@@ -168,6 +191,7 @@ struct ChatMessage {
   bool stopped{false};
 
   ChatItemKind kind{ChatItemKind::message};
+  std::int64_t created_at_ms{0};
   std::string timestamp_label{};
   std::string date_group{};
   std::string quoted_sender{};
@@ -204,6 +228,7 @@ struct ConversationSummary {
   std::string subtitle{};
   std::optional<CompanionId> avatar_companion{};
   std::string preview_text{};
+  std::int64_t updated_at_ms{0};
   std::string time_label{};
   std::uint32_t unread_count{0};
   std::vector<CompanionId> members{};
@@ -231,6 +256,7 @@ struct AgentMemberState {
   CompanionId id{CompanionId::oran};
   std::string name{};
   std::string role_title{};
+  MascotAppearance appearance{MascotAppearance::lead_default()};
   AgentOnlineStatus status{AgentOnlineStatus::online};
   std::string assigned_model{"claude-sonnet-4-6"};
   ReasoningEffort reasoning_effort{ReasoningEffort::high};
@@ -249,6 +275,7 @@ struct CodingThreadView {
   CodingThreadStatus status{CodingThreadStatus::waiting_on_you};
   std::string pr_tag{};
   std::string model_label{};
+  std::int64_t updated_at_ms{0};
   std::string time_ago{};
   CompanionId assignee{CompanionId::fern};
   std::string detail_markdown{};
@@ -265,6 +292,7 @@ struct RoutineView {
   std::string schedule_label{};
   bool enabled{true};
   RoutineIconKind icon_kind{RoutineIconKind::git_branch};
+  std::int64_t last_run_at_ms{0};
   std::string last_run_label{};
   std::string conversation_id{};
 };
@@ -472,8 +500,10 @@ struct AgentSnapshot {
 
   CompanionId lead_companion{CompanionId::oran};
   CompanionMood active_mood{CompanionMood::idle};
-  std::string status_line{"准备好了，随时可以开始"};
+  std::string status_line{"Ready"};
   bool busy{false};
+  std::string active_turn_conversation_id{};
+  std::vector<std::string> queued_prompts{};
 
   std::string active_conversation_id{};
   std::vector<ConversationSummary> conversations{};
@@ -481,8 +511,10 @@ struct AgentSnapshot {
   std::vector<MemoryNoteView> notes{};
   std::vector<ReminderView> reminders{};
   std::optional<PendingApprovalView> pending_approval{};
+  std::vector<PendingApprovalView> pending_approvals{};
 
   std::vector<AgentMemberState> agents{};
+  std::vector<DynamicTeamMember> recent_team_members{};
   std::vector<CodingThreadView> coding_threads{};
   std::vector<RoutineView> routines{};
   TokenUsageSnapshot usage{};
@@ -492,6 +524,9 @@ struct AgentSnapshot {
   std::string waiting_agent_banner{};
   std::uint64_t due_reminder_seq{0U};
   std::string due_reminder_notice{};
+  std::uint64_t storage_error_seq{0U};
+  std::string storage_error_notice{};
+  std::uint64_t attention_seq{0U};
 
   SessionContextView active_session_context{};
   std::vector<RecalledMemoryHit> recalled_notes{};
