@@ -22,6 +22,11 @@ struct TeamMemberSpec {
   std::string name{};
   std::string instructions{};
   std::vector<std::string> tools{};
+  std::string role{};
+  std::string avatar{};
+  std::string color{};
+  std::string accessory{};
+  std::string behavior{};
 };
 
 struct TeamCreateRequest {

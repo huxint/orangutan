@@ -27,6 +27,14 @@ TEST_CASE("Team tools validate authority fields, task revisions and bounded dyna
         std::pair{tool::TEAM_CREATE_NAME,
                   R"({"goal":"goal","members":[{"name":"leader","instructions":"spoof","tools":[]}]})"},
         std::pair{tool::TEAM_CREATE_NAME, R"({"goal":"goal","members":[],"scope":"other"})"},
+        std::pair{tool::TEAM_CREATE_NAME,
+                  R"({"goal":"goal","members":[{"name":"bad-avatar","instructions":"x","tools":[],"avatar":"dragon"}]})"},
+        std::pair{tool::TEAM_CREATE_NAME,
+                  R"({"goal":"goal","members":[{"name":"bad-color","instructions":"x","tools":[],"color":"neon"}]})"},
+        std::pair{tool::TEAM_CREATE_NAME,
+                  R"({"goal":"goal","members":[{"name":"bad-acc","instructions":"x","tools":[],"accessory":"jetpack"}]})"},
+        std::pair{tool::TEAM_CREATE_NAME,
+                  R"({"goal":"goal","members":[{"name":"bad-beh","instructions":"x","tools":[],"behavior":"chaotic"}]})"},
         std::pair{tool::TEAM_MEMBER_ADD_NAME,
                   R"({"name":"custom","instructions":"inspect","tools":["FileRead","FileRead"]})"},
         std::pair{tool::TEAM_TASK_CREATE_NAME, R"({"key":"a","member":"one","prompt":"inspect","depends_on":["a"]})"},
@@ -50,9 +58,10 @@ TEST_CASE("Team tools validate authority fields, task revisions and bounded dyna
     const std::array valid{
         std::pair{
             tool::TEAM_CREATE_NAME,
-            R"({"goal":"goal","members":[{"name":"协议考古","instructions":"trace protocol history","tools":[]}]})"},
-        std::pair{tool::TEAM_MEMBER_ADD_NAME,
-                  R"({"name":"edge-cases","instructions":"find boundary cases","tools":["FileRead"]})"},
+            R"({"goal":"goal","members":[{"name":"协议考古","role":"Protocol Historian","avatar":"owl","color":"sky","accessory":"glasses","behavior":"curious","instructions":"trace protocol history","tools":[]}]})"},
+        std::pair{
+            tool::TEAM_MEMBER_ADD_NAME,
+            R"({"name":"edge-cases","role":"Boundary Prober","avatar":"star","color":"violet","accessory":"crown","behavior":"playful","instructions":"find boundary cases","tools":["FileRead"]})"},
         std::pair{tool::TEAM_TASK_CREATE_NAME, R"({"key":"a","member":"one","prompt":"inspect"})"},
         std::pair{
             tool::TEAM_TASK_UPDATE_NAME,

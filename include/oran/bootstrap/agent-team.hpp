@@ -25,6 +25,12 @@ struct TeamMemberSnapshot {
   std::string agent_key{};
   std::string session_id{};
   std::vector<std::string> tools{};
+  std::string role{};
+  std::string avatar{};
+  std::string color{};
+  std::string accessory{};
+  std::string behavior{};
+  std::string instructions{};
 };
 
 struct TeamTaskSnapshot {

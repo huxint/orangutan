@@ -99,8 +99,8 @@ exactly-once external effects.
 
 | Tool | Contract |
 | --- | --- |
-| `TeamCreate` | Goal and initial leader-defined `{name, instructions, tools}` roster. No provider work until assignment. |
-| `TeamMemberAdd` | Add a dynamic specialist while retaining existing conversations. `leader` is a reserved sender name. |
+| `TeamCreate` | Goal and initial leader-defined `{name, instructions, tools}` roster with optional display metadata (`role`, `avatar`, `color`, `accessory`, `behavior`). No provider work until assignment. |
+| `TeamMemberAdd` | Add a dynamic specialist (with optional `role`, `avatar`, `color`, `accessory`, `behavior` display metadata) while retaining existing conversations. `leader` is a reserved sender name. |
 | `TeamTaskCreate` | Unique key, member, prompt and dependencies on existing keys. Returns immediately. Existing-only edges make cycles impossible. |
 | `TeamTaskUpdate` | Exact team ID, key, current attempt, action and feedback. Accept requires a successful report; revise requires a reported/failed task and feedback; cancel starts no replacement. |
 | `TeamGet` | Compact board or one retained report with UTF-8 byte paging. Does not wait or acknowledge notification. |

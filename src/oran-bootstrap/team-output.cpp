@@ -34,8 +34,20 @@ team_output(const BackgroundTasks::Impl::Team& team, bool automatic_delivery, to
             {"tasks", Json::array()}};
   if (request.key.empty()) {
     data["members"] = Json::array();
-    for (const auto& member : team.members)
-      data["members"].push_back({{"name", member.snapshot.name}, {"tools", member.snapshot.tools}});
+    for (const auto& member : team.members) {
+      Json entry{{"name", member.snapshot.name}, {"tools", member.snapshot.tools}};
+      if (!member.snapshot.role.empty())
+        entry["role"] = member.snapshot.role;
+      if (!member.snapshot.avatar.empty())
+        entry["avatar"] = member.snapshot.avatar;
+      if (!member.snapshot.color.empty())
+        entry["color"] = member.snapshot.color;
+      if (!member.snapshot.accessory.empty())
+        entry["accessory"] = member.snapshot.accessory;
+      if (!member.snapshot.behavior.empty())
+        entry["behavior"] = member.snapshot.behavior;
+      data["members"].push_back(std::move(entry));
+    }
     for (const auto& work : team.work)
       data["tasks"].push_back(task_value(work.snapshot));
   } else {

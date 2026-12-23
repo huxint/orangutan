@@ -324,3 +324,76 @@ TEST_CASE("Replaced teams reject old reviews and retain paged evidence until rep
       },
       5s);
 }
+
+TEST_CASE("Dynamic member presentation traits propagate to board and TeamGet without altering prompt cache prefix",
+          "[bootstrap][teams][cache]") {
+  tests::run_async(
+      [](asio::io_context& io) -> async::Awaitable<void> {
+        Fixture f{io.get_executor()};
+        auto created = co_await f.native(
+            "TeamCreate",
+            {{"goal", "verify dynamic visual traits stay cache-pure"},
+             {"members",
+              Json::array({{{"name", "shader-owl"},
+                            {"role", "Shader Auditor"},
+                            {"avatar", "owl"},
+                            {"color", "sky"},
+                            {"accessory", "glasses"},
+                            {"behavior", "curious"},
+                            {"instructions", "check fragment shader bounds"},
+                            {"tools", Json::array()}}})}});
+        REQUIRE_FALSE(created.is_error);
+        auto added = co_await f.native("TeamMemberAdd",
+                                       {{"name", "star-tester"},
+                                        {"role", "Test Runner"},
+                                        {"avatar", "star"},
+                                        {"color", "violet"},
+                                        {"accessory", "crown"},
+                                        {"behavior", "playful"},
+                                        {"instructions", "run unit suites"},
+                                        {"tools", Json::array()}});
+        REQUIRE_FALSE(added.is_error);
+
+        const auto board = f.board();
+        REQUIRE(board.members.size() == 2);
+        CHECK(board.members[0].name == "shader-owl");
+        CHECK(board.members[0].role == "Shader Auditor");
+        CHECK(board.members[0].avatar == "owl");
+        CHECK(board.members[0].color == "sky");
+        CHECK(board.members[0].accessory == "glasses");
+        CHECK(board.members[0].behavior == "curious");
+        CHECK(board.members[1].name == "star-tester");
+        CHECK(board.members[1].avatar == "star");
+        CHECK(board.members[1].color == "violet");
+        CHECK(board.members[1].accessory == "crown");
+        CHECK(board.members[1].behavior == "playful");
+
+        auto got = co_await f.native("TeamGet", Json::object());
+        REQUIRE_FALSE(got.is_error);
+        const auto payload = Json::parse(*got.data_json);
+        REQUIRE(payload.at("members").size() == 2);
+        CHECK(payload.at("members")[0].at("role") == "Shader Auditor");
+        CHECK(payload.at("members")[0].at("avatar") == "owl");
+        CHECK(payload.at("members")[0].at("color") == "sky");
+        CHECK(payload.at("members")[0].at("accessory") == "glasses");
+        CHECK(payload.at("members")[0].at("behavior") == "curious");
+
+        REQUIRE(f.command(tool::TeamTaskCreateRequest{"t1", "shader-owl", "audit", {}}));
+        REQUIRE(f.command(tool::TeamTaskCreateRequest{"t2", "star-tester", "test", {}}));
+        static_cast<void>(co_await f.settled("t1"));
+        static_cast<void>(co_await f.settled("t2"));
+        std::vector<const provider::Request*> spec_reqs;
+        for (const auto& req : f.provider.requests) {
+          if (!assignment(req).empty()) {
+            spec_reqs.push_back(&req);
+          }
+        }
+        REQUIRE(spec_reqs.size() == 2);
+        CHECK(spec_reqs[0]->system_prompt == spec_reqs[1]->system_prompt);
+        CHECK_FALSE(spec_reqs[0]->system_prompt->contains("Shader Auditor"));
+        CHECK_FALSE(spec_reqs[0]->system_prompt->contains("glasses"));
+        CHECK_FALSE(spec_reqs[0]->system_prompt->contains("curious"));
+        co_await f.shutdown();
+      },
+      5s);
+}

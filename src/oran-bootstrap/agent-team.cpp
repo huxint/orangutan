@@ -117,7 +117,13 @@ Result<void> BackgroundTasks::Impl::add_team_member(const AgentSessionOptions& p
   team->members.push_back({.snapshot = {.name = std::move(specification.name),
                                         .agent_key = agent_key,
                                         .session_id = session_id,
-                                        .tools = std::move(specification.tools)},
+                                        .tools = std::move(specification.tools),
+                                        .role = std::move(specification.role),
+                                        .avatar = std::move(specification.avatar),
+                                        .color = std::move(specification.color),
+                                        .accessory = std::move(specification.accessory),
+                                        .behavior = std::move(specification.behavior),
+                                        .instructions = specification.instructions},
                            .instructions = std::move(specification.instructions),
                            .child = std::move(child)});
   return {};

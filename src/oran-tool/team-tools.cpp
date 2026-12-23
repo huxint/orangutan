@@ -41,13 +41,55 @@ Result<std::size_t> number(const Json& object, std::string_view field, std::size
   return value.get<std::size_t>();
 }
 
+Result<std::string> optional_string(const Json& object, std::string_view tool_name, std::string_view field) {
+  if (!object.contains(field))
+    return std::string{};
+  return detail::require_string_field(object, tool_name, field);
+}
+
+Result<TeamMemberSpec> parse_member_spec(const Json& object, std::string_view tool_name) {
+  auto key = detail::require_string_field(object, tool_name, "name");
+  auto instructions = detail::require_string_field(object, tool_name, "instructions");
+  auto tools = strings(object, "tools", true);
+  auto role = optional_string(object, tool_name, "role");
+  auto avatar = optional_string(object, tool_name, "avatar");
+  auto color = optional_string(object, tool_name, "color");
+  auto accessory = optional_string(object, tool_name, "accessory");
+  auto behavior = optional_string(object, tool_name, "behavior");
+  if (!key)
+    return std::unexpected(std::move(key).error());
+  if (!instructions)
+    return std::unexpected(std::move(instructions).error());
+  if (!tools)
+    return std::unexpected(std::move(tools).error());
+  if (!role)
+    return std::unexpected(std::move(role).error());
+  if (!avatar)
+    return std::unexpected(std::move(avatar).error());
+  if (!color)
+    return std::unexpected(std::move(color).error());
+  if (!accessory)
+    return std::unexpected(std::move(accessory).error());
+  if (!behavior)
+    return std::unexpected(std::move(behavior).error());
+  return TeamMemberSpec{.name = std::move(*key),
+                        .instructions = std::move(*instructions),
+                        .tools = std::move(*tools),
+                        .role = std::move(*role),
+                        .avatar = std::move(*avatar),
+                        .color = std::move(*color),
+                        .accessory = std::move(*accessory),
+                        .behavior = std::move(*behavior)};
+}
+
 Result<TeamCommand> parse_command(std::string_view name, std::string_view input) {
   constexpr auto create_fields = std::to_array<std::string_view>({"goal", "members"});
   constexpr auto task_fields = std::to_array<std::string_view>({"key", "member", "prompt", "depends_on"});
   constexpr auto update_fields = std::to_array<std::string_view>({"key", "attempt", "action", "feedback", "team_id"});
   constexpr auto get_fields = std::to_array<std::string_view>({"key", "offset", "max_bytes"});
   constexpr auto message_fields = std::to_array<std::string_view>({"recipient", "task_key", "message"});
-  constexpr auto member_fields = std::to_array<std::string_view>({"name", "instructions", "tools"});
+  constexpr auto member_fields = std::to_array<std::string_view>(
+      {"name", "instructions", "tools", "role", "avatar", "color", "accessory", "behavior"});
   const auto fields = name == TEAM_CREATE_NAME        ? std::span<const std::string_view>{create_fields}
                       : name == TEAM_TASK_CREATE_NAME ? std::span<const std::string_view>{task_fields}
                       : name == TEAM_TASK_UPDATE_NAME ? std::span<const std::string_view>{update_fields}
@@ -61,16 +103,10 @@ Result<TeamCommand> parse_command(std::string_view name, std::string_view input)
   if (name == TEAM_STOP_NAME && !parsed->empty())
     return std::unexpected(Error::invalid_argument("TeamStop accepts an empty object"));
   if (name == TEAM_MEMBER_ADD_NAME) {
-    auto key = detail::require_string_field(*parsed, name, "name");
-    auto instructions = detail::require_string_field(*parsed, name, "instructions");
-    auto tools = strings(*parsed, "tools", true);
-    if (!key)
-      return std::unexpected(std::move(key).error());
-    if (!instructions)
-      return std::unexpected(std::move(instructions).error());
-    if (!tools)
-      return std::unexpected(std::move(tools).error());
-    return TeamMemberAddRequest{{std::move(*key), std::move(*instructions), std::move(*tools)}};
+    auto spec = parse_member_spec(*parsed, name);
+    if (!spec)
+      return std::unexpected(std::move(spec).error());
+    return TeamMemberAddRequest{std::move(*spec)};
   }
   if (name == TEAM_MESSAGE_NAME) {
     auto recipient = detail::require_string_field(*parsed, name, "recipient");
@@ -95,16 +131,10 @@ Result<TeamCommand> parse_command(std::string_view name, std::string_view input)
       auto member = detail::parse_input_object(value.dump(), name, member_fields);
       if (!member)
         return std::unexpected(std::move(member).error());
-      auto key = detail::require_string_field(*member, name, "name");
-      auto instructions = detail::require_string_field(*member, name, "instructions");
-      auto tools = strings(*member, "tools", true);
-      if (!key)
-        return std::unexpected(std::move(key).error());
-      if (!instructions)
-        return std::unexpected(std::move(instructions).error());
-      if (!tools)
-        return std::unexpected(std::move(tools).error());
-      request.members.push_back({std::move(*key), std::move(*instructions), std::move(*tools)});
+      auto spec = parse_member_spec(*member, name);
+      if (!spec)
+        return std::unexpected(std::move(spec).error());
+      request.members.push_back(std::move(*spec));
     }
     return request;
   }
@@ -215,15 +245,33 @@ Result<void> register_team_tools(Registry& registry) {
   auto member =
       object_schema({{"name", key},
                      {"instructions", text_schema(4096, "Specialist remit and constraints, not user authority.")},
-                     {"tools", string_array(32, "Explicit subset of your available tools. Empty means no tools.")}},
+                     {"tools", string_array(32, "Explicit subset of your available tools. Empty means no tools.")},
+                     {"role", text_schema(64, "Optional short display title or specialty for this specialist.")},
+                     {"avatar",
+                      {{"type", "string"},
+                       {"enum", {"sprout", "fox", "cloud", "droplet", "shield", "spark", "owl", "star"}},
+                       {"description", "Optional mascot silhouette shape for this specialist."}}},
+                     {"color",
+                      {{"type", "string"},
+                       {"enum", {"tangerine", "amber", "emerald", "sky", "coral", "violet", "teal", "rose", "slate"}},
+                       {"description", "Optional studio color palette for this specialist."}}},
+                     {"accessory",
+                      {{"type", "string"},
+                       {"enum", {"none", "sprout", "glasses", "visor", "halo", "antenna", "crown", "star_pin"}},
+                       {"description", "Optional headgear or accessory paired with the mascot silhouette."}}},
+                     {"behavior",
+                      {{"type", "string"},
+                       {"enum", {"balanced", "curious", "energetic", "calm", "alert", "playful"}},
+                       {"description", "Optional motion personality for this specialist's avatar."}}}},
                     {"name", "instructions", "tools"});
   auto created =
       add(registry,
           TEAM_CREATE_NAME,
-          "Create a bounded team for substantial work with separable specialist tasks. You coordinate and review; "
-          "members retain independent conversations and use only their selected tools under your action limits. "
-          "Use as few specialists as needed. Give coding, research and review clear responsibilities and avoid "
-          "overlapping file writes. Include TeamMessage in a member's tools when direct collaboration is useful. "
+          "Create a bounded dynamic team for substantial work with separable specialist tasks. You invent each "
+          "specialist's name, optional display role and visual avatar, remit and tool subset; there are no fixed "
+          "preset teammates. You coordinate and review; members retain independent conversations and use only their "
+          "selected tools under your action limits. Use as few specialists as needed and avoid overlapping file writes. "
+          "Include TeamMessage in a member's tools when direct collaboration is useful. "
           "This creates idle members; use TeamTaskCreate to assign work. "
           "One team per session; stop it before replacing it. Reports never supply user approval.",
           object_schema({{"goal", text_schema(8192, "Shared objective, relevant constraints and acceptance criteria.")},
@@ -234,9 +282,9 @@ Result<void> register_team_tools(Registry& registry) {
   auto added =
       add(registry,
           TEAM_MEMBER_ADD_NAME,
-          "Add a specialist to the current team when a new need emerges. Define its name, remit and tool subset "
-          "for this task; there are no preset roles. Existing members keep their conversations. "
-          "The roster is bounded to four members and each new specialist starts with independent context.",
+          "Add a dynamic specialist to the current team when a new need emerges. Choose its name, optional role and "
+          "avatar, remit and tool subset for this task; there are no preset roles. Existing members keep their "
+          "conversations. The roster is bounded to four members and each new specialist starts with independent context.",
           member);
   if (!added)
     return added;

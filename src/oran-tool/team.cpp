@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <type_traits>
 
 #include <oran/core/str.hpp>
@@ -21,6 +22,23 @@ bool keys_valid(const std::vector<std::string>& keys, std::size_t maximum) {
   auto ordered = keys;
   std::ranges::sort(ordered);
   return std::ranges::adjacent_find(ordered) == ordered.end();
+}
+bool optional_enum_valid(std::string_view value, std::span<const std::string_view> allowed) {
+  return value.empty() || std::ranges::contains(allowed, value);
+}
+bool member_valid(const TeamMemberSpec& member) {
+  constexpr auto avatars =
+      std::to_array<std::string_view>({"sprout", "fox", "cloud", "droplet", "shield", "spark", "owl", "star"});
+  constexpr auto colors = std::to_array<std::string_view>(
+      {"tangerine", "amber", "emerald", "sky", "coral", "violet", "teal", "rose", "slate"});
+  constexpr auto accessories = std::to_array<std::string_view>(
+      {"none", "sprout", "glasses", "visor", "halo", "antenna", "crown", "star_pin"});
+  constexpr auto behaviors =
+      std::to_array<std::string_view>({"balanced", "curious", "energetic", "calm", "alert", "playful"});
+  return key_valid(member.name) && member.name != "leader" && text_valid(member.instructions, 4096) &&
+         keys_valid(member.tools, 32) && (member.role.empty() || key_valid(member.role)) &&
+         optional_enum_valid(member.avatar, avatars) && optional_enum_valid(member.color, colors) &&
+         optional_enum_valid(member.accessory, accessories) && optional_enum_valid(member.behavior, behaviors);
 }
 }  // namespace
 
@@ -43,15 +61,13 @@ core::Result<void> validate_team_command(const TeamCommand& command) {
             return false;
           std::vector<std::string> names;
           for (const auto& member : request.members) {
-            if (!key_valid(member.name) || member.name == "leader" || !text_valid(member.instructions, 4096) ||
-                !keys_valid(member.tools, 32))
+            if (!member_valid(member))
               return false;
             names.push_back(member.name);
           }
           return keys_valid(names, 4);
         } else if constexpr (std::is_same_v<T, TeamMemberAddRequest>) {
-          return key_valid(request.member.name) && request.member.name != "leader" &&
-                 text_valid(request.member.instructions, 4096) && keys_valid(request.member.tools, 32);
+          return member_valid(request.member);
         } else if constexpr (std::is_same_v<T, TeamTaskCreateRequest>) {
           return key_valid(request.key) && key_valid(request.member) && text_valid(request.prompt, 8192) &&
                  keys_valid(request.depends_on, 32) && !std::ranges::contains(request.depends_on, request.key);
