@@ -116,6 +116,9 @@ public:
       poke.connect(tcp::endpoint{asio::ip::make_address("127.0.0.1"), port_}, ignored);
       poke.close(ignored);
     }
+    if (worker_.joinable()) {
+      worker_.join();
+    }
     acceptor_.close(ignored);
   }
 
@@ -343,6 +346,12 @@ TEST_CASE("AgentSession resumes persisted context through the HTTP provider boun
     REQUIRE(backend.has_value());
     auto assembly = bootstrap::RuntimeAssembly::build(workspace.path.string(), blocking.get_executor());
     REQUIRE(assembly.has_value());
+    struct ScopedPoolJoin {
+      asio::thread_pool& pool;
+      ~ScopedPoolJoin() {
+        pool.join();
+      }
+    } join_blocking{blocking};
 
     test::run_async(
         [&](asio::io_context& io) -> async::Awaitable<void> {
@@ -361,6 +370,7 @@ TEST_CASE("AgentSession resumes persisted context through the HTTP provider boun
 
           auto result =
               co_await asio::co_spawn(caller, (*session)->run_prompt({.prompt = prompt}), asio::use_awaitable);
+          blocking.join();
 
           INFO((result ? "" : result.error().message()));
           REQUIRE(result.has_value());
@@ -415,6 +425,7 @@ TEST_CASE("HttpProviderBackend constructs an HTTP-backed provider system", "[uni
     auto req = request();
     req.stream = false;
     auto response = co_await backend->system().send(std::move(req), backend->route().primary, nullptr);
+    blocking.join();
 
     REQUIRE(response.has_value());
     REQUIRE(std::get<core::TextContent>(response->blocks.front()).text == "backend ok");
@@ -452,6 +463,7 @@ TEST_CASE("HttpProviderBackend streams an Anthropic SSE turn through the EventSi
     auto response = co_await backend->system().send(request(),  // request().stream == true
                                                     backend->route().primary,
                                                     &sink);
+    blocking.join();
 
     REQUIRE(response.has_value());
     REQUIRE(response->blocks.size() == 1);

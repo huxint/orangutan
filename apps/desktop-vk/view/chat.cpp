@@ -280,6 +280,7 @@ struct MeasuredItem {
   float bubble_h{0.0F};
   float card_w{0.0F};
   float card_h{0.0F};
+  bool stream_snapped{false};
   QuoteLayout quote{};
 };
 
@@ -772,6 +773,16 @@ struct PendingHoverBar {
 }
 
 void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_x, float origin_y) {
+  if (!layout.blocks.empty()) {
+    const auto& tail = *layout.blocks.back();
+    if (tail.is_streaming_code ||
+        std::ranges::any_of(tail.decor, [](const md::LaidDecor& d) {
+          return d.kind == md::LaidDecor::Kind::math_shimmer;
+        })) {
+      return;
+    }
+  }
+
   const float pulse = 0.32F + 0.68F * std::abs(std::sin(ctx.time_sec * 4.5F));
   float cx = origin_x;
   float cy = origin_y;
@@ -779,8 +790,13 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
 
   for (std::size_t bi = layout.blocks.size(); bi > 0U; --bi) {
     const auto& blk = *layout.blocks[bi - 1U];
+    bool saw_anchor = false;
     for (std::size_t ri = blk.runs.size(); ri > 0U; --ri) {
       const auto& r = blk.runs[ri - 1U];
+      if (r.role == md::RunRole::diagram_anchor || r.role == md::RunRole::math_anchor) {
+        saw_anchor = true;
+        continue;
+      }
       if (r.selectable) {
         cx = origin_x + r.box.x + r.box.w + 2.0F;
         cy = origin_y + layout.block_y[bi - 1U] + r.box.y + 1.0F;
@@ -788,6 +804,9 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
         ctx.dl.rect(Rect{cx, cy, 2.0F, ch}, 1.0F, ctx.theme.accent.with_alpha(pulse));
         return;
       }
+    }
+    if (saw_anchor && bi == layout.blocks.size()) {
+      return;
     }
   }
   ctx.dl.rect(Rect{cx, cy + 2.0F, 2.0F, ch}, 1.0F, ctx.theme.accent.with_alpha(pulse));
@@ -843,8 +862,15 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
     const float body_h = std::max(cached.layout.height, 18.0F);
     const float raw_body_h = (item.quote.height > 0.0F ? item.quote.height + 10.0F : 0.0F) + body_h;
     if (msg.streaming && motion != nullptr && !state.reduce_motion) {
-      item.bubble_h =
-          motion->spring(widget_id("chat.stream.h", widget_id(msg.id)), raw_body_h, kSpringCrisp, true);
+      const std::uint64_t stream_h_id = widget_id("chat.stream.h", widget_id(msg.id));
+      const std::optional<float> current = motion->peek_spring(stream_h_id);
+      if (current.has_value() && raw_body_h - *current > 48.0F) {
+        motion->snap_spring(stream_h_id, raw_body_h);
+        item.bubble_h = raw_body_h;
+        item.stream_snapped = true;
+      } else {
+        item.bubble_h = motion->spring(stream_h_id, raw_body_h, kSpringCrisp, true);
+      }
     } else {
       item.bubble_h = raw_body_h;
     }
@@ -1382,6 +1408,11 @@ void render_chat_view(UiCtx& ctx,
 
   const float total_content_h = cursor_y + bottom_content_pad;
   state.scroll.set_bounds(total_content_h, timeline_rect.h);
+  const bool any_stream_snapped =
+      std::ranges::any_of(items, [](const MeasuredItem& it) noexcept { return it.stream_snapped; });
+  if (any_stream_snapped && state.scroll.pinned_to_bottom) {
+    state.scroll.scroll_to_bottom(true);
+  }
   if (col_resized) {
     if (state.scroll.pinned_to_bottom) {
       state.scroll.scroll_to_bottom(true);

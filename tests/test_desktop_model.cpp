@@ -705,6 +705,39 @@ TEST_CASE("Showcase room-iui covers all six ui:* kinds, implicit upgrades, and l
   const auto snap_restored = bridge.snapshot();
   REQUIRE(snap_restored->messages.back().id == "iui-fern-1");
   REQUIRE(snap_restored->messages.back().text == full_text);
+
+  // Regression: seed_showcase_state() must unconditionally register and activate "room-desktop" even after start()
+  // initializes a generated conversation ID (matching CLI `--showcase --conversation room-desktop`).
+  {
+    TempDir ws{"showcase-rd-ws"};
+    TempDir st{"showcase-rd-state"};
+    AgentBridge started_bridge;
+    std::string err;
+    REQUIRE(started_bridge.start(
+        AgentBridgeOptions{
+            .workspace_path = ws.path.string(),
+            .state_dir = st.path.string(),
+            .demo_mode = true,
+        },
+        err));
+    const auto pre_snap = started_bridge.snapshot();
+    REQUIRE_FALSE(pre_snap->active_conversation_id.empty());
+    REQUIRE(pre_snap->active_conversation_id != "room-desktop");
+
+    started_bridge.seed_showcase_state();
+    const auto seeded = started_bridge.snapshot();
+    REQUIRE(seeded->active_conversation_id == "room-desktop");
+    REQUIRE(std::ranges::any_of(seeded->conversations, [](const ConversationSummary& c) {
+      return c.id == "room-desktop";
+    }));
+    started_bridge.select_conversation("room-iui");
+    REQUIRE(started_bridge.snapshot()->active_conversation_id == "room-iui");
+    started_bridge.select_conversation("room-desktop");
+    const auto back_rd = started_bridge.snapshot();
+    REQUIRE(back_rd->active_conversation_id == "room-desktop");
+    REQUIRE_FALSE(back_rd->messages.empty());
+    started_bridge.stop();
+  }
 }
 
 TEST_CASE("DesktopStore upsert_message and upsert_messages persist incrementally without erasing siblings",

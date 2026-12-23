@@ -4573,6 +4573,95 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
     REQUIRE(std::ranges::any_of(donut_wide.primitives,
                                 [](const iui::IuiPrimitive& p) { return p.kind == iui::IuiPrimitive::Kind::arc; }));
     REQUIRE(donut_compact.height > donut_wide.height + 40.0F);
+
+    // Donut legend uses uniform 1-decimal precision when any slice is fractional (<100), and stays integer otherwise.
+    const iui::IuiBlock mixed_donut_blk = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"donut","title":"RSS","unit":"MB","data":[
+          {"label":"Glyph Atlas","value":18.4},
+          {"label":"Vulkan Swapchain","value":16.2},
+          {"label":"Agent Runtime","value":11.0}
+        ]})");
+    const iui::IuiScene mixed_donut = iui::layout_iui(mixed_donut_blk, pal, measurer, 760.0F);
+    check_scene_invariants(mixed_donut, 760.0F);
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "18.4 MB"; }));
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "16.2 MB"; }));
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "11.0 MB"; }));
+    REQUIRE(std::ranges::none_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "11 MB"; }));
+
+    const iui::IuiBlock int_donut_blk = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"donut","title":"Counts","unit":"MB","data":[
+          {"label":"Alpha","value":12},
+          {"label":"Beta","value":24}
+        ]})");
+    const iui::IuiScene int_donut = iui::layout_iui(int_donut_blk, pal, measurer, 760.0F);
+    check_scene_invariants(int_donut, 760.0F);
+    REQUIRE(std::ranges::any_of(int_donut.labels, [](const iui::IuiLabel& l) { return l.text == "12 MB"; }));
+    REQUIRE(std::ranges::any_of(int_donut.labels, [](const iui::IuiLabel& l) { return l.text == "24 MB"; }));
+  }
+
+  SECTION("ui:steps details and ui:cards bullets render inline Markdown bold, code, and italic with stripped delimiters") {
+    const iui::IuiPalette dark_pal = iui::IuiPalette::from_theme(dark_theme());
+    const Color light_code_ink = hex(0xB83254);
+    const Color dark_code_ink = hex(0xF08AA4);
+
+    const iui::IuiBlock steps_md = iui::parse_iui(
+        "ui:steps",
+        R"({"title":"Verification","steps":[
+          {"title":"Tests","status":"done","meta":"1.2s","detail":"`test-desktop-core` passed with **0 warnings** and *strict* 2 * 3 math."}
+        ]})");
+    const iui::IuiScene steps_light = iui::layout_iui(steps_md, pal, measurer, 760.0F);
+    const iui::IuiScene steps_dark = iui::layout_iui(steps_md, dark_pal, measurer, 760.0F);
+    check_scene_invariants(steps_light, 760.0F);
+    check_scene_invariants(steps_dark, 760.0F);
+
+    REQUIRE(std::ranges::any_of(steps_light.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "test-desktop-core" && l.font == FontStyle::mono &&
+             l.color.r == Catch::Approx(light_code_ink.r) && l.color.g == Catch::Approx(light_code_ink.g);
+    }));
+    REQUIRE(std::ranges::any_of(steps_dark.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "test-desktop-core" && l.font == FontStyle::mono &&
+             l.color.r == Catch::Approx(dark_code_ink.r) && l.color.g == Catch::Approx(dark_code_ink.g);
+    }));
+    REQUIRE(std::ranges::any_of(steps_light.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "0 warnings" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
+    }));
+    REQUIRE(std::ranges::any_of(steps_light.labels, [](const iui::IuiLabel& l) {
+      return l.text == "strict" && l.font == FontStyle::italic;
+    }));
+    REQUIRE(steps_light.plain.contains("test-desktop-core passed with 0 warnings and strict 2 * 3 math."));
+    REQUIRE_FALSE(steps_light.plain.contains("**"));
+    REQUIRE_FALSE(steps_light.plain.contains("`"));
+
+    const iui::IuiBlock cards_md = iui::parse_iui(
+        "ui:cards",
+        R"({"title":"Compare","columns":2,"items":[
+          {"title":"Vulkan SDF","subtitle":"Uses **GLSL 450** + `HarfBuzz`","points":[
+            "**1.4 ms** p95 frame time",
+            "Streaming-safe `parse_appended` with *zero* reflow."
+          ]},
+          {"title":"Baseline","points":["Plain bullet"]}
+        ]})");
+    const iui::IuiScene cards_scene = iui::layout_iui(cards_md, pal, measurer, 760.0F);
+    check_scene_invariants(cards_scene, 760.0F);
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "GLSL 450" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
+    }));
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "HarfBuzz" && l.font == FontStyle::mono && l.color.r == Catch::Approx(light_code_ink.r);
+    }));
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "1.4 ms" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
+    }));
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+      return l.text == "parse_appended" && l.font == FontStyle::mono && l.color.r == Catch::Approx(light_code_ink.r);
+    }));
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [](const iui::IuiLabel& l) {
+      return l.text == "zero" && l.font == FontStyle::italic;
+    }));
+    REQUIRE_FALSE(cards_scene.plain.contains("**"));
+    REQUIRE_FALSE(cards_scene.plain.contains("`"));
   }
 
   SECTION("steps, cards, and actions emit expected primitives, action buttons, and compact-width reflow") {

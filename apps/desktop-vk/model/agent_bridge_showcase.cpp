@@ -107,8 +107,7 @@ void AgentBridge::seed_showcase_state() {
   Impl::StateWrite lock{*impl_};
   impl_->showcase_pinned = true;
   const auto ts = bridge_detail::now_ms();
-  const std::string cid =
-      impl_->state.active_conversation_id.empty() ? "room-desktop" : impl_->state.active_conversation_id;
+  const std::string cid = "room-desktop";
   impl_->state.active_conversation_id = cid;
   impl_->state.model_name = "claude-opus-4-6";
   impl_->state.settings.model_name = "claude-opus-4-6";

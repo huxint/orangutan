@@ -41,7 +41,7 @@ struct ToneColors {
   return {.fg = pal.muted, .bg = pal.hover_bg};
 }
 
-[[nodiscard]] std::string format_compact_number(double v, std::string_view unit = {}) {
+[[nodiscard]] std::string format_compact_number(double v, std::string_view unit = {}, bool fixed_one_decimal = false) {
   if (!std::isfinite(v)) {
     return "0";
   }
@@ -53,6 +53,8 @@ struct ToneColors {
     num = std::format("{:.1f}M", v / 1'000'000.0);
   } else if (av >= 10'000.0) {
     num = std::format("{:.1f}K", v / 1'000.0);
+  } else if (fixed_one_decimal) {
+    num = std::format("{:.1f}", v);
   } else if (av >= 1'000.0 && std::abs(v - std::round(v)) < 1e-4) {
     num = std::format("{:.0f}", v);
   } else if (std::abs(v - std::round(v)) < 1e-4) {
@@ -133,122 +135,395 @@ struct ToneColors {
   return out;
 }
 
-[[nodiscard]] std::vector<std::string> wrap_text(TextMeasurer& measurer,
-                                                 std::string_view text,
-                                                 float pt,
-                                                 FontStyle font,
-                                                 float max_w) {
-  std::vector<std::string> lines;
+enum class RichStyle : std::uint8_t {
+  plain = 0,
+  bold,
+  italic,
+  code,
+};
+
+struct RichSpan {
+  RichStyle style{RichStyle::plain};
+  std::string text{};
+};
+
+struct StyledRun {
+  RichStyle style{RichStyle::plain};
+  std::string text{};
+  float width{0.0F};
+};
+
+struct RichLine {
+  std::vector<StyledRun> runs{};
+};
+
+[[nodiscard]] constexpr FontStyle rich_font_style(RichStyle st) noexcept {
+  switch (st) {
+    case RichStyle::bold:
+      return FontStyle::semibold;
+    case RichStyle::italic:
+      return FontStyle::italic;
+    case RichStyle::code:
+      return FontStyle::mono;
+    case RichStyle::plain:
+      return FontStyle::regular;
+  }
+  return FontStyle::regular;
+}
+
+[[nodiscard]] Color rich_color(RichStyle st, const IuiPalette& pal, Color base_color) noexcept {
+  switch (st) {
+    case RichStyle::bold:
+      return pal.text;
+    case RichStyle::code:
+      if (pal.on_accent) {
+        return pal.on_accent_fg;
+      }
+      return pal.dark ? hex(0xF08AA4) : hex(0xB83254);
+    case RichStyle::italic:
+    case RichStyle::plain:
+      return base_color;
+  }
+  return base_color;
+}
+
+[[nodiscard]] constexpr bool is_ascii_space(char ch) noexcept {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+[[nodiscard]] std::vector<RichSpan> parse_inline_markdown(std::string_view input) {
+  std::vector<RichSpan> spans;
+  if (input.empty()) {
+    return spans;
+  }
+  if (!input.contains('`') && !input.contains('*') && !input.contains('\\')) {
+    spans.push_back(RichSpan{.style = RichStyle::plain, .text = std::string{input}});
+    return spans;
+  }
+
+  std::string plain_buf;
+  auto flush_plain = [&]() {
+    if (!plain_buf.empty()) {
+      spans.push_back(RichSpan{.style = RichStyle::plain, .text = std::move(plain_buf)});
+      plain_buf.clear();
+    }
+  };
+
+  std::size_t pos = 0U;
+  while (pos < input.size()) {
+    const char ch = input[pos];
+    if (ch == '\\' && pos + 1U < input.size() && (input[pos + 1U] == '*' || input[pos + 1U] == '`')) {
+      plain_buf.push_back(input[pos + 1U]);
+      pos += 2U;
+      continue;
+    }
+
+    if (ch == '`') {
+      const std::size_t close = input.find('`', pos + 1U);
+      if (close != std::string_view::npos && close > pos + 1U) {
+        flush_plain();
+        spans.push_back(RichSpan{.style = RichStyle::code, .text = std::string{input.substr(pos + 1U, close - pos - 1U)}});
+        pos = close + 1U;
+        continue;
+      }
+      if (close == pos + 1U) {
+        plain_buf.append("``");
+        pos += 2U;
+        continue;
+      }
+      plain_buf.push_back(ch);
+      ++pos;
+      continue;
+    }
+
+    if (ch == '*' && pos + 1U < input.size() && input[pos + 1U] == '*') {
+      if (pos + 2U < input.size() && !is_ascii_space(input[pos + 2U])) {
+        std::size_t search = pos + 2U;
+        std::size_t close = std::string_view::npos;
+        while (search + 1U < input.size()) {
+          const std::size_t cand = input.find("**", search);
+          if (cand == std::string_view::npos) {
+            break;
+          }
+          if (cand > pos + 2U && !is_ascii_space(input[cand - 1U])) {
+            close = cand;
+            break;
+          }
+          search = cand + 1U;
+        }
+        if (close != std::string_view::npos) {
+          flush_plain();
+          spans.push_back(
+              RichSpan{.style = RichStyle::bold, .text = std::string{input.substr(pos + 2U, close - pos - 2U)}});
+          pos = close + 2U;
+          continue;
+        }
+      }
+      plain_buf.append("**");
+      pos += 2U;
+      continue;
+    }
+
+    if (ch == '*' && pos + 1U < input.size() && input[pos + 1U] != '*' && !is_ascii_space(input[pos + 1U])) {
+      std::size_t close = std::string_view::npos;
+      for (std::size_t c = pos + 2U; c < input.size(); ++c) {
+        if (input[c] == '*') {
+          const bool doubled_next = (c + 1U < input.size() && input[c + 1U] == '*');
+          const bool doubled_prev = (input[c - 1U] == '*');
+          if (doubled_next) {
+            ++c;
+            continue;
+          }
+          if (!doubled_prev && !is_ascii_space(input[c - 1U])) {
+            close = c;
+            break;
+          }
+        }
+      }
+      if (close != std::string_view::npos) {
+        flush_plain();
+        spans.push_back(
+            RichSpan{.style = RichStyle::italic, .text = std::string{input.substr(pos + 1U, close - pos - 1U)}});
+        pos = close + 1U;
+        continue;
+      }
+    }
+
+    plain_buf.push_back(ch);
+    ++pos;
+  }
+
+  flush_plain();
+  return spans;
+}
+
+[[nodiscard]] std::vector<RichLine> wrap_rich_text(TextMeasurer& measurer,
+                                                   std::string_view text,
+                                                   float pt,
+                                                   float max_w) {
+  std::vector<RichLine> lines;
   if (text.empty()) {
     return lines;
   }
   const float eff_w = std::max(24.0F, max_w);
-  if (measurer.advance(text, pt, font) <= eff_w + 0.25F && !text.contains('\n')) {
-    lines.emplace_back(text);
-    return lines;
-  }
+  const std::vector<RichSpan> spans = parse_inline_markdown(text);
 
-  // Split into UTF-8 tokens: whitespace runs, individual CJK codepoints, or Latin word runs.
-  std::vector<std::string_view> atoms;
-  std::size_t pos = 0U;
-  while (pos < text.size()) {
-    if (text[pos] == '\n') {
-      atoms.push_back(text.substr(pos, 1U));
-      ++pos;
-      continue;
-    }
-    if (text[pos] == ' ' || text[pos] == '\t') {
-      const std::size_t s = pos;
-      while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t')) {
+  struct RichAtom {
+    RichStyle style{RichStyle::plain};
+    std::string_view text{};
+    bool is_newline{false};
+    bool is_ws{false};
+    bool breakable_before{true};
+  };
+
+  std::vector<RichAtom> atoms;
+  bool prev_was_non_ws = false;
+  for (const RichSpan& span : spans) {
+    const std::string_view sv = span.text;
+    std::size_t pos = 0U;
+    while (pos < sv.size()) {
+      if (sv[pos] == '\n') {
+        atoms.push_back(RichAtom{.style = span.style, .text = sv.substr(pos, 1U), .is_newline = true});
+        prev_was_non_ws = false;
         ++pos;
-      }
-      atoms.push_back(text.substr(s, pos - s));
-      continue;
-    }
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(text, pos, cp);
-    if (len == 0U) {
-      break;
-    }
-    if (is_cjk_or_wide(cp)) {
-      atoms.push_back(text.substr(pos, len));
-      pos += len;
-      continue;
-    }
-    const std::size_t s = pos;
-    pos += len;
-    while (pos < text.size() && text[pos] != ' ' && text[pos] != '\t' && text[pos] != '\n') {
-      char32_t ncp = 0;
-      const std::size_t nlen = decode_utf8_codepoint(text, pos, ncp);
-      if (nlen == 0U || is_cjk_or_wide(ncp)) {
-        break;
-      }
-      pos += nlen;
-    }
-    atoms.push_back(text.substr(s, pos - s));
-  }
-
-  std::string cur;
-  for (const std::string_view atom : atoms) {
-    if (atom == "\n") {
-      lines.push_back(std::move(cur));
-      cur.clear();
-      continue;
-    }
-    const bool is_ws = !atom.empty() && (atom.front() == ' ' || atom.front() == '\t');
-    if (is_ws && cur.empty()) {
-      continue;
-    }
-    std::string candidate = cur;
-    candidate.append(atom);
-    if (!cur.empty() && measurer.advance(candidate, pt, font) > eff_w + 0.25F) {
-      while (!cur.empty() && cur.back() == ' ') {
-        cur.pop_back();
-      }
-      lines.push_back(std::move(cur));
-      cur.clear();
-      if (is_ws) {
         continue;
       }
-    }
-    if (cur.empty() && measurer.advance(atom, pt, font) > eff_w + 0.25F) {
-      // Break an overlong unspaced token cleanly at UTF-8 codepoint boundaries.
-      std::size_t p = 0U;
-      while (p < atom.size()) {
-        std::size_t end = p;
-        while (end < atom.size()) {
-          char32_t cp = 0;
-          const std::size_t clen = decode_utf8_codepoint(atom, end, cp);
-          if (clen == 0U) {
-            break;
-          }
-          if (end > p && measurer.advance(atom.substr(p, end + clen - p), pt, font) > eff_w + 0.25F) {
-            break;
-          }
-          end += clen;
+      if (sv[pos] == ' ' || sv[pos] == '\t') {
+        const std::size_t s = pos;
+        while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t')) {
+          ++pos;
         }
-        if (end == p) {
-          char32_t cp = 0;
-          end = p + std::max<std::size_t>(1U, decode_utf8_codepoint(atom, p, cp));
-        }
-        if (end < atom.size()) {
-          lines.emplace_back(atom.substr(p, end - p));
-        } else {
-          cur.assign(atom.substr(p, end - p));
-        }
-        p = end;
+        atoms.push_back(RichAtom{.style = span.style, .text = sv.substr(s, pos - s), .is_ws = true});
+        prev_was_non_ws = false;
+        continue;
       }
-    } else {
-      cur.append(atom);
+      char32_t cp = 0;
+      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      if (len == 0U) {
+        break;
+      }
+      if (is_cjk_or_wide(cp)) {
+        atoms.push_back(
+            RichAtom{.style = span.style, .text = sv.substr(pos, len), .breakable_before = true});
+        prev_was_non_ws = true;
+        pos += len;
+        continue;
+      }
+      const std::size_t s = pos;
+      pos += len;
+      while (pos < sv.size() && sv[pos] != ' ' && sv[pos] != '\t' && sv[pos] != '\n') {
+        char32_t ncp = 0;
+        const std::size_t nlen = decode_utf8_codepoint(sv, pos, ncp);
+        if (nlen == 0U || is_cjk_or_wide(ncp)) {
+          break;
+        }
+        pos += nlen;
+      }
+      atoms.push_back(
+          RichAtom{.style = span.style, .text = sv.substr(s, pos - s), .breakable_before = !prev_was_non_ws});
+      prev_was_non_ws = true;
     }
   }
-  if (!cur.empty() || lines.empty()) {
-    while (!cur.empty() && cur.back() == ' ') {
-      cur.pop_back();
+
+  RichLine cur{};
+  float cur_w = 0.0F;
+
+  auto append_piece = [&](RichStyle style, std::string_view piece) {
+    if (piece.empty()) {
+      return;
+    }
+    const FontStyle fs = rich_font_style(style);
+    if (!cur.runs.empty() && cur.runs.back().style == style) {
+      StyledRun& back = cur.runs.back();
+      const float old_w = back.width;
+      back.text.append(piece);
+      back.width = measurer.advance(back.text, pt, fs);
+      cur_w += (back.width - old_w);
+    } else {
+      const float w = measurer.advance(piece, pt, fs);
+      cur.runs.push_back(StyledRun{.style = style, .text = std::string{piece}, .width = w});
+      cur_w += w;
+    }
+  };
+
+  auto trim_and_flush = [&]() {
+    while (!cur.runs.empty()) {
+      StyledRun& back = cur.runs.back();
+      while (!back.text.empty() && (back.text.back() == ' ' || back.text.back() == '\t')) {
+        back.text.pop_back();
+      }
+      if (back.text.empty()) {
+        cur.runs.pop_back();
+      } else {
+        back.width = measurer.advance(back.text, pt, rich_font_style(back.style));
+        break;
+      }
     }
     lines.push_back(std::move(cur));
+    cur = RichLine{};
+    cur_w = 0.0F;
+  };
+
+  std::size_t i = 0U;
+  while (i < atoms.size()) {
+    const RichAtom& a = atoms[i];
+    if (a.is_newline) {
+      trim_and_flush();
+      ++i;
+      continue;
+    }
+    if (a.is_ws) {
+      if (!cur.runs.empty()) {
+        append_piece(a.style, a.text);
+      }
+      ++i;
+      continue;
+    }
+
+    // Group contiguous non-breakable atoms across style boundaries so punctuation (e.g. `.` after `**bold**` or
+    // `` `code` ``) never orphans onto a new line.
+    std::size_t cluster_end = i + 1U;
+    while (cluster_end < atoms.size() && !atoms[cluster_end].is_ws && !atoms[cluster_end].is_newline &&
+           !atoms[cluster_end].breakable_before) {
+      ++cluster_end;
+    }
+
+    float cluster_w = 0.0F;
+    for (std::size_t k = i; k < cluster_end; ++k) {
+      cluster_w += measurer.advance(atoms[k].text, pt, rich_font_style(atoms[k].style));
+    }
+
+    if (!cur.runs.empty() && cur_w + cluster_w > eff_w + 0.25F) {
+      trim_and_flush();
+    }
+
+    for (std::size_t k = i; k < cluster_end; ++k) {
+      const RichAtom& ca = atoms[k];
+      const FontStyle fs = rich_font_style(ca.style);
+      const float aw = measurer.advance(ca.text, pt, fs);
+      if (!cur.runs.empty() && cur_w + aw > eff_w + 0.25F) {
+        trim_and_flush();
+      }
+      if (cur.runs.empty() && aw > eff_w + 0.25F) {
+        // Break an overlong unspaced token cleanly at UTF-8 codepoint boundaries.
+        std::size_t p = 0U;
+        while (p < ca.text.size()) {
+          std::size_t end = p;
+          while (end < ca.text.size()) {
+            char32_t cp = 0;
+            const std::size_t clen = decode_utf8_codepoint(ca.text, end, cp);
+            if (clen == 0U) {
+              break;
+            }
+            if (end > p && measurer.advance(ca.text.substr(p, end + clen - p), pt, fs) > eff_w + 0.25F) {
+              break;
+            }
+            end += clen;
+          }
+          if (end == p) {
+            char32_t cp = 0;
+            end = p + std::max<std::size_t>(1U, decode_utf8_codepoint(ca.text, p, cp));
+          }
+          append_piece(ca.style, ca.text.substr(p, end - p));
+          if (end < ca.text.size()) {
+            trim_and_flush();
+          }
+          p = end;
+        }
+      } else {
+        append_piece(ca.style, ca.text);
+      }
+    }
+    i = cluster_end;
+  }
+
+  if (!cur.runs.empty() || lines.empty()) {
+    trim_and_flush();
   }
   return lines;
+}
+
+void push_rich_line(IuiScene& scene,
+                    TextMeasurer& measurer,
+                    float x,
+                    float y,
+                    float line_h,
+                    const RichLine& line,
+                    float pt,
+                    const IuiPalette& pal,
+                    Color base_color) {
+  const FontMetrics base_fm = measurer.metrics(pt, FontStyle::regular);
+  const float baseline = y + base_fm.baseline_offset_for_center(line_h);
+  float rx = x;
+  bool first_on_line = true;
+  for (const StyledRun& run : line.runs) {
+    if (run.text.empty()) {
+      continue;
+    }
+    const FontStyle fs = rich_font_style(run.style);
+    const Color col = rich_color(run.style, pal, base_color);
+    const float w = measurer.advance(run.text, pt, fs);
+    if (first_on_line && !scene.plain.empty() && scene.plain.back() != '\n' && scene.plain.back() != '\t' &&
+        scene.plain.back() != ' ') {
+      scene.plain.push_back(' ');
+    }
+    const auto pb = static_cast<std::uint32_t>(scene.plain.size());
+    scene.plain.append(run.text);
+    const auto pe = static_cast<std::uint32_t>(scene.plain.size());
+    scene.labels.push_back(IuiLabel{
+        .box = Rect{rx, y, w, line_h},
+        .baseline = baseline,
+        .pt = pt,
+        .font = fs,
+        .color = col,
+        .text = run.text,
+        .selectable = true,
+        .plain_begin = pb,
+        .plain_end = pe,
+    });
+    rx += w;
+    first_on_line = false;
+  }
 }
 
 void push_line(IuiScene& scene, float x0, float y0, float x1, float y1, float thickness, Color col) {
@@ -803,11 +1078,20 @@ void push_pill(IuiScene& scene,
     float ly = side_by_side ? (cur_y + std::max(0.0F, (outer_r * 2.0F + 8.0F - total_leg_h) * 0.5F))
                             : (cy + outer_r + 16.0F);
 
+    bool uniform_one_decimal = false;
+    for (std::size_t i = 0U; i < n_pts; ++i) {
+      const double v = val_at(0U, i);
+      if (v < 100.0 && std::abs(v - std::round(v)) >= 1e-4) {
+        uniform_one_decimal = true;
+        break;
+      }
+    }
+
     for (std::size_t i = 0U; i < n_pts; ++i) {
       const double v = val_at(0U, i);
       const double pct = (v / total) * 100.0;
       const Color col = pal.chart_colors[i % pal.chart_colors.size()];
-      const std::string val_s = format_compact_number(v, blk.unit);
+      const std::string val_s = format_compact_number(v, blk.unit, uniform_one_decimal);
       const std::string pct_s = std::format("{:.1f}%", pct);
 
       scene.primitives.push_back(IuiPrimitive{
@@ -1177,7 +1461,7 @@ void push_pill(IuiScene& scene,
   struct StepLayoutScratch {
     float top_y{0.0F};
     float node_cy{0.0F};
-    std::vector<std::string> detail_lines{};
+    std::vector<RichLine> detail_lines{};
     float meta_w{0.0F};
   };
   std::vector<StepLayoutScratch> rows;
@@ -1191,7 +1475,7 @@ void push_pill(IuiScene& scene,
     sc.meta_w = st.meta.empty() ? 0.0F : (measurer.advance(st.meta, type::meta, FontStyle::medium) + 10.0F);
     float h = title_lh;
     if (!st.detail.empty()) {
-      sc.detail_lines = wrap_text(measurer, st.detail, type::ui, FontStyle::regular, body_w);
+      sc.detail_lines = wrap_rich_text(measurer, st.detail, type::ui, body_w);
       h += 3.0F + static_cast<float>(sc.detail_lines.size()) * detail_lh;
     }
     node_cys.push_back(sc.node_cy);
@@ -1295,8 +1579,8 @@ void push_pill(IuiScene& scene,
     }
 
     float dy = sc.top_y + title_lh + 3.0F;
-    for (const std::string& dline : sc.detail_lines) {
-      push_label(scene, measurer, kBodyX, dy, detail_lh, dline, type::ui, FontStyle::regular, pal.subtext);
+    for (const RichLine& dline : sc.detail_lines) {
+      push_rich_line(scene, measurer, kBodyX, dy, detail_lh, dline, type::ui, pal, pal.subtext);
       dy += detail_lh;
     }
     if (!scene.plain.empty() && scene.plain.back() != '\n') {
@@ -1344,8 +1628,8 @@ void push_pill(IuiScene& scene,
   const float pt_lh = std::max(measurer.metrics(type::ui, FontStyle::regular).line_height, type::ui * 1.45F);
 
   struct CardMeasure {
-    std::vector<std::string> sub_lines{};
-    std::vector<std::vector<std::string>> point_lines{};
+    std::vector<RichLine> sub_lines{};
+    std::vector<std::vector<RichLine>> point_lines{};
     float height{0.0F};
   };
 
@@ -1364,14 +1648,14 @@ void push_pill(IuiScene& scene,
       CardMeasure cm{};
       float h = kPadY + 20.0F;  // title row
       if (!item.subtitle.empty()) {
-        cm.sub_lines = wrap_text(measurer, item.subtitle, type::label, FontStyle::regular, inner_w);
+        cm.sub_lines = wrap_rich_text(measurer, item.subtitle, type::label, inner_w);
         h += 4.0F + static_cast<float>(cm.sub_lines.size()) * sub_lh;
       }
       if (!item.points.empty()) {
         h += 8.0F;
         cm.point_lines.reserve(item.points.size());
         for (std::size_t pi = 0U; pi < item.points.size(); ++pi) {
-          auto pl = wrap_text(measurer, item.points[pi], type::ui, FontStyle::regular, std::max(40.0F, inner_w - 14.0F));
+          auto pl = wrap_rich_text(measurer, item.points[pi], type::ui, std::max(40.0F, inner_w - 14.0F));
           h += static_cast<float>(pl.size()) * pt_lh + (pi + 1U < item.points.size() ? 4.0F : 0.0F);
           cm.point_lines.push_back(std::move(pl));
         }
@@ -1423,8 +1707,8 @@ void push_pill(IuiScene& scene,
 
       if (!cm.sub_lines.empty()) {
         iy += 4.0F;
-        for (const std::string& sl : cm.sub_lines) {
-          push_label(scene, measurer, ix, iy, sub_lh, sl, type::label, FontStyle::regular, pal.muted);
+        for (const RichLine& sl : cm.sub_lines) {
+          push_rich_line(scene, measurer, ix, iy, sub_lh, sl, type::label, pal, pal.muted);
           iy += sub_lh;
         }
       }
@@ -1438,8 +1722,8 @@ void push_pill(IuiScene& scene,
               .rect = Rect{ix + 2.0F, iy + pt_lh * 0.5F - 2.0F, 4.0F, 4.0F},
               .fill = dot_col,
           });
-          for (const std::string& pl : cm.point_lines[pi]) {
-            push_label(scene, measurer, ix + 14.0F, iy, pt_lh, pl, type::ui, FontStyle::regular, pal.subtext);
+          for (const RichLine& pl : cm.point_lines[pi]) {
+            push_rich_line(scene, measurer, ix + 14.0F, iy, pt_lh, pl, type::ui, pal, pal.subtext);
             iy += pt_lh;
           }
           if (pi + 1U < cm.point_lines.size()) {
