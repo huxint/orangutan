@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 
@@ -30,6 +34,90 @@ void open_chat_composer(const DispatchContext& ctx) {
   if (ctx.set_focus) {
     ctx.set_focus(kChatComposerFocusId);
   }
+}
+
+[[nodiscard]] bool is_line_range_suffix(std::string_view suffix) noexcept {
+  if (suffix.empty()) {
+    return false;
+  }
+  if (suffix.front() == 'L' || suffix.front() == 'l') {
+    suffix.remove_prefix(1U);
+  }
+  if (suffix.empty()) {
+    return false;
+  }
+  std::size_t i = 0U;
+  while (i < suffix.size() && suffix[i] >= '0' && suffix[i] <= '9') {
+    ++i;
+  }
+  if (i == 0U) {
+    return false;
+  }
+  if (i == suffix.size()) {
+    return true;
+  }
+  if (suffix[i] != '-') {
+    return false;
+  }
+  ++i;
+  if (i < suffix.size() && (suffix[i] == 'L' || suffix[i] == 'l')) {
+    ++i;
+  }
+  const std::size_t digits_start = i;
+  while (i < suffix.size() && suffix[i] >= '0' && suffix[i] <= '9') {
+    ++i;
+  }
+  return i == suffix.size() && i > digits_start;
+}
+
+[[nodiscard]] std::optional<std::string> normalize_workspace_rel_path(std::string_view raw) {
+  const std::string trimmed = trim_copy(raw);
+  if (trimmed.empty()) {
+    return std::nullopt;
+  }
+  std::string_view sv{trimmed};
+  if (const std::size_t hash_pos = sv.find('#'); hash_pos != std::string_view::npos) {
+    sv = sv.substr(0U, hash_pos);
+  }
+  if (const std::size_t q_pos = sv.find('?'); q_pos != std::string_view::npos) {
+    sv = sv.substr(0U, q_pos);
+  }
+  const std::size_t last_sep = sv.find_last_of("/\\");
+  const std::size_t colon_pos = sv.rfind(':');
+  if (colon_pos != std::string_view::npos && (last_sep == std::string_view::npos || colon_pos > last_sep)) {
+    if (is_line_range_suffix(sv.substr(colon_pos + 1U))) {
+      sv = sv.substr(0U, colon_pos);
+    }
+  }
+  if (sv.empty() || sv.front() == '/' || sv.front() == '\\' || sv.contains(':') || sv.contains('\0')) {
+    return std::nullopt;
+  }
+
+  std::string out;
+  out.reserve(sv.size());
+  std::size_t pos = 0U;
+  while (pos < sv.size()) {
+    std::size_t next = pos;
+    while (next < sv.size() && sv[next] != '/' && sv[next] != '\\') {
+      ++next;
+    }
+    const std::string_view seg = sv.substr(pos, next - pos);
+    pos = (next < sv.size()) ? (next + 1U) : sv.size();
+    if (seg.empty() || seg == ".") {
+      continue;
+    }
+    if (seg == "..") {
+      return std::nullopt;
+    }
+    if (!out.empty()) {
+      out.push_back('/');
+    }
+    out.append(seg);
+  }
+  if (out.empty()) {
+    return std::nullopt;
+  }
+  return out;
 }
 
 }  // namespace
@@ -236,6 +324,42 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
           [&](const RefreshWorkspaceFilesIntent& i) {
             ctx.bridge.refresh_workspace_files();
             emit_toast(ctx, i.toast_message);
+          },
+          [&](const OpenWorkspaceFileIntent& i) {
+            const auto normalized = normalize_workspace_rel_path(i.rel_path);
+            if (!normalized) {
+              emit_toast(ctx, "Invalid workspace path");
+              return;
+            }
+            const auto snap = ctx.bridge.snapshot();
+            if (!snap) {
+              emit_toast(ctx, std::format("File not found: {}", *normalized));
+              return;
+            }
+            const auto exact_it = std::ranges::find_if(snap->workspace_files, [&](const WorkspaceFileEntry& e) {
+              return !e.is_dir && e.rel_path == *normalized;
+            });
+            const WorkspaceFileEntry* matched = (exact_it != snap->workspace_files.end()) ? &(*exact_it) : nullptr;
+            if (matched == nullptr) {
+              const auto suffix_it = std::ranges::find_if(snap->workspace_files, [&](const WorkspaceFileEntry& e) {
+                if (e.is_dir || e.rel_path.size() <= normalized->size() || !e.rel_path.ends_with(*normalized)) {
+                  return false;
+                }
+                return e.rel_path[e.rel_path.size() - normalized->size() - 1U] == '/';
+              });
+              if (suffix_it != snap->workspace_files.end()) {
+                matched = &(*suffix_it);
+              }
+            }
+            if (matched == nullptr) {
+              emit_toast(ctx, std::format("File not found: {}", *normalized));
+              return;
+            }
+            if (ctx.open_workspace_file) {
+              ctx.open_workspace_file(matched->rel_path);
+            } else if (ctx.set_view) {
+              ctx.set_view(NavView::files);
+            }
           },
           [&](const ShowToastIntent& i) { emit_toast(ctx, i.text); },
       },

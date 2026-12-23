@@ -103,7 +103,7 @@ TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id) {
   if (focus_id == kFilesFilterEditorId) {
     return &state.filter_editor;
   }
-  return nullptr;
+  return state.active_filter_editor(focus_id);
 }
 
 void render_files_view(UiCtx& ctx,
@@ -113,7 +113,9 @@ void render_files_view(UiCtx& ctx,
                        FilesViewState& state,
                        md::MarkdownCache& md_cache,
                        std::function<void(std::uint64_t)> on_set_focus,
-                       std::function<void(const std::string&)> on_ask_in_chat) {
+                       std::function<void(const std::string&)> on_ask_in_chat,
+                       std::function<void(std::string_view)> on_prefill_prompt,
+                       std::function<void(std::string_view)> on_open_file) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -357,32 +359,46 @@ void render_files_view(UiCtx& ctx,
                           th.muted);
     } else {
       const Rect phead{preview_pane.x, preview_pane.y, preview_pane.w, kSubBarHeight};
+      const Rect pvp{preview_pane.x,
+                     phead.y + kSubBarHeight,
+                     preview_pane.w,
+                     std::max(0.0F, preview_pane.h - kSubBarHeight)};
+
+      const ContentColumn md_col =
+          lang.is_markdown
+              ? smooth_content_column(ctx, widget_id("files.preview.col_x"), pvp, 820.0F, 16.0F, 40.0F, 12.0F)
+              : ContentColumn{.x = phead.x + 14.0F, .w = std::max(40.0F, phead.w - 28.0F)};
+      const float md_w = std::max(120.0F, md_col.w);
+      const float md_x = std::round(md_col.x);
+      const float head_left = lang.is_markdown ? md_x : (phead.x + 14.0F);
+      const float head_right = lang.is_markdown ? (md_x + md_w) : (phead.x + phead.w - 14.0F);
+      const float head_w = std::max(40.0F, head_right - head_left);
 
       constexpr float kCopyBtnW = 76.0F;
       const float ask_btn_w =
           std::max(114.0F, std::ceil(ctx.atlas.measure_text("Ask in Chat", type::label, FontStyle::medium) + 46.0F));
-      const bool show_ask_btn = static_cast<bool>(on_ask_in_chat) && phead.w >= 360.0F;
+      const bool show_ask_btn = static_cast<bool>(on_ask_in_chat) && head_w >= 340.0F;
       const float ask_reserve = show_ask_btn ? (ask_btn_w + 8.0F) : 0.0F;
       const float trunc_w = state.cached_truncated ? 92.0F : 0.0F;
-      const float right_reserve = kCopyBtnW + ask_reserve + trunc_w + 26.0F;
+      const float right_reserve = kCopyBtnW + ask_reserve + trunc_w + 14.0F;
 
       ctx.dl.icon(lang.is_markdown ? IconKind::book : IconKind::file_code,
-                  phead.x + 20.0F,
+                  head_left + 7.0F,
                   phead.center_y(),
                   13.5F,
                   th.muted);
       ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     phead.x + 34.0F,
+                                     head_left + 20.0F,
                                      phead.y,
                                      phead.h,
                                      state.selected_path,
                                      type::ui,
                                      th.text,
                                      FontStyle::medium,
-                                     std::max(40.0F, phead.w - 34.0F - right_reserve),
+                                     std::max(40.0F, head_w - 20.0F - right_reserve),
                                      true);
 
-      float rx = phead.x + phead.w - 14.0F;
+      float rx = head_right;
       rx -= kCopyBtnW;
       draw_button(
           ctx,
@@ -414,14 +430,10 @@ void render_files_view(UiCtx& ctx,
             IconKind::chat);
       }
 
-      if (state.cached_truncated && phead.w > 440.0F) {
+      if (state.cached_truncated && head_w > 420.0F) {
         draw_badge(ctx, rx - 86.0F, phead.center_y() - 9.0F, "32 KB cap", th.amber_soft, th.amber, type::meta);
       }
 
-      const Rect pvp{preview_pane.x,
-                     phead.y + kSubBarHeight,
-                     preview_pane.w,
-                     std::max(0.0F, preview_pane.h - kSubBarHeight)};
       state.preview_scroll.step(ctx.dt_sec);
       ctx.push_clip(pvp);
 
@@ -438,13 +450,17 @@ void render_files_view(UiCtx& ctx,
         ctx.atlas.draw_text(ctx.dl, pvp.x + 24.0F, pvp.y + 20.0F + enter_dy, "Empty file", type::ui, th.muted, FontStyle::italic);
         content_h = 56.0F;
       } else if (lang.is_markdown) {
-        const ContentColumn md_col =
-            smooth_content_column(ctx, widget_id("files.preview.col_x"), pvp, 820.0F, 16.0F, 40.0F, 12.0F);
-        const float md_w = std::max(120.0F, md_col.w);
-        const float md_x = std::round(md_col.x);
         const float md_y = pvp.y + 20.0F + enter_dy - state.preview_scroll.scroll_y;
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
+        const md::InteractiveHooks md_hooks{
+            .on_send_prompt = {},
+            .on_prefill_prompt = on_prefill_prompt,
+            .on_open_file = on_open_file,
+            .on_focus_filter = on_set_focus,
+            .allow_send_actions = false,
+        };
+        const std::uint64_t epoch_before = state.md_state.epoch;
         const float rendered_h = md::render_interactive_markdown(ctx,
                                                                  md_cache,
                                                                  state.cached_content,
@@ -455,7 +471,11 @@ void render_files_view(UiCtx& ctx,
                                                                  widget_id("files.md", widget_id(state.selected_path)),
                                                                  state.md_state,
                                                                  &state.preview_scroll,
-                                                                 20.0F);
+                                                                 20.0F,
+                                                                 md_hooks);
+        if (state.md_state.epoch != epoch_before) {
+          ctx.request_frame(FrameDemand::active);
+        }
         content_h = rendered_h + 44.0F;
       } else {
         constexpr float kCodeFontSize = type::code;

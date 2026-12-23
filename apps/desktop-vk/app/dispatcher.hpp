@@ -20,6 +20,7 @@ struct DispatchContext {
   std::function<void(NavView)> set_view{};
   std::function<void(std::uint64_t)> set_focus{};
   std::function<void()> converge_chat_reveals{};
+  std::function<void(const std::string&)> open_workspace_file{};
 };
 
 /// Execute a single declarative UI intent against `AgentBridge` and shell state.

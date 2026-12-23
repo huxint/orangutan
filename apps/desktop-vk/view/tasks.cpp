@@ -103,7 +103,7 @@ TextEditor* active_editor(TasksViewState& state, std::uint64_t focus_id) {
   if (state.creating_task && focus_id == kTasksNewTitleEditorId) {
     return &state.new_task_title;
   }
-  return nullptr;
+  return state.active_filter_editor(focus_id);
 }
 
 void render_tasks_view(UiCtx& ctx,
@@ -113,7 +113,8 @@ void render_tasks_view(UiCtx& ctx,
                        TasksViewState& state,
                        md::MarkdownCache& md_cache,
                        std::function<void(const std::string&)> on_open_conversation,
-                       std::function<void(std::uint64_t)> on_set_focus) {
+                       std::function<void(std::uint64_t)> on_set_focus,
+                       std::function<void(std::string_view)> on_prefill_prompt) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -197,13 +198,17 @@ void render_tasks_view(UiCtx& ctx,
 
     const float list_x = list_vp.x;
     const float list_w = std::max(120.0F, list_vp.w - 10.0F);
+    const float card_x = list_x + 10.0F;
+    const float card_w = std::max(40.0F, list_vp.w - 20.0F);
+    const float content_x = card_x + 10.0F;
+    const float content_right = card_x + card_w - 10.0F;
     float ly = list_vp.y - state.scroll.scroll_y;
     const float list_start_y = ly;
 
     // Inline + New task drawer cleanly beneath filter strip
     if (state.creating_task) {
       constexpr float kChipH = 24.0F;
-      const float form_inner_w = std::max(80.0F, list_w - 28.0F);
+      const float form_inner_w = std::max(80.0F, content_right - content_x);
       float cx_m = 0.0F;
       int chip_rows = 1;
       for (const auto cid : kAllCompanions) {
@@ -218,10 +223,10 @@ void render_tasks_view(UiCtx& ctx,
       const float chips_h = static_cast<float>(chip_rows) * kChipH + static_cast<float>(chip_rows - 1) * 6.0F;
       const float form_h = 12.0F + 32.0F + 10.0F + chips_h + 12.0F + 28.0F + 12.0F;
 
-      const Rect form_box{list_x + 8.0F, ly + 4.0F, std::max(40.0F, list_vp.w - 16.0F), form_h - 8.0F};
+      const Rect form_box{card_x, ly + 4.0F, card_w, form_h - 8.0F};
       ctx.dl.rect(form_box, 8.0F, th.surface);
 
-      const float fx = list_x + 14.0F;
+      const float fx = content_x;
       float fy = ly + 12.0F;
 
       draw_text_box(
@@ -320,10 +325,10 @@ void render_tasks_view(UiCtx& ctx,
       const ThreadStatusMeta meta = thread_status_meta(th, group_status);
       const std::size_t group_count = items.size() + (show_approval_row ? 1U : 0U);
 
-      // Clean quiet section header
+      // Clean quiet section header aligned with the unified left-pane axis (`Tasks` header & segmented control)
       const Rect grp_hdr{list_x, ly, list_vp.w, 28.0F};
       const float grp_title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
-                                                               list_x + 14.0F,
+                                                               card_x,
                                                                grp_hdr.y,
                                                                grp_hdr.h,
                                                                meta.label,
@@ -331,7 +336,7 @@ void render_tasks_view(UiCtx& ctx,
                                                                th.subtext,
                                                                FontStyle::semibold);
       ctx.atlas.draw_text_centered_y(ctx.dl,
-                                     list_x + 20.0F + grp_title_w,
+                                     card_x + 6.0F + grp_title_w,
                                      grp_hdr.y,
                                      grp_hdr.h,
                                      std::to_string(group_count),
@@ -352,23 +357,52 @@ void render_tasks_view(UiCtx& ctx,
         const bool single_line_appr = (list_w >= approve_w + deny_w + 186.0F);
         const float appr_h = single_line_appr ? 44.0F : 64.0F;
 
-        const Rect appr_row{list_x + 6.0F, ly + 2.0F, std::max(40.0F, list_vp.w - 12.0F), appr_h - 4.0F};
+        const Rect appr_row{card_x, ly + 2.0F, card_w, appr_h - 4.0F};
         ctx.dl.rect(appr_row, 8.0F, th.amber_soft);
         if (ctx.is_hovered(appr_row) && !appr.reason.empty()) {
           ctx.set_tooltip(appr_row, appr.reason);
         }
 
-        const float ax = appr_row.x + 14.0F;
-        const float right_edge = list_x + list_w - 6.0F;
+        // Crisp neutral surface on amber callout so Deny reads cleanly in Light & Dark themes.
+        auto draw_callout_deny = [&](Rect deny_rect) {
+          const bool deny_hov = ctx.is_hovered(deny_rect);
+          const bool deny_prs = deny_hov && ctx.mouse_down;
+          const std::uint64_t deny_id = widget_id("tasks.appr.deny", widget_id(appr.id));
+          const float hov_t = ctx.smooth(hash_mix(deny_id, 1ULL), deny_hov ? 1.0F : 0.0F, 18.0F);
+          const float prs_t = ctx.smooth(hash_mix(deny_id, 2ULL), deny_prs ? 1.0F : 0.0F, 28.0F);
+          const Rect draw_r = prs_t > 0.01F ? deny_rect.inset(0.5F * prs_t, 0.5F * prs_t) : deny_rect;
+          const Color base_bg = th.dark ? th.raised : th.surface;
+          const Color bg = lerp_color(base_bg, th.hover, std::clamp(hov_t * 0.85F + prs_t * 0.35F, 0.0F, 1.0F));
+          const Color border = th.dark ? th.line : th.line_soft;
+          ctx.dl.rect(draw_r, std::min(8.0F, draw_r.h * 0.5F), bg, border, 1.0F);
+          const float tw = ctx.atlas.measure_text("Deny", type::label, FontStyle::medium);
+          ctx.atlas.draw_text_centered_y(ctx.dl,
+                                         draw_r.x + (draw_r.w - tw) * 0.5F,
+                                         draw_r.y,
+                                         draw_r.h,
+                                         "Deny",
+                                         type::label,
+                                         th.text,
+                                         FontStyle::medium);
+          ctx.add_hit(
+              deny_rect,
+              [&intents, id = appr.id, target = appr.target]() {
+                intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false, .target = target});
+              },
+              CursorKind::pointer);
+        };
+
+        const float ax = content_x;
+        const float right_edge = content_right;
         if (single_line_appr) {
-          ctx.dl.circle(ax + 4.0F, appr_row.center_y(), 3.2F, th.amber);
+          ctx.dl.circle(ax + 6.0F, appr_row.center_y(), 3.2F, th.amber);
           const float btn_y = appr_row.center_y() - kBtnH * 0.5F;
           const float approve_x = right_edge - approve_w;
           const float deny_x = approve_x - 6.0F - deny_w;
-          const float text_max_w = std::max(40.0F, deny_x - (ax + 16.0F) - 10.0F);
+          const float text_max_w = std::max(40.0F, deny_x - (ax + 18.0F) - 10.0F);
 
           ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         ax + 16.0F,
+                                         ax + 18.0F,
                                          appr_row.y,
                                          appr_row.h,
                                          appr_label,
@@ -377,59 +411,47 @@ void render_tasks_view(UiCtx& ctx,
                                          FontStyle::medium,
                                          text_max_w,
                                          true);
-          draw_button(
-              ctx,
-              Rect{deny_x, btn_y, deny_w, kBtnH},
-              "Deny",
-              ButtonVariant::ghost,
-              [&intents, id = appr.id]() { intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false}); });
-          draw_button(
-              ctx,
-              Rect{approve_x, btn_y, approve_w, kBtnH},
-              "Approve",
-              ButtonVariant::primary,
-              [&intents, id = appr.id]() { intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true}); });
+          draw_callout_deny(Rect{deny_x, btn_y, deny_w, kBtnH});
+          draw_button(ctx,
+                      Rect{approve_x, btn_y, approve_w, kBtnH},
+                      "Approve",
+                      ButtonVariant::primary,
+                      [&intents, id = appr.id, target = appr.target]() {
+                        intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true, .target = target});
+                      });
         } else {
-          ctx.dl.circle(ax + 4.0F, appr_row.y + 18.0F, 3.2F, th.amber);
+          ctx.dl.circle(ax + 6.0F, appr_row.y + 18.0F, 3.2F, th.amber);
           ctx.atlas.draw_text_centered_y(ctx.dl,
-                                         ax + 16.0F,
+                                         ax + 18.0F,
                                          appr_row.y + 8.0F,
                                          20.0F,
                                          appr_label,
                                          type::label,
                                          th.text,
                                          FontStyle::medium,
-                                         std::max(40.0F, right_edge - (ax + 16.0F)),
+                                         std::max(40.0F, right_edge - (ax + 18.0F)),
                                          true);
           const float btn_y = appr_row.y + 32.0F;
           const float approve_x = right_edge - approve_w;
           const float deny_x = approve_x - 6.0F - deny_w;
-          if (deny_x >= ax + 16.0F) {
-            draw_button(ctx,
-                        Rect{deny_x, btn_y, deny_w, kBtnH},
-                        "Deny",
-                        ButtonVariant::ghost,
-                        [&intents, id = appr.id]() {
-                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false});
-                        });
+          if (deny_x >= ax + 18.0F) {
+            draw_callout_deny(Rect{deny_x, btn_y, deny_w, kBtnH});
             draw_button(ctx,
                         Rect{approve_x, btn_y, approve_w, kBtnH},
                         "Approve",
                         ButtonVariant::primary,
-                        [&intents, id = appr.id]() {
-                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true});
+                        [&intents, id = appr.id, target = appr.target]() {
+                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true, .target = target});
                         });
           } else {
             const float half_w = std::max(54.0F, (right_edge - ax - 6.0F) * 0.5F);
-            draw_button(ctx, Rect{ax, btn_y, half_w, kBtnH}, "Deny", ButtonVariant::ghost, [&intents, id = appr.id]() {
-              intents.push(ResolveApprovalIntent{.approval_id = id, .approve = false});
-            });
+            draw_callout_deny(Rect{ax, btn_y, half_w, kBtnH});
             draw_button(ctx,
                         Rect{ax + half_w + 6.0F, btn_y, half_w, kBtnH},
                         "Approve",
                         ButtonVariant::primary,
-                        [&intents, id = appr.id]() {
-                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true});
+                        [&intents, id = appr.id, target = appr.target]() {
+                          intents.push(ResolveApprovalIntent{.approval_id = id, .approve = true, .target = target});
                         });
           }
         }
@@ -448,15 +470,15 @@ void render_tasks_view(UiCtx& ctx,
         const float hov_t = ctx.smooth(row_id, (!is_selected && hovered) ? 1.0F : 0.0F, 18.0F);
 
         if (is_selected) {
-          const Rect sel_box{row.x + 6.0F, row.y + 3.0F, std::max(24.0F, row.w - 12.0F), row.h - 6.0F};
+          const Rect sel_box{card_x, row.y + 3.0F, card_w, row.h - 6.0F};
           ctx.dl.rect(sel_box, 8.0F, th.selected);
         } else if (hov_t > 0.005F) {
-          const Rect hov_box{row.x + 6.0F, row.y + 3.0F, std::max(24.0F, row.w - 12.0F), row.h - 6.0F};
+          const Rect hov_box{card_x, row.y + 3.0F, card_w, row.h - 6.0F};
           ctx.dl.rect(hov_box, 8.0F, th.hover.with_alpha(0.72F * hov_t));
         }
 
-        const float cx = row.x + 14.0F;
-        const float cw = std::max(40.0F, list_w - 20.0F);
+        const float cx = content_x;
+        const float cw = std::max(40.0F, content_right - content_x);
 
         // Line 1: status icon + concise title + right-aligned #PR
         ctx.dl.icon(meta.icon, cx + 6.0F, row.y + 18.0F, 12.2F, meta.fg);
@@ -525,9 +547,9 @@ void render_tasks_view(UiCtx& ctx,
 
     if (!any_rendered && !snap.coding_threads.empty()) {
       ctx.atlas.draw_text_ellipsis(ctx.dl,
-                                   list_x + 16.0F,
+                                   card_x,
                                    ly + 24.0F,
-                                   std::max(60.0F, list_w - 28.0F),
+                                   std::max(60.0F, card_w),
                                    "No matching threads",
                                    type::ui,
                                    th.muted,
@@ -536,9 +558,21 @@ void render_tasks_view(UiCtx& ctx,
     }
 
     ly += 14.0F;
+    const float list_content_h = ly - list_start_y;
+    const float list_max_y = std::max(0.0F, list_content_h - list_vp.h);
+    draw_scroll_fade(ctx.dl, list_vp, th.surface, state.scroll.scroll_y, 16.0F);
+    const float list_bottom_rem = list_max_y - state.scroll.scroll_y;
+    if (list_bottom_rem > 2.0F && list_vp.w > 0.0F && list_vp.h > 24.0F) {
+      constexpr float kBotFadeH = 22.0F;
+      const float strength = std::clamp(list_bottom_rem / 28.0F, 0.0F, 1.0F);
+      ctx.dl.rect_gradient(Rect{list_vp.x, list_vp.y + list_vp.h - kBotFadeH, list_vp.w, kBotFadeH},
+                           0.0F,
+                           th.surface.with_alpha(0.0F),
+                           th.surface.with_alpha(strength));
+    }
     ctx.pop_clip();
 
-    state.scroll.set_bounds(ly - list_start_y, list_vp.h);
+    state.scroll.set_bounds(list_content_h, list_vp.h);
     ctx.register_scroll_region(list_vp, &state.scroll);
     draw_scrollbar(ctx, list_vp, state.scroll, kTasksListScrollId);
   }
@@ -820,6 +854,17 @@ void render_tasks_view(UiCtx& ctx,
         md_style.paragraph_spacing = 10.0F;
         md_style.block_spacing = 12.0F;
         md_style.soft_break_as_newline = false;
+        const md::InteractiveHooks md_hooks{
+            .on_send_prompt = {},
+            .on_prefill_prompt = std::move(on_prefill_prompt),
+            .on_open_file =
+                [&intents](std::string_view path) {
+                  intents.push(OpenWorkspaceFileIntent{.rel_path = std::string{path}});
+                },
+            .on_focus_filter = on_set_focus,
+            .allow_send_actions = false,
+        };
+        const std::uint64_t epoch_before = state.detail_md_state.epoch;
         const float rendered_h = md::render_interactive_markdown(ctx,
                                                                  md_cache,
                                                                  sel.detail_markdown,
@@ -830,7 +875,11 @@ void render_tasks_view(UiCtx& ctx,
                                                                  widget_id("task.md", widget_id(sel.id)),
                                                                  state.detail_md_state,
                                                                  &state.detail_scroll,
-                                                                 my - md_start_y);
+                                                                 my - md_start_y,
+                                                                 md_hooks);
+        if (state.detail_md_state.epoch != epoch_before) {
+          ctx.request_frame(FrameDemand::active);
+        }
         my += rendered_h + 28.0F;
       } else {
         my += 28.0F;

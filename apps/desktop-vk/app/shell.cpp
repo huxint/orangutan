@@ -94,6 +94,20 @@ compute_inspector_split(float main_w, float inspector_t, float pref_inspector_w)
   return out;
 }
 
+bool close_doc_table_filter(md::DocInteractionState& ds) noexcept {
+  if (!ds.active_filter_block.has_value()) {
+    return false;
+  }
+  const std::size_t bi = *ds.active_filter_block;
+  ds.filter_editor.clear();
+  static_cast<void>(ds.update_block(bi, [](md::BlockUiState& st) {
+    st.filter_open = false;
+    st.filter_query.clear();
+  }));
+  ds.active_filter_block.reset();
+  return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -151,6 +165,15 @@ DesktopApp::DesktopApp(AgentBridge& bridge, UiConfig cfg)
     }
     if (prefs_.context_budget >= 16384U && prefs_.context_budget <= 2'000'000U) {
       bridge_.set_context_budget(prefs_.context_budget);
+    }
+  }
+
+  if (!cfg.initial_conversation_id.empty()) {
+    const auto snap = bridge_.snapshot();
+    if (snap && !snap->busy && snap->active_conversation_id != cfg.initial_conversation_id &&
+        std::ranges::any_of(snap->conversations,
+                            [&](const ConversationSummary& c) { return c.id == cfg.initial_conversation_id; })) {
+      bridge_.select_conversation(cfg.initial_conversation_id);
     }
   }
 
@@ -391,13 +414,7 @@ CommandPaletteCallbacks DesktopApp::make_palette_callbacks() {
             tasks_state_.selected_thread_id = tid;
             set_view(NavView::tasks);
           },
-      .on_open_file =
-          [this](const std::string& rel) {
-            files_state_.selected_path = rel;
-            files_state_.cached_path.clear();
-            files_state_.preview_scroll.scroll_to(0.0F, true);
-            set_view(NavView::files);
-          },
+      .on_open_file = [this](const std::string& rel) { open_workspace_file(rel); },
       .on_open_memory_note =
           [this](const std::string& nid) {
             memory_state_.selected_note_id = nid;
@@ -522,6 +539,92 @@ TextEditor* DesktopApp::active_editor_ptr() noexcept {
   return nullptr;
 }
 
+const TextEditor* DesktopApp::active_editor_ptr() const noexcept {
+  // View `active_editor` helpers are pure read-only lookups returning non-const `TextEditor*`.
+  return const_cast<DesktopApp*>(this)->active_editor_ptr();
+}
+
+bool DesktopApp::close_active_table_filter() noexcept {
+  switch (view_) {
+    case NavView::chat: {
+      for (auto& [_, entry] : chat_state_.msg_cache) {
+        if (entry.doc_state.active_filter_editor(active_focus_id_) != nullptr) {
+          static_cast<void>(close_doc_table_filter(entry.doc_state));
+          active_focus_id_ = kChatComposerFocusId;
+          return true;
+        }
+      }
+      for (auto& [_, entry] : chat_state_.msg_cache) {
+        if (close_doc_table_filter(entry.doc_state)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case NavView::files: {
+      const bool focused = (active_focus_id_ == files_state_.md_state.filter_focus_id());
+      if (close_doc_table_filter(files_state_.md_state)) {
+        if (focused) {
+          active_focus_id_ = 0ULL;
+        }
+        return true;
+      }
+      return false;
+    }
+    case NavView::memory: {
+      const bool focused = (active_focus_id_ == memory_state_.md_state.filter_focus_id());
+      if (close_doc_table_filter(memory_state_.md_state)) {
+        if (focused) {
+          active_focus_id_ = 0ULL;
+        }
+        return true;
+      }
+      return false;
+    }
+    case NavView::tasks: {
+      const bool focused = (active_focus_id_ == tasks_state_.detail_md_state.filter_focus_id());
+      if (close_doc_table_filter(tasks_state_.detail_md_state)) {
+        if (focused) {
+          active_focus_id_ = 0ULL;
+        }
+        return true;
+      }
+      return false;
+    }
+    case NavView::agents:
+    case NavView::routines:
+    case NavView::usage:
+      return false;
+  }
+  return false;
+}
+
+void DesktopApp::open_workspace_file(const std::string& rel_path) {
+  files_state_.selected_path = rel_path;
+  files_state_.cached_path.clear();
+  files_state_.preview_scroll.scroll_to(0.0F, true);
+  if (!files_state_.filter_editor.empty() && !icontains(rel_path, files_state_.filter_editor.text())) {
+    files_state_.filter_editor.clear();
+  }
+  std::size_t pos = rel_path.find('/');
+  while (pos != std::string::npos) {
+    files_state_.collapsed_dirs.erase(rel_path.substr(0U, pos));
+    pos = rel_path.find('/', pos + 1U);
+  }
+  set_view(NavView::files);
+}
+
+void DesktopApp::prefill_chat_composer(std::string_view prompt) {
+  const std::string text = trim_copy(prompt);
+  if (text.empty()) {
+    return;
+  }
+  chat_state_.composer.set_text(text);
+  set_view(NavView::chat);
+  active_focus_id_ = kChatComposerFocusId;
+  show_toast("Drafted prompt in Chat");
+}
+
 void DesktopApp::dispatch(const DesktopIntent& intent) {
   DispatchContext dctx{
       .bridge = bridge_,
@@ -531,6 +634,7 @@ void DesktopApp::dispatch(const DesktopIntent& intent) {
       .set_view = [this](NavView v) { set_view(v); },
       .set_focus = [this](std::uint64_t fid) { set_focus(fid); },
       .converge_chat_reveals = [this]() { converge_chat_reveals(chat_state_); },
+      .open_workspace_file = [this](const std::string& rel) { open_workspace_file(rel); },
   };
   dispatch_intent(intent, dctx);
 }
@@ -960,6 +1064,10 @@ void DesktopApp::on_key_down(const KeyEvent& ev) {
         routines_state_.creating_routine = false;
         return;
       }
+      if (close_active_table_filter()) {
+        last_frame_demand_ = FrameDemand::active;
+        return;
+      }
       if (bridge_.snapshot()->busy) {
         dispatch(StopActiveTurnIntent{});
       }
@@ -1230,13 +1338,7 @@ InspectorCallbacks DesktopApp::make_inspector_callbacks(bool is_drawer) {
             set_view(NavView::memory);
           },
       .on_open_files_view = [this]() { set_view(NavView::files); },
-      .on_open_file =
-          [this](const std::string& rel_path) {
-            files_state_.selected_path = rel_path;
-            files_state_.cached_path.clear();
-            files_state_.preview_scroll.scroll_to(0.0F, true);
-            set_view(NavView::files);
-          },
+      .on_open_file = [this](const std::string& rel_path) { open_workspace_file(rel_path); },
       .on_open_agents_view = [this]() { set_view(NavView::agents); },
       .animate_companions = animate_companions_,
       .show_close_button = is_drawer,
@@ -1314,6 +1416,7 @@ void DesktopApp::render_chat_workspace(UiCtx& ctx,
         .message_details = prefs_.message_details,
         .stable_chat_w = target_w.chat_w,
         .header_right_inset = std::round(kWindowControlsReserve * (1.0F - inspector_open_t)),
+        .bridge_revision = bridge_.revision(),
     };
     render_chat_view(ctx, intent_queue_, snap, chat_rect, chat_state_, md_cache_, chat_cbs);
   }
@@ -1474,7 +1577,8 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
           }
           set_view(NavView::chat);
         },
-        [this](std::uint64_t fid) { set_focus(fid); });
+        [this](std::uint64_t fid) { set_focus(fid); },
+        [this](std::string_view prompt) { prefill_chat_composer(prompt); });
   }
   if (animating_body) {
     ctx.dl.set_opacity(prev_op);
@@ -1686,9 +1790,15 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     ctx.dl.set_opacity(prev_op * std::clamp(0.45F + 0.55F * body_enter_t, 0.0F, 1.0F));
   }
   if (on_memory) {
-    render_memory_view(ctx, intent_queue_, snap, body, memory_state_, md_cache_, [this](std::uint64_t fid) {
-      set_focus(fid);
-    });
+    render_memory_view(
+        ctx,
+        intent_queue_,
+        snap,
+        body,
+        memory_state_,
+        md_cache_,
+        [this](std::uint64_t fid) { set_focus(fid); },
+        [this](std::string_view prompt) { prefill_chat_composer(prompt); });
   } else {
     render_files_view(
         ctx,
@@ -1711,6 +1821,10 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
           const std::string_view base =
               (slash == std::string::npos) ? std::string_view{rel_path} : std::string_view{rel_path}.substr(slash + 1U);
           show_toast(std::format("Attached {} to Chat", base));
+        },
+        [this](std::string_view prompt) { prefill_chat_composer(prompt); },
+        [this](std::string_view path) {
+          intent_queue_.push(OpenWorkspaceFileIntent{.rel_path = std::string{path}});
         });
   }
   if (animating_body) {
@@ -2137,6 +2251,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     text_selection_.press_tracking = false;
     if (!drag_started_during_press_ && active_drag_id_ == 0ULL) {
       ctx.dispatch_click(mouse_release_x_, mouse_release_y_);
+      last_frame_demand_ = FrameDemand::active;
     }
     active_drag_id_ = 0ULL;
     drag_started_during_press_ = false;
@@ -2181,9 +2296,7 @@ int DesktopApp::next_wait_timeout_ms(const FontAtlas& atlas) const noexcept {
   if (last_frame_demand_ == FrameDemand::ambient) {
     return 33;
   }
-  const bool has_focused_editor = (active_focus_id_ == kChatComposerFocusId || active_focus_id_ == kChatSearchFocusId ||
-                                   palette_state_.open || settings_open_);
-  return has_focused_editor ? 530 : 1000;
+  return active_editor_ptr() != nullptr ? 530 : 1000;
 }
 
 void DesktopApp::record_frame_time_ms(float ms) noexcept {

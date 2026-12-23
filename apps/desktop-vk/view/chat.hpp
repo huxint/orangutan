@@ -31,18 +31,18 @@ inline constexpr std::uint64_t kChatHeaderSbToggleId = widget_id("chat.hdr.sb_to
 
 /// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
 struct MessageRender {
+  bool parsed{false};
+  std::uint64_t bridge_revision{0};
   std::uint64_t text_hash{0};
   std::size_t text_size{0};
   bool was_streaming{false};
   std::uint64_t style_hash{0};
   float width{0.0F};
-  std::uint64_t layout_epoch{0};
   std::uint64_t applied_epoch{0};
   md::Document doc{};
   md::DocLayout layout{};
   StreamRevealTracker reveal{};
-  std::unordered_map<std::size_t, bool> code_expanded{};
-  std::unordered_map<std::size_t, float> table_scroll_x{};
+  md::DocInteractionState doc_state{};
 };
 
 /// Persistent view state for the main conversation timeline and composer.
@@ -70,6 +70,9 @@ struct ChatViewState {
   float scroll_anchor_ratio{0.0F};
   bool scroll_anchor_by_ratio{false};
   std::array<float, 6> pet_bounces{};
+
+  /// Return the active Markdown table filter TextEditor matching focus_id across cached messages, or nullptr.
+  [[nodiscard]] TextEditor* active_filter_editor(std::uint64_t focus_id) noexcept;
 };
 
 /// Host shell callbacks wired into the chat conversation pane.
@@ -90,6 +93,7 @@ struct ChatCallbacks {
   MessageDetails message_details{MessageDetails::hover};
   float stable_chat_w{0.0F};      ///< Target settled chat pane width so pane slides never trigger multi-frame re-wrap storms.
   float header_right_inset{0.0F}; ///< Reserved top-right header width for integrated OS window controls.
+  std::uint64_t bridge_revision{0ULL}; ///< Current bridge snapshot revision to skip redundant message re-hashing.
 };
 
 /// Immediately converge all active streaming text reveals (e.g. on Stop/Cancel or Reduce Motion).

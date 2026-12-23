@@ -74,6 +74,7 @@ struct UiConfig {
   bool window_transparent{true};
   DesktopPreferences initial_prefs{};
   NavView initial_view{NavView::chat};
+  std::string initial_conversation_id{};
   bool inspector_visible{false};
   InspectorTab initial_inspector_tab{InspectorTab::coding};
   UsageRange initial_usage_range{UsageRange::d7};
@@ -192,6 +193,10 @@ private:
   void toggle_sidebar() noexcept;
   void toggle_inspector() noexcept;
   [[nodiscard]] TextEditor* active_editor_ptr() noexcept;
+  [[nodiscard]] const TextEditor* active_editor_ptr() const noexcept;
+  bool close_active_table_filter() noexcept;
+  void open_workspace_file(const std::string& rel_path);
+  void prefill_chat_composer(std::string_view prompt);
   [[nodiscard]] bool is_window_maximized() const noexcept;
   [[nodiscard]] CommandPaletteCallbacks make_palette_callbacks();
   void set_focus(std::uint64_t focus_id) noexcept;

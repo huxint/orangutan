@@ -28,6 +28,11 @@ struct FilesViewState {
   std::unordered_set<std::string> collapsed_dirs{};
   float tree_width{264.0F};
   md::DocInteractionState md_state{};
+
+  /// Return the active Markdown table filter TextEditor matching focus_id, or nullptr.
+  [[nodiscard]] TextEditor* active_filter_editor(std::uint64_t focus_id) noexcept {
+    return md_state.active_filter_editor(focus_id);
+  }
 };
 
 /// Render the 2-pane Workspace Files Explorer with live Markdown and syntax-highlighted code preview.
@@ -38,7 +43,9 @@ void render_files_view(UiCtx& ctx,
                        FilesViewState& state,
                        md::MarkdownCache& md_cache,
                        std::function<void(std::uint64_t)> on_set_focus,
-                       std::function<void(const std::string&)> on_ask_in_chat = {});
+                       std::function<void(const std::string&)> on_ask_in_chat = {},
+                       std::function<void(std::string_view)> on_prefill_prompt = {},
+                       std::function<void(std::string_view)> on_open_file = {});
 
 /// Return the active TextEditor matching focus_id in the Files view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(FilesViewState& state, std::uint64_t focus_id);

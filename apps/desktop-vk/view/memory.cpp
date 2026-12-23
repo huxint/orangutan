@@ -66,7 +66,7 @@ TextEditor* active_editor(MemoryViewState& state, std::uint64_t focus_id) {
       return &state.body_editor;
     }
   }
-  return nullptr;
+  return state.active_filter_editor(focus_id);
 }
 
 void render_memory_view(UiCtx& ctx,
@@ -75,7 +75,8 @@ void render_memory_view(UiCtx& ctx,
                         Rect area,
                         MemoryViewState& state,
                         md::MarkdownCache& md_cache,
-                        std::function<void(std::uint64_t)> on_set_focus) {
+                        std::function<void(std::uint64_t)> on_set_focus,
+                        std::function<void(std::string_view)> on_prefill_prompt) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -496,6 +497,17 @@ void render_memory_view(UiCtx& ctx,
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);
         md_style.soft_break_as_newline = false;
         md_style.base_font_size = type::body;
+        const md::InteractiveHooks md_hooks{
+            .on_send_prompt = {},
+            .on_prefill_prompt = std::move(on_prefill_prompt),
+            .on_open_file =
+                [&intents](std::string_view path) {
+                  intents.push(OpenWorkspaceFileIntent{.rel_path = std::string{path}});
+                },
+            .on_focus_filter = on_set_focus,
+            .allow_send_actions = false,
+        };
+        const std::uint64_t epoch_before = state.md_state.epoch;
         const float md_h = md::render_interactive_markdown(ctx,
                                                            md_cache,
                                                            note.body,
@@ -506,7 +518,11 @@ void render_memory_view(UiCtx& ctx,
                                                            widget_id("mem.note", widget_id(note.id)),
                                                            state.md_state,
                                                            &state.scroll,
-                                                           (ry - start_ry) + 28.0F);
+                                                           (ry - start_ry) + 28.0F,
+                                                           md_hooks);
+        if (state.md_state.epoch != epoch_before) {
+          ctx.request_frame(FrameDemand::active);
+        }
         ry += md_h;
       }
 

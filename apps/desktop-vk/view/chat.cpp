@@ -662,16 +662,25 @@ struct PendingHoverBar {
                                                     const md::MarkdownStyle& style,
                                                     const ChatMessage& msg,
                                                     float avail_w,
-                                                    float time_sec) {
+                                                    float time_sec,
+                                                    std::uint64_t bridge_revision) {
   MessageRender& entry = state.msg_cache[msg.id];
-  const std::uint64_t h = md::fnv1a_64(msg.text);
+  entry.doc_state.bind(widget_id(msg.id));
   const std::uint64_t sh = style.style_hash();
 
-  const bool text_changed =
-      (entry.text_hash != h) || (entry.text_size != msg.text.size()) || (entry.was_streaming != msg.streaming);
+  const bool same_revision = (bridge_revision != 0ULL) && (entry.bridge_revision == bridge_revision);
+  const bool fast_unchanged = entry.parsed && (entry.text_size == msg.text.size()) &&
+                              (entry.was_streaming == msg.streaming) &&
+                              (same_revision || (!msg.streaming && bridge_revision != 0ULL));
+  std::uint64_t h = entry.text_hash;
+  bool text_changed = !entry.parsed || (entry.text_size != msg.text.size()) || (entry.was_streaming != msg.streaming);
+  if (!fast_unchanged) {
+    h = md::fnv1a_64(msg.text);
+    text_changed = text_changed || (entry.text_hash != h);
+  }
   const bool layout_changed =
       text_changed || std::abs(entry.width - avail_w) > 0.5F || (entry.style_hash != sh) ||
-      (entry.applied_epoch != entry.layout_epoch);
+      (entry.applied_epoch != entry.doc_state.epoch);
 
   if (text_changed) {
     if (msg.streaming) {
@@ -682,24 +691,20 @@ struct PendingHoverBar {
     } else {
       entry.doc = md::parse(msg.text, md::ParseOptions{.streaming = false});
     }
+    entry.parsed = true;
     entry.text_hash = h;
     entry.text_size = msg.text.size();
     entry.was_streaming = msg.streaming;
   }
+  entry.bridge_revision = bridge_revision;
 
   if (layout_changed) {
     md::FontAtlasMeasurer measurer{atlas};
-    md::LayoutOptions lopt{};
-    if (!entry.code_expanded.empty()) {
-      lopt.is_code_expanded = [&entry](std::size_t bi) {
-        const auto it = entry.code_expanded.find(bi);
-        return it != entry.code_expanded.end() && it->second;
-      };
-    }
-    entry.layout = md::layout_markdown(entry.doc, style, avail_w, measurer, md_cache.layout_cache(), lopt);
+    entry.layout = md::layout_markdown(
+        entry.doc, style, avail_w, measurer, md_cache.layout_cache(), entry.doc_state.layout_options());
     entry.width = avail_w;
     entry.style_hash = sh;
-    entry.applied_epoch = entry.layout_epoch;
+    entry.applied_epoch = entry.doc_state.epoch;
   }
 
   const std::uint32_t total_plain = entry.layout.total_plain_bytes;
@@ -712,32 +717,48 @@ struct PendingHoverBar {
   return entry;
 }
 
-[[nodiscard]] md::PaintOptions build_message_paint_options(ChatViewState& state,
+[[nodiscard]] md::PaintOptions build_message_paint_options(IntentQueue& intents,
+                                                           ChatViewState& state,
+                                                           const ChatCallbacks& cbs,
                                                            MessageRender& cached,
                                                            const ChatMessage& msg,
                                                            float item_content_y,
                                                            float body_offset_in_item,
                                                            float time_sec,
-                                                           StreamRevealStyle reveal_style) {
-  md::PaintOptions opts{};
-  opts.doc_key = widget_id(msg.id);
-  opts.on_toggle_code_collapse = [&cached](std::size_t bi) {
-    cached.code_expanded[bi] = !cached.code_expanded[bi];
-    ++cached.layout_epoch;
-  };
-  opts.get_table_scroll_x = [&cached](std::size_t bi) -> float {
-    const auto it = cached.table_scroll_x.find(bi);
-    return it != cached.table_scroll_x.end() ? it->second : 0.0F;
-  };
-  opts.set_table_scroll_x = [&cached](std::size_t bi, float sx) {
-    cached.table_scroll_x[bi] = sx;
-  };
-  opts.on_jump_footnote = [&state, &cached, item_content_y, body_offset_in_item](std::string_view label) {
+                                                           StreamRevealStyle reveal_style,
+                                                           bool busy) {
+  auto on_jump = [&state, &cached, item_content_y, body_offset_in_item](std::string_view label) {
     for (std::size_t bi = 0U; bi < cached.layout.blocks.size(); ++bi) {
       if (cached.layout.blocks[bi]->footnote_label == label) {
         state.scroll.scroll_to(item_content_y + body_offset_in_item + cached.layout.block_y[bi] - 24.0F, false);
         break;
       }
+    }
+  };
+  md::PaintOptions opts = cached.doc_state.paint_options(widget_id(msg.id), std::move(on_jump));
+  opts.allow_send_actions = true;
+  opts.on_send_prompt = [&intents, &state, busy](std::string_view prompt) {
+    const std::string text = trim_copy(prompt);
+    if (text.empty()) {
+      return;
+    }
+    intents.push(SendMessageIntent{.text = text});
+    if (!busy) {
+      state.scroll.scroll_to_bottom(false);
+    }
+  };
+  opts.on_prefill_prompt = [&state, on_focus = cbs.on_set_focus](std::string_view prompt) {
+    state.composer.set_text(prompt);
+    if (on_focus) {
+      on_focus(kChatComposerFocusId);
+    }
+  };
+  opts.on_open_file = [&intents](std::string_view path) {
+    intents.push(OpenWorkspaceFileIntent{.rel_path = std::string{path}});
+  };
+  opts.on_focus_filter = [on_focus = cbs.on_set_focus, fid = cached.doc_state.filter_focus_id()](std::uint64_t target) {
+    if (on_focus) {
+      on_focus(target != 0ULL ? target : fid);
     }
   };
   if (!state.reduce_motion && cached.reveal.is_active(time_sec, reveal_style)) {
@@ -781,7 +802,8 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
                                                  ChatViewState& state,
                                                  float col_w,
                                                  float time_sec,
-                                                 MessageDetails message_details) {
+                                                 MessageDetails message_details,
+                                                 std::uint64_t bridge_revision) {
   MeasuredItem item{};
   item.msg = &msg;
   item.date_h = msg.date_group.empty() ? 0.0F : 32.0F;
@@ -794,8 +816,8 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
     if (!msg.quoted_text.empty()) {
       item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_bubble_w - kPadX * 2.0F);
     }
-    MessageRender& cached =
-        resolve_message_render(state, atlas, md_cache, user_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec);
+    MessageRender& cached = resolve_message_render(
+        state, atlas, md_cache, user_md_style, msg, max_bubble_w - kPadX * 2.0F, time_sec, bridge_revision);
     item.cached_md = &cached;
     const float attach_h = msg.attachments.empty() ? 0.0F : 26.0F;
     const float inner_w = std::max({cached.layout.width, item.quote.width, msg.attachments.empty() ? 0.0F : 180.0F});
@@ -813,8 +835,8 @@ void draw_streaming_caret(UiCtx& ctx, const md::DocLayout& layout, float origin_
     if (!msg.quoted_text.empty()) {
       item.quote = measure_quote_card(atlas, msg.quoted_sender, msg.quoted_text, max_body_w);
     }
-    MessageRender& cached =
-        resolve_message_render(state, atlas, md_cache, agent_md_style, msg, max_body_w, time_sec);
+    MessageRender& cached = resolve_message_render(
+        state, atlas, md_cache, agent_md_style, msg, max_body_w, time_sec, bridge_revision);
     item.cached_md = &cached;
     const float inner_w = std::max(cached.layout.width, item.quote.width);
     item.bubble_w = std::clamp(inner_w, 120.0F, max_body_w);
@@ -1170,6 +1192,18 @@ void detach_chat_reveals(ChatViewState& state) noexcept {
   }
 }
 
+TextEditor* ChatViewState::active_filter_editor(std::uint64_t focus_id) noexcept {
+  if (focus_id == 0ULL) {
+    return nullptr;
+  }
+  for (auto& [_, entry] : msg_cache) {
+    if (TextEditor* ed = entry.doc_state.active_filter_editor(focus_id); ed != nullptr) {
+      return ed;
+    }
+  }
+  return nullptr;
+}
+
 TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept {
   if (focus_id == kChatComposerFocusId) {
     return &state.composer;
@@ -1177,7 +1211,7 @@ TextEditor* active_editor(ChatViewState& state, std::uint64_t focus_id) noexcept
   if (state.search_open && focus_id == kChatSearchFocusId) {
     return &state.search_editor;
   }
-  return nullptr;
+  return state.active_filter_editor(focus_id);
 }
 
 std::optional<SendMessageIntent> take_chat_composer_submission(ChatViewState& state, bool busy) {
@@ -1338,7 +1372,8 @@ void render_chat_view(UiCtx& ctx,
                                            state,
                                            col_max_w,
                                            ctx.time_sec,
-                                           cbs.message_details);
+                                           cbs.message_details,
+                                           cbs.bridge_revision);
     cursor_y += m.date_h;
     m.content_y = cursor_y;
     cursor_y += m.content_h;
@@ -1502,9 +1537,20 @@ void render_chat_view(UiCtx& ctx,
           if (!state.reduce_motion && item.cached_md->reveal.is_active(ctx.time_sec, cbs.stream_reveal)) {
             ctx.request_frame(FrameDemand::active);
           }
-          const auto paint_opts = build_message_paint_options(
-              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec, cbs.stream_reveal);
+          const auto paint_opts = build_message_paint_options(intents,
+                                                              state,
+                                                              cbs,
+                                                              *item.cached_md,
+                                                              msg,
+                                                              item.content_y,
+                                                              body_y - screen_y,
+                                                              ctx.time_sec,
+                                                              cbs.stream_reveal,
+                                                              snap.busy);
           md::paint_markdown(ctx, item.cached_md->layout, user_md_style, bubble.x + 16.0F, body_y, paint_opts);
+          if (item.cached_md->applied_epoch != item.cached_md->doc_state.epoch) {
+            ctx.request_frame(FrameDemand::active);
+          }
         }
 
         const bool tall_bubble = bubble.h >= 56.0F;
@@ -1638,12 +1684,23 @@ void render_chat_view(UiCtx& ctx,
           if (!state.reduce_motion && item.cached_md->reveal.is_active(ctx.time_sec, cbs.stream_reveal)) {
             ctx.request_frame(FrameDemand::active);
           }
-          const auto paint_opts = build_message_paint_options(
-              state, *item.cached_md, msg, item.content_y, body_y - screen_y, ctx.time_sec, cbs.stream_reveal);
+          const auto paint_opts = build_message_paint_options(intents,
+                                                              state,
+                                                              cbs,
+                                                              *item.cached_md,
+                                                              msg,
+                                                              item.content_y,
+                                                              body_y - screen_y,
+                                                              ctx.time_sec,
+                                                              cbs.stream_reveal,
+                                                              snap.busy);
           if (msg.streaming) {
             ctx.push_clip(Rect{body_rect.x - 2.0F, body_rect.y - 2.0F, body_rect.w + 4.0F, body_rect.h + 6.0F});
           }
           md::paint_markdown(ctx, item.cached_md->layout, agent_md_style, body_rect.x, body_y, paint_opts);
+          if (item.cached_md->applied_epoch != item.cached_md->doc_state.epoch) {
+            ctx.request_frame(FrameDemand::active);
+          }
           if (msg.streaming) {
             draw_streaming_caret(ctx, item.cached_md->layout, body_rect.x, body_y);
             ctx.pop_clip();

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <optional>
 #include <print>
+#include <ranges>
 #include <string>
 #include <string_view>
 
@@ -31,6 +32,7 @@ void print_help() {
                "  --theme light|dark      Initial theme\n"
                "  --view <name>           Initial view: "
                "chat|tasks|routines|agents|usage|files|memory\n"
+               "  --conversation <id>     Initial conversation ID (e.g. room-desktop, room-iui)\n"
                "  --settings <page>       Open Settings overlay sheet on startup "
                "(appearance|chat|providers|models|permissions|memory|storage|shortcuts|about)\n"
                "  --inspector-tab <tab>   Initial right inspector tab: activity|context|members (or legacy "
@@ -188,6 +190,8 @@ template <typename T>
         return false;
       }
       opts.initial_view = *parsed;
+    } else if (a == "--conversation" && i + 1 < argc) {
+      opts.conversation_id = argv[++i];
     } else if (a == "--settings" && i + 1 < argc) {
       const std::string_view val = argv[++i];
       const auto parsed = parse_settings_page(val);
@@ -300,9 +304,21 @@ int main(int argc, char** argv) {
   }
   if (opts.showcase) {
     bridge.seed_showcase_state();
-    if (opts.stream_cut > 0.0F) {
-      bridge.apply_showcase_stream_cut(opts.stream_cut);
+  }
+  if (!opts.conversation_id.empty()) {
+    const auto snap = bridge.snapshot();
+    const bool found = snap && std::ranges::any_of(snap->conversations, [&](const ConversationSummary& c) {
+                         return c.id == opts.conversation_id;
+                       });
+    if (!found) {
+      std::println(stderr, "Unknown --conversation '{}'", opts.conversation_id);
+      bridge.stop();
+      return 1;
     }
+    bridge.select_conversation(opts.conversation_id);
+  }
+  if (opts.showcase && opts.stream_cut > 0.0F) {
+    bridge.apply_showcase_stream_cut(opts.stream_cut);
   }
 
   const int rc = !opts.screenshot_path.empty() ? run_offscreen_capture(bridge, opts) : run_sdl_window(bridge, opts);

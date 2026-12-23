@@ -18,6 +18,7 @@ struct LaunchOptions {
   std::string state_dir{};
   std::string config_path{};
   std::string screenshot_path{};
+  std::string conversation_id{};
   NavView initial_view{NavView::chat};
   InspectorTab inspector_tab{InspectorTab::coding};
   bool show_inspector{false};

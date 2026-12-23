@@ -233,6 +233,7 @@ using DesktopIntent = std::variant<NewConversationIntent,
                                    DeleteReminderIntent,
                                    RefreshUsageIntent,
                                    RefreshWorkspaceFilesIntent,
+                                   OpenWorkspaceFileIntent,
                                    ShowToastIntent>;
 
 /// Per-frame ordered queue of user intents emitted by views and drained by the app shell.
