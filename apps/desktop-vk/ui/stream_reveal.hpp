@@ -49,7 +49,7 @@ struct GlyphRevealSample {
 struct PixelParticle {
   float x{0.0F};     ///< Top-left X in logical px.
   float y{0.0F};     ///< Top-left Y in logical px.
-  float size{2.0F};  ///< Square side length in logical px, strictly in [2.0, 3.0].
+  float size{2.0F};  ///< Square side length in logical px, strictly in [2.0, 3.0).
   float alpha{0.0F};
 };
 

@@ -3,25 +3,13 @@
 #include <cstdint>
 #include <vector>
 
+#include "gfx/ui_instance.hpp"
 #include "ui/geometry.hpp"
 #include "ui/icons.hpp"
 #include "ui/stream_reveal.hpp"
 #include "ui/theme.hpp"
 
 namespace orangutan::vkui {
-
-// Matches std430 UiInstance in shaders/ui.vert & ui.frag (112 bytes).
-struct alignas(16) UiInstance {
-  float rect[4]{0.0F, 0.0F, 0.0F, 0.0F};
-  float clip[4]{0.0F, 0.0F, 16384.0F, 16384.0F};
-  float radii[4]{0.0F, 0.0F, 0.0F, 0.0F};
-  float color[4]{0.0F, 0.0F, 0.0F, 0.0F};
-  float color2[4]{0.0F, 0.0F, 0.0F, 0.0F};
-  float uv[4]{0.0F, 0.0F, 0.0F, 0.0F};
-  float params[4]{0.0F, 0.0F, 0.0F, 1.0F};
-};
-
-static_assert(sizeof(UiInstance) == 112);
 
 /// Generic 2D vector mascot pose fed to the GPU analytical SDF mascot shader (`kind == 7`).
 struct MascotPose2D {
@@ -34,19 +22,23 @@ struct MascotPose2D {
   float happy{0.0F};
 };
 
+/// Per-frame SDF instance accumulator converting logical-point UI commands into physical-pixel `UiInstance` records.
+/// Call `clear()` at the start of every frame to reset the instance buffer, clip stack, opacity, and DPR scaling.
 class DrawList {
 public:
   void clear(float viewport_w, float viewport_h, float dpr = 1.0F) noexcept;
 
   void push_clip(Rect r);
   void pop_clip();
+  /// Current active clip rectangle in physical pixels (intersections of pushed logical clips clamped to viewport).
+  [[nodiscard]] Rect current_clip_px() const noexcept;
 
   void set_opacity(float opacity) noexcept;
   [[nodiscard]] float opacity() const noexcept {
     return opacity_;
   }
 
-  // Analytical 2D SDF primitives
+  // Analytical 2D SDF primitives (logical coordinates; converted to physical pixels by `dpr`).
   void rect(Rect r, float radius, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
   void rect_radii(Rect r,
                   float tl,
@@ -78,8 +70,6 @@ public:
   void shadow(Rect r, float radius, float blur, float offset_y, Color color);
   void circle(float cx, float cy, float radius, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
   void ring(float cx, float cy, float radius, float thickness, Color color);
-  void
-  ellipse(float cx, float cy, float rx, float ry, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
   void triangle(float x0, float y0, float x1, float y1, float x2, float y2, Color fill, float round_r = 0.0F);
   void line(float x0, float y0, float x1, float y1, float thickness, Color color);
   void dashed_line(float x0,
@@ -103,7 +93,7 @@ public:
                 float effect_param_px,
                 float gamma = 0.86F);
 
-  // Crisp composite UI helpers
+  // Composite UI helpers
   void pill(Rect r, Color fill, Color border = Color{0, 0, 0, 0}, float border_w = 0.0F);
   void divider(float x, float y, float w, Color color, float thickness = 1.0F);
   void vdivider(float x, float y, float h, Color color, float thickness = 1.0F);
@@ -111,7 +101,7 @@ public:
   void
   progress_ring(float cx, float cy, float radius, float progress, float thickness, Color track_color, Color fill_color);
 
-  // Unified optically-balanced SDF vector icon renderer (uniform ~1.85/24 optical stroke, optional filled variant)
+  /// Analytical SDF vector icon evaluated on a uniform 24x24 optical grid.
   void icon(IconKind kind, float cx, float cy, float size, Color color, float stroke_w = 0.0F, bool filled = false);
 
   /// Emits an analytical 2D SDF vector mascot instance (`variant_idx` 0..7, `mood_idx` 0..4)
@@ -157,7 +147,6 @@ public:
   }
 
 private:
-  [[nodiscard]] Rect current_clip_px() const noexcept;
   void emit(UiInstance inst);
 
   float dpr_{1.0F};

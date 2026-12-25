@@ -16,6 +16,7 @@
 
 #include <catch2/catch_all.hpp>
 
+#include "doc/doc_text_util.hpp"
 #include "doc/iui_ast.hpp"
 #include "doc/iui_layout.hpp"
 #include "doc/markdown_ast.hpp"
@@ -24,16 +25,19 @@
 #include "doc/math_layout.hpp"
 #include "doc/mermaid_ast.hpp"
 #include "doc/mermaid_layout.hpp"
+#include "doc/scene_primitives.hpp"
 #include "model/companion.hpp"
 #include "model/intents.hpp"
 #include "model/parallel_run_ops.hpp"
 #include "model/prefs.hpp"
+#include "model/renderer_info.hpp"
 #include "model/settings_registry.hpp"
 #include "model/types.hpp"
 #include "text/text_shaping.hpp"
 #include "ui/motion.hpp"
 #include "ui/stream_reveal.hpp"
 #include "ui/text_editor.hpp"
+#include "ui/ui_ctx.hpp"
 
 namespace iui = orangutan::vkui::iui;
 namespace md = orangutan::vkui::md;
@@ -1030,8 +1034,8 @@ TEST_CASE("TextEditor text_gen increments on mutations and stays constant on cur
   g = ed.text_gen();
 
   // Populate wrap cache and verify cursor/selection navigation never bumps text_gen or invalidates cache.
-  std::vector<TextEditor::CachedWrappedLine> cached{
-      TextEditor::CachedWrappedLine{.text = "alpha beta", .byte_start = 0U, .byte_end = 10U, .width = 80.0F},
+  std::vector<orangutan::vkui::WrappedLine> cached{
+      orangutan::vkui::WrappedLine{.text = "alpha beta", .byte_start = 0U, .byte_end = 10U, .width = 80.0F},
   };
   static_cast<void>(ed.store_wrap_cache(false, 240.0F, 14.0F, 1.0F, std::move(cached)));
   REQUIRE(ed.cached_wrap(false, 240.0F, 14.0F, 1.0F) != nullptr);
@@ -2079,8 +2083,7 @@ TEST_CASE("Markdown parse_appended matches full parse at every UTF-8 boundary ac
   std::vector<std::size_t> boundaries;
   for (std::size_t i = 0; i < corpus.size();) {
     boundaries.push_back(i);
-    char32_t cp = 0;
-    i += orangutan::vkui::decode_utf8_codepoint(corpus, i, cp);
+    i += orangutan::vkui::decode_utf8_codepoint(corpus, i).len;
   }
   boundaries.push_back(corpus.size());
 
@@ -2118,8 +2121,7 @@ public:
     float w = 0.0F;
     std::size_t pos = 0U;
     while (pos < utf8.size()) {
-      char32_t cp = 0;
-      const std::size_t len = orangutan::vkui::decode_utf8_codepoint(utf8, pos, cp);
+      const auto [cp, len] = orangutan::vkui::decode_utf8_codepoint(utf8, pos);
       if (len == 0U) {
         break;
       }
@@ -3808,8 +3810,7 @@ TEST_CASE("Markdown nested layout keeps wide tables, math, and Mermaid visible w
     REQUIRE(preview_it->text.size() <= 120U);
     std::size_t pos = 0U;
     while (pos < preview_it->text.size()) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(preview_it->text, pos, cp);
+      const std::size_t len = decode_utf8_codepoint(preview_it->text, pos).len;
       REQUIRE(len > 0U);
       REQUIRE(pos + len <= preview_it->text.size());
       pos += len;
@@ -5466,10 +5467,10 @@ TEST_CASE("Combinatorial MascotAppearance serialization, dynamic spread, soft-wr
   SECTION("TextEditor move_up/move_down traverses soft-wrapped visual lines when wrap cache is populated") {
     TextEditor ed(false);
     ed.set_text("alpha beta gamma delta");
-    std::vector<TextEditor::CachedWrappedLine> lines{
-        TextEditor::CachedWrappedLine{.text = "alpha beta ", .byte_start = 0U, .byte_end = 11U, .width = 80.0F},
-        TextEditor::CachedWrappedLine{.text = "gamma ", .byte_start = 11U, .byte_end = 17U, .width = 50.0F},
-        TextEditor::CachedWrappedLine{.text = "delta", .byte_start = 17U, .byte_end = 22U, .width = 40.0F},
+    std::vector<orangutan::vkui::WrappedLine> lines{
+        orangutan::vkui::WrappedLine{.text = "alpha beta ", .byte_start = 0U, .byte_end = 11U, .width = 80.0F},
+        orangutan::vkui::WrappedLine{.text = "gamma ", .byte_start = 11U, .byte_end = 17U, .width = 50.0F},
+        orangutan::vkui::WrappedLine{.text = "delta", .byte_start = 17U, .byte_end = 22U, .width = 40.0F},
     };
     static_cast<void>(ed.store_wrap_cache(false, 90.0F, 14.0F, 1.0F, std::move(lines)));
 
@@ -5533,4 +5534,242 @@ TEST_CASE("Combinatorial MascotAppearance serialization, dynamic spread, soft-wr
     REQUIRE(run.members[0].appearance.accessory == MascotAccessory::glasses);
     REQUIRE(run.members[0].appearance.behavior == MascotBehavior::curious);
   }
+}
+
+TEST_CASE("UTF-8 codec validates RFC 3629 sequences and round-trips", "[desktop][utf8]") {
+  using orangutan::vkui::append_utf8_codepoint;
+  using orangutan::vkui::decode_utf8_codepoint;
+
+  SECTION("valid 1- to 4-byte codepoints round-trip") {
+    const std::array<char32_t, 5> cps{U'A', U'\u00E9', U'\u4E2D', U'\U0001F600', U'\U0010FFFF'};
+    std::string encoded;
+    for (const char32_t cp : cps) {
+      append_utf8_codepoint(encoded, cp);
+    }
+    std::size_t pos = 0U;
+    for (const char32_t expected : cps) {
+      const auto [cp, len] = decode_utf8_codepoint(encoded, pos);
+      REQUIRE(cp == expected);
+      REQUIRE(len > 0U);
+      pos += len;
+    }
+    REQUIRE(pos == encoded.size());
+  }
+
+  SECTION("truncated lead byte does not swallow following ASCII or newline") {
+    for (const std::string_view sample :
+         {std::string_view{"\xC3\n", 2U}, std::string_view{"\xE4\xB8\n", 3U}, std::string_view{"\xF0\x9F\x98\n", 4U}}) {
+      const auto first = decode_utf8_codepoint(sample, 0U);
+      REQUIRE(first.cp == U'\uFFFD');
+      REQUIRE(first.len == 1U);
+      const auto last = decode_utf8_codepoint(sample, sample.size() - 1U);
+      REQUIRE(last.cp == U'\n');
+      REQUIRE(last.len == 1U);
+    }
+  }
+
+  SECTION("overlongs, surrogates, >0x10FFFF, and lone continuations reject 1 byte as U+FFFD") {
+    const std::array<std::string_view, 7> invalid{
+        std::string_view{"\x80", 1U},              // lone continuation
+        std::string_view{"\xC0\xAF", 2U},          // 2-byte overlong '/'
+        std::string_view{"\xE0\x80\xAF", 3U},      // 3-byte overlong '/'
+        std::string_view{"\xF0\x80\x80\xAF", 4U},  // 4-byte overlong '/'
+        std::string_view{"\xED\xA0\x80", 3U},      // UTF-16 high surrogate U+D800
+        std::string_view{"\xED\xBF\xBF", 3U},      // UTF-16 low surrogate U+DFFF
+        std::string_view{"\xF4\x90\x80\x80", 4U},  // U+110000 (> max Unicode)
+    };
+    for (const std::string_view bad : invalid) {
+      const auto dec = decode_utf8_codepoint(bad, 0U);
+      REQUIRE(dec.cp == U'\uFFFD');
+      REQUIRE(dec.len == 1U);
+    }
+  }
+
+  SECTION("append_utf8_codepoint maps surrogates and out-of-range scalars to U+FFFD") {
+    std::string out;
+    append_utf8_codepoint(out, 0xD800U);
+    append_utf8_codepoint(out, 0x110000U);
+    REQUIRE(out == "\xEF\xBF\xBD\xEF\xBF\xBD");
+  }
+}
+
+TEST_CASE("TextEditor soft-wrap boundary, single-line undo hygiene, IME clear, and backspace coalescing",
+          "[desktop][text_editor]") {
+  SECTION("move_up and move_down cross non-space soft-wrap boundaries without trapping") {
+    TextEditor ed(false);
+    ed.set_text("abcdefghijkl");
+    std::vector<orangutan::vkui::WrappedLine> lines{
+        orangutan::vkui::WrappedLine{.text = "abcd", .byte_start = 0U, .byte_end = 4U, .width = 32.0F},
+        orangutan::vkui::WrappedLine{.text = "efgh", .byte_start = 4U, .byte_end = 8U, .width = 32.0F},
+        orangutan::vkui::WrappedLine{.text = "ijkl", .byte_start = 8U, .byte_end = 12U, .width = 32.0F},
+    };
+    static_cast<void>(ed.store_wrap_cache(false, 36.0F, 14.0F, 1.0F, std::move(lines)));
+
+    // Cursor at byte 4 starts visual line 1 ("|efgh"), not end of line 0.
+    ed.set_cursor(4U);
+    ed.move_down(false);
+    REQUIRE(ed.cursor() == 8U);  // line 2 start ("|ijkl")
+    ed.move_up(false);
+    REQUIRE(ed.cursor() == 4U);  // back to line 1 start
+    ed.move_up(false);
+    REQUIRE(ed.cursor() == 0U);  // line 0 start
+
+    // Cursor at end-of-text (byte 12) moves cleanly up to line 1 without clamping/trapping.
+    ed.set_cursor(12U);
+    ed.move_up(false);
+    REQUIRE(ed.cursor() >= 4U);
+    REQUIRE(ed.cursor() <= 8U);
+  }
+
+  SECTION("set_single_line(true) strips newlines from undo/redo history") {
+    TextEditor ed(false);
+    ed.insert_text("line1");
+    REQUIRE(ed.insert_newline());
+    ed.insert_text("line2");
+    ed.set_single_line(true);
+    REQUIRE(ed.text().find('\n') == std::string_view::npos);
+    while (ed.undo()) {
+      REQUIRE(ed.text().find('\n') == std::string_view::npos);
+    }
+    while (ed.redo()) {
+      REQUIRE(ed.text().find('\n') == std::string_view::npos);
+    }
+  }
+
+  SECTION("clear_selection clears active IME composition") {
+    TextEditor ed(true);
+    ed.insert_text("hi");
+    ed.set_composition("nihao");
+    REQUIRE(ed.has_composition());
+    ed.clear_selection();
+    REQUIRE_FALSE(ed.has_composition());
+  }
+
+  SECTION("consecutive backspaces coalesce into a single undo step") {
+    TextEditor ed(true);
+    ed.set_text("hello");
+    ed.set_cursor(5U);
+    REQUIRE(ed.backspace());
+    REQUIRE(ed.backspace());
+    REQUIRE(ed.backspace());
+    REQUIRE(ed.text() == "he");
+    REQUIRE(ed.undo());
+    REQUIRE(ed.text() == "hello");
+  }
+}
+
+TEST_CASE("StreamRevealTracker::truncate_to resets frontier_end_time_", "[desktop][stream_reveal]") {
+  orangutan::vkui::StreamRevealTracker tracker;
+  tracker.observe_text("", true, false, false, 1.0F);
+  tracker.observe_text("hello", true, false, false, 1.0F);
+  tracker.observe_text("hello world from streaming", true, false, false, 1.01F);
+  REQUIRE_FALSE(tracker.segments().empty());
+  const float initial_end = tracker.segments().back().birth_end;
+  REQUIRE(initial_end > 1.05F);
+
+  // Shrinking observed text invokes truncate_to(5U), popping the tail segment and resetting frontier_end_time_.
+  tracker.observe_text("hello", true, false, false, 1.02F);
+  REQUIRE(tracker.known_bytes() == 5U);
+  REQUIRE_FALSE(tracker.segments().empty());
+  const float truncated_end = tracker.segments().back().birth_end;
+  REQUIRE(truncated_end < initial_end);
+
+  // Newly appended bytes should start right after the truncated frontier rather than waiting for the popped tail.
+  tracker.observe_text("hello!", true, false, false, 1.02F);
+  REQUIRE(tracker.known_bytes() == 6U);
+  REQUIRE(tracker.segments().back().birth_start <= truncated_end + 1e-4F);
+  REQUIRE(tracker.segments().back().birth_end < initial_end);
+}
+
+TEST_CASE("MotionStore dwell gap reset, NaN guards, clear(), and O(1) active tracking", "[desktop][motion]") {
+  orangutan::vkui::MotionStore motion;
+  constexpr std::uint64_t kDwellId = orangutan::vkui::widget_id("test.dwell");
+  constexpr std::uint64_t kSpringId = orangutan::vkui::widget_id("test.spring");
+  constexpr std::uint64_t kSmoothId = orangutan::vkui::widget_id("test.smooth");
+
+  SECTION("dwell resets elapsed after >2 unqueried frames") {
+    motion.begin_frame(0.10F);
+    REQUIRE(motion.dwell(kDwellId, true, 0.30F) < 0.5F);
+    // Skip 4 frames without querying kDwellId.
+    for (int i = 0; i < 4; ++i) {
+      motion.begin_frame(0.10F);
+    }
+    const float restarted = motion.dwell(kDwellId, true, 0.30F);
+    REQUIRE(restarted < 0.5F);
+  }
+
+  SECTION("non-finite targets never poison state or lock has_active_motion") {
+    motion.begin_frame(0.016F);
+    const float nan_val = std::numeric_limits<float>::quiet_NaN();
+    const float inf_val = std::numeric_limits<float>::infinity();
+    REQUIRE(std::isfinite(motion.spring(kSpringId, nan_val)));
+    REQUIRE(std::isfinite(motion.smooth(kSmoothId, inf_val)));
+    REQUIRE_FALSE(motion.has_active_motion());
+  }
+
+  SECTION("O(1) has_active_motion tracks active and snapped springs and clear() wipes dwells") {
+    motion.begin_frame(0.016F);
+    static_cast<void>(motion.spring(kSpringId, 0.0F));
+    REQUIRE_FALSE(motion.has_active_motion());
+
+    motion.begin_frame(0.016F);
+    static_cast<void>(motion.spring(kSpringId, 1.0F));
+    REQUIRE(motion.has_active_motion());
+
+    motion.snap_spring(kSpringId, 1.0F);
+    motion.begin_frame(0.016F);
+    static_cast<void>(motion.spring(kSpringId, 1.0F));
+    REQUIRE_FALSE(motion.has_active_motion());
+
+    static_cast<void>(motion.dwell(kDwellId, true, 0.25F));
+    motion.clear();
+    REQUIRE_FALSE(motion.has_active_motion());
+    motion.begin_frame(0.016F);
+    REQUIRE(motion.dwell(kDwellId, true, 0.25F) < 0.2F);
+  }
+}
+
+TEST_CASE("ScrollState::scroll_by preserves bottom pin when content fits viewport", "[desktop][scroll]") {
+  orangutan::vkui::ScrollState scroll{};
+  scroll.pinned_to_bottom = true;
+  scroll.set_bounds(120.0F, 400.0F);  // max_y == 0
+  scroll.scroll_by(-40.0F);
+  REQUIRE(scroll.pinned_to_bottom);
+
+  scroll.set_bounds(900.0F, 400.0F);  // max_y == 500
+  scroll.scroll_to_bottom(true);
+  REQUIRE(scroll.pinned_to_bottom);
+  scroll.scroll_by(-40.0F);
+  REQUIRE_FALSE(scroll.pinned_to_bottom);
+  scroll.scroll_by(80.0F);
+  REQUIRE(scroll.pinned_to_bottom);
+}
+
+TEST_CASE("doc_text_util and scene_primitives contracts", "[desktop][foundation]") {
+  using namespace orangutan::vkui;
+  REQUIRE(trim_sv("  \t hello \r\n ") == "hello");
+  REQUIRE(to_lower_ascii("CamelCase_123") == "camelcase_123");
+  REQUIRE(iequals("Mermaid", "MERMAID"));
+  REQUIRE_FALSE(iequals("Mermaid", "Mermaid2"));
+  REQUIRE(istarts_with_ascii("FLOWCHART TD", "flowchart"));
+
+  const Hash128 full = fnv1a_128("hello world");
+  Hash128 inc{};
+  inc = fnv1a_128_update(inc, "hello ");
+  inc = fnv1a_128_update(inc, "world");
+  REQUIRE(inc == full);
+
+  const ScenePrimitive line = make_scene_line(10.0F, 20.0F, 40.0F, 50.0F, 2.0F, Color{1.0F, 0.0F, 0.0F, 1.0F});
+  REQUIRE(line.kind == ScenePrimitiveKind::line);
+  REQUIRE(line.rect.x + line.aux[0] == Catch::Approx(10.0F));
+  REQUIRE(line.rect.y + line.aux[1] == Catch::Approx(20.0F));
+  REQUIRE(line.rect.x + line.aux[2] == Catch::Approx(40.0F));
+  REQUIRE(line.rect.y + line.aux[3] == Catch::Approx(50.0F));
+
+  const ScenePrimitive arc = make_scene_arc(50.0F, 60.0F, 20.0F, 0.25F, 1.5F, 3.0F, Color{0.0F, 1.0F, 0.0F, 1.0F});
+  REQUIRE(arc.kind == ScenePrimitiveKind::arc);
+  REQUIRE(arc.rect.center_x() == Catch::Approx(50.0F));
+  REQUIRE(arc.rect.center_y() == Catch::Approx(60.0F));
+  REQUIRE(arc.aux[0] == Catch::Approx(0.25F));
+  REQUIRE(arc.aux[1] == Catch::Approx(1.5F));
 }

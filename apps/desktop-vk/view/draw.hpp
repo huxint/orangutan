@@ -12,13 +12,8 @@
 namespace orangutan::vkui {
 
 // ---------------------------------------------------------------------------
-// Shared Pure String, Hash & Formatting Helpers (zero cross-view duplication)
+// Shared Pure String & Formatting Helpers (zero cross-view duplication)
 // ---------------------------------------------------------------------------
-
-[[nodiscard]] constexpr std::uint64_t hash_mix(std::uint64_t seed, std::uint64_t value) noexcept {
-  seed ^= value + 0x9E3779B97F4A7C15ULL + (seed << 6U) + (seed >> 2U);
-  return seed == 0ULL ? 1ULL : seed;
-}
 
 [[nodiscard]] constexpr char ascii_lower(char c) noexcept {
   return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;

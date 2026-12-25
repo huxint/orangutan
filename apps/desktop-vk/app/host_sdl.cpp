@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 #include "app/shell.hpp"
 #include "gfx/vk_renderer.hpp"
@@ -294,6 +295,55 @@ private:
   CursorKind active_{CursorKind::arrow};
 };
 
+[[nodiscard]] FrameView make_frame_view(const DrawList& dl, Color clear_color) noexcept {
+  return FrameView{
+      .instances = dl.instances(),
+      .dpr = dl.dpr(),
+      .window_corner_radius_px = dl.window_corner_radius_px(),
+      .clear_rgba = {clear_color.r, clear_color.g, clear_color.b, clear_color.a},
+  };
+}
+
+[[nodiscard]] AtlasUploadView make_atlas_upload_view(const FontAtlas& atlas) noexcept {
+  return AtlasUploadView{
+      .width = atlas.width(),
+      .height = atlas.height(),
+      .pixels = atlas.pixels(),
+      .dirty = atlas.dirty(),
+      .dirty_row_start = atlas.dirty_row_start(),
+      .dirty_row_end = atlas.dirty_row_end(),
+  };
+}
+
+[[nodiscard]] WindowSurfaceHooks make_sdl_surface_hooks(SDL_Window* window, std::string& err_out) {
+  WindowSurfaceHooks hooks{};
+  hooks.get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+  Uint32 ext_count = 0;
+  const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);
+  if (sdl_exts == nullptr || ext_count == 0U) {
+    err_out = std::format("SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
+    return hooks;
+  }
+  hooks.instance_extensions.assign(sdl_exts, sdl_exts + ext_count);
+  hooks.create_surface = [window](VkInstance instance, VkSurfaceKHR& surface_out, std::string& err) -> bool {
+    if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface_out)) {
+      err = std::format("SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
+      return false;
+    }
+    return true;
+  };
+  hooks.query_pixel_extent = [window]() -> VkExtent2D {
+    int pw = 0;
+    int ph = 0;
+    SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    return VkExtent2D{
+        static_cast<std::uint32_t>(std::max(pw, 0)),
+        static_cast<std::uint32_t>(std::max(ph, 0)),
+    };
+  };
+  return hooks;
+}
+
 }  // namespace
 
 int run_offscreen_capture(AgentBridge& bridge, const LaunchOptions& opts) {
@@ -337,10 +387,18 @@ int run_offscreen_capture(AgentBridge& bridge, const LaunchOptions& opts) {
   app.render(dl, atlas, w, h, 1.0F);
   app.render(dl, atlas, w, h, 1.0F);
 
-  if (!renderer.render_offscreen_png(dl, atlas, app.theme().bg, opts.screenshot_path, err)) {
+  bool atlas_uploaded = false;
+  if (!renderer.render_offscreen_png(make_frame_view(dl, app.theme().bg),
+                                     make_atlas_upload_view(atlas),
+                                     opts.screenshot_path,
+                                     err,
+                                     &atlas_uploaded)) {
     std::println(stderr, "Offscreen PNG render failed: {}", err);
     renderer.shutdown();
     return 1;
+  }
+  if (atlas_uploaded) {
+    atlas.clear_dirty();
   }
 
   std::println("Rendered Vulkan frame ({}x{}, device={}, validation={}) -> {}",
@@ -400,7 +458,8 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
 
   std::string err;
   VkRenderer renderer;
-  if (!renderer.init_window(window, opts.validate, err, window_transparent)) {
+  WindowSurfaceHooks surface_hooks = make_sdl_surface_hooks(window, err);
+  if (!err.empty() || !renderer.init_window(std::move(surface_hooks), opts.validate, err, window_transparent)) {
     std::println(stderr, "Vulkan init failed: {}", err);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -629,7 +688,13 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
         const float logical_h = static_cast<float>(renderer.height()) / eff_dpr;
         app.render(dl, atlas, logical_w, logical_h, eff_dpr);
         cursors.apply(app.desired_cursor());
-        if (renderer.render_frame(dl, atlas, app.theme().bg) != VkRenderer::PresentStatus::resized) {
+        bool atlas_uploaded = false;
+        const auto status =
+            renderer.render_frame(make_frame_view(dl, app.theme().bg), make_atlas_upload_view(atlas), &atlas_uploaded);
+        if (atlas_uploaded) {
+          atlas.clear_dirty();
+        }
+        if (status != VkRenderer::PresentStatus::resized) {
           break;
         }
       }

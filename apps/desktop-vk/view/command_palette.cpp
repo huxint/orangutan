@@ -506,7 +506,7 @@ void render_command_palette(UiCtx& ctx,
       const float cat_w = ctx.atlas.measure_text(entry.category, type::meta, FontStyle::medium) + 12.0F;
       const Rect cat_pill{right_edge - cat_w, row.center_y() - 9.5F, cat_w, 19.0F};
       ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.fill(1.0F));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      cat_pill.x + 6.0F,
                                      cat_pill.y,
                                      cat_pill.h,
@@ -526,7 +526,7 @@ void render_command_palette(UiCtx& ctx,
         const float max_sub_w = std::min(190.0F, total_text_w * 0.46F);
         const float nat_sub_w = ctx.atlas.measure_text(entry.subtitle, type::meta, sub_style);
         sub_w = std::min(nat_sub_w, max_sub_w);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        right_edge - sub_w,
                                        row.y,
                                        row.h,
@@ -539,7 +539,7 @@ void render_command_palette(UiCtx& ctx,
       }
 
       const float title_max_w = std::max(40.0F, total_text_w - (sub_w > 0.0F ? (sub_w + 12.0F) : 0.0F));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      title_x,
                                      row.y,
                                      row.h,
@@ -583,7 +583,7 @@ void render_command_palette(UiCtx& ctx,
   const std::string_view hint_lbl =
       footer.w >= 380.0F ? std::string_view{"↑↓ Navigate · Enter Open · Esc Close"}
                          : std::string_view{"↑↓ · Enter · Esc"};
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  footer.x + 14.0F,
                                  footer.y,
                                  footer.h,
@@ -593,7 +593,7 @@ void render_command_palette(UiCtx& ctx,
                                  FontStyle::regular);
   const std::string count_lbl = std::format("{} {}", count, count == 1 ? "result" : "results");
   const float count_w = ctx.atlas.measure_text(count_lbl, type::meta, FontStyle::mono);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  footer.x + footer.w - 14.0F - count_w,
                                  footer.y,
                                  footer.h,

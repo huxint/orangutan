@@ -177,7 +177,7 @@ void render_memory_view(UiCtx& ctx,
   const float list_start_y = ly;
 
   if (matched.empty()) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  list_vp.x + 16.0F,
                                  ly + 16.0F,
                                  std::max(40.0F, list_vp.w - 32.0F),
@@ -206,7 +206,7 @@ void render_memory_view(UiCtx& ctx,
         const Color scope_col = is_shared ? th.accent : th.green;
         const std::string_view scope_lbl = is_shared ? "Shared" : "Personal";
         const float scope_tw = ctx.atlas.measure_text(scope_lbl, type::meta, FontStyle::medium);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        row_r.x + row_r.w - 14.0F - scope_tw,
                                        row_r.y + 10.0F,
                                        20.0F,
@@ -217,7 +217,7 @@ void render_memory_view(UiCtx& ctx,
 
         const float title_x = row_r.x + 14.0F;
         const float title_avail = std::max(32.0F, row_r.w - 14.0F - scope_tw - 24.0F);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        title_x,
                                        row_r.y + 10.0F,
                                        20.0F,
@@ -229,7 +229,7 @@ void render_memory_view(UiCtx& ctx,
                                        true);
 
         const std::string preview = note.body.empty() ? "Empty" : flatten_preview(note.body);
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
+        draw_text_ellipsis(ctx.dl, ctx.atlas,
                                      title_x,
                                      row_r.y + 34.0F,
                                      std::max(32.0F, row_r.w - 28.0F),
@@ -277,7 +277,7 @@ void render_memory_view(UiCtx& ctx,
     if (state.creating_note) {
       const bool is_editing = !state.editing_note_id.empty();
       const Rect dhead{right_pane.x, right_pane.y, right_pane.w, kSubBarHeight};
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      doc_x,
                                      dhead.y,
                                      dhead.h,
@@ -305,7 +305,7 @@ void render_memory_view(UiCtx& ctx,
       float ry = body_vp.y + 24.0F - state.scroll.scroll_y;
       const float start_ry = ry;
 
-      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Title", type::label, th.subtext, FontStyle::medium);
+      draw_text(ctx.dl, ctx.atlas, doc_x, ry, "Title", type::label, th.subtext, FontStyle::medium);
       ry += 20.0F;
       draw_text_box(
           ctx,
@@ -322,7 +322,7 @@ void render_memory_view(UiCtx& ctx,
           type::ui);
       ry += 48.0F;
 
-      ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Content", type::label, th.subtext, FontStyle::medium);
+      draw_text(ctx.dl, ctx.atlas, doc_x, ry, "Content", type::label, th.subtext, FontStyle::medium);
       ry += 20.0F;
       const float body_h = std::clamp(body_vp.h - 200.0F, 160.0F, 380.0F);
       draw_text_box(
@@ -344,8 +344,7 @@ void render_memory_view(UiCtx& ctx,
       const bool has_body = !trim_copy(state.body_editor.text()).empty();
       const bool can_save = has_title && has_body;
       if (has_title && !has_body) {
-        ctx.atlas.draw_text_centered_y(
-            ctx.dl, doc_x, ry, 30.0F, "Add note content to save", type::meta, th.amber, FontStyle::regular);
+        draw_text_centered_y(ctx.dl, ctx.atlas, doc_x, ry, 30.0F, "Add note content to save", type::meta, th.amber, FontStyle::regular);
       }
       draw_button(
           ctx,
@@ -515,11 +514,11 @@ void render_memory_view(UiCtx& ctx,
       const float start_ry = ry - enter_dy;
 
       const auto title_m =
-          ctx.atlas.draw_wrapped(ctx.dl, doc_x, ry, note.title, type::heading, th.text, doc_w, FontStyle::bold);
+          draw_wrapped(ctx.dl, ctx.atlas, doc_x, ry, note.title, type::heading, th.text, doc_w, FontStyle::bold);
       ry += title_m.height + 16.0F;
 
       if (note.body.empty()) {
-        ctx.atlas.draw_text(ctx.dl, doc_x, ry, "Empty note", type::body, th.muted, FontStyle::italic);
+        draw_text(ctx.dl, ctx.atlas, doc_x, ry, "Empty note", type::body, th.muted, FontStyle::italic);
         ry += 28.0F;
       } else {
         md::MarkdownStyle md_style = md::MarkdownStyle::for_agent(th);

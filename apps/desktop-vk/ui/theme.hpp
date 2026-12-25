@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -26,7 +27,7 @@ struct Color {
 }
 
 [[nodiscard]] constexpr Color lerp_color(Color a, Color b, float t) noexcept {
-  const float u = t < 0.0F ? 0.0F : (t > 1.0F ? 1.0F : t);
+  const float u = std::clamp(t, 0.0F, 1.0F);
   return Color{
       a.r + (b.r - a.r) * u,
       a.g + (b.g - a.g) * u,
@@ -71,10 +72,11 @@ inline constexpr float kBreakpointHysteresis = 16.0F;
 }
 
 /// Hysteresis-guarded tier classifier preventing rapid breakpoint oscillation during live edge drags.
-[[nodiscard]] constexpr WindowSizeClass classify_window_width_hysteresis(float logical_w,
-                                                                         WindowSizeClass current,
-                                                                         float margin = kBreakpointHysteresis) noexcept {
-  const float m = margin > 0.0F ? margin : 0.0F;
+[[nodiscard]] constexpr WindowSizeClass
+classify_window_width_hysteresis(float logical_w,
+                                 WindowSizeClass current,
+                                 float margin = kBreakpointHysteresis) noexcept {
+  const float m = std::max(0.0F, margin);
   switch (current) {
     case WindowSizeClass::compact:
       if (logical_w >= kBreakpointExpanded + m) {
@@ -122,8 +124,7 @@ inline constexpr float kRadiusPill = 999.0F;
 
 /// Optical concentric inner radius for nested rounded containers (R_inner = max(min_r, R_outer - inset)).
 [[nodiscard]] constexpr float concentric_radius(float outer_radius, float inset, float min_radius = 2.0F) noexcept {
-  const float r = outer_radius - inset;
-  return r > min_radius ? r : min_radius;
+  return std::max(outer_radius - inset, min_radius);
 }
 
 namespace type {
@@ -193,7 +194,7 @@ struct Theme {
   Color line_soft{};
   Color line_strong{};
 
-  // Selection & refined indigo accent
+  // Selection and monochrome accent tokens
   Color selected{};
   Color selected_text{};
   Color selection{};
@@ -224,17 +225,17 @@ struct Theme {
   std::array<Color, 8> chart_colors{};
   Color chart_hatch_stripe{};
 
-  // Whisper-soft elevation shadows & subtle specular token
+  // Elevation shadows and top-edge highlight token
   Color shadow{};
   Color shadow_strong{};
   Color top_highlight{};
 
-  /// Quiet tonal container fill over any surface; `k` scales visual prominence cleanly without borders.
+  /// Tonal container fill over any surface; `k` scales opacity.
   [[nodiscard]] constexpr Color fill(float k = 1.0F) const noexcept {
     return text.with_alpha((dark ? 0.06F : 0.045F) * k);
   }
 
-  /// Whisper-faint 1px edge reserved strictly for floating overlays (popovers, modals, window frame).
+  /// Faint 1px border token for floating overlays (popovers, modals, window frame).
   [[nodiscard]] constexpr Color surface_edge(float k = 1.0F) const noexcept {
     return text.with_alpha((dark ? 0.065F : 0.055F) * k);
   }
@@ -246,8 +247,7 @@ struct Theme {
 };
 
 [[nodiscard]] inline constexpr Theme light_theme() noexcept {
-  // Architectural monochrome light palette: crisp neutral outer chrome (`#F1F1F3`) framing pure white sheets
-  // (`#FFFFFF`) and whisper-light recessed panels (`#F7F7F8`), letting typography and Forest Companions shine.
+  // Neutral monochrome light palette: `#F1F1F3` outer chrome, `#FFFFFF` sheets, `#F7F7F8` recessed panels.
   return Theme{
       .dark = false,
       .bg = hex(0xF1F1F3),
@@ -326,8 +326,7 @@ struct Theme {
 }
 
 [[nodiscard]] inline constexpr Theme dark_theme() noexcept {
-  // Neutral obsidian dark palette: deep `#0B0B0D` outer chrome framing `#121215` architectural sheets,
-  // with `#1A1A1E` recessed panels and `#232329` elevated surfaces — zero blue/navy cast.
+  // Neutral dark palette: `#0B0B0D` outer chrome, `#121215` sheets, `#1A1A1E` panels, `#232329` raised surfaces.
   return Theme{
       .dark = true,
       .bg = hex(0x0B0B0D),

@@ -33,13 +33,8 @@ constexpr std::size_t kMaxSegments = 256U;
 }  // namespace
 
 std::uint32_t count_utf8_codepoints(std::string_view utf8) noexcept {
-  std::uint32_t count = 0U;
-  for (const char ch : utf8) {
-    if ((static_cast<std::uint8_t>(ch) & 0xC0U) != 0x80U) {
-      ++count;
-    }
-  }
-  return count;
+  return static_cast<std::uint32_t>(
+      std::ranges::count_if(utf8, [](char ch) noexcept { return (static_cast<std::uint8_t>(ch) & 0xC0U) != 0x80U; }));
 }
 
 GlyphRevealSample evaluate_glyph_reveal(float age_sec, StreamRevealStyle style) noexcept {
@@ -214,10 +209,10 @@ void StreamRevealTracker::truncate_to(std::uint32_t total_bytes) noexcept {
     const float new_span = static_cast<float>(total_bytes - tail.byte_begin);
     tail.birth_end = tail.birth_start + (tail.birth_end - tail.birth_start) * (new_span / old_span);
     tail.byte_end = total_bytes;
-    frontier_end_time_ = tail.birth_end;
   } else if (segments_.empty()) {
     settled_bytes_ = known_bytes_;
   }
+  frontier_end_time_ = segments_.empty() ? 0.0F : segments_.back().birth_end;
 }
 
 void StreamRevealTracker::prune(float now_sec) noexcept {

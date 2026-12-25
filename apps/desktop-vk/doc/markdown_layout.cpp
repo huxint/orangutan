@@ -230,8 +230,7 @@ void hash_block(HashPair& h, const BlockNode& block) noexcept {
 [[nodiscard]] bool contains_cjk_text(std::string_view sv) noexcept {
   std::size_t pos = 0U;
   while (pos < sv.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+    const auto [cp, len] = decode_utf8_codepoint(sv, pos);
     if (len == 0U) {
       break;
     }
@@ -470,8 +469,8 @@ struct FlowAtom {
   if (sv.empty()) {
     return false;
   }
-  char32_t cp = 0;
-  return decode_utf8_codepoint(sv, 0U, cp) > 0U && is_closing_punct_cp(cp);
+  const auto [cp, len] = decode_utf8_codepoint(sv, 0U);
+  return len > 0U && is_closing_punct_cp(cp);
 }
 
 [[nodiscard]] constexpr float footnote_ref_pt(float font_size) noexcept {
@@ -596,8 +595,7 @@ void append_broken_chunks(TextMeasurer& measurer,
     std::size_t chunk_end = pos;
     float chunk_w = 0.0F;
     while (chunk_end < text.size()) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(text, chunk_end, cp);
+      const auto [cp, len] = decode_utf8_codepoint(text, chunk_end);
       if (len == 0U) {
         break;
       }
@@ -609,8 +607,7 @@ void append_broken_chunks(TextMeasurer& measurer,
       chunk_end += len;
     }
     if (chunk_end == pos) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(text, pos, cp);
+      const auto [cp, len] = decode_utf8_codepoint(text, pos);
       chunk_end = pos + std::max<std::size_t>(1U, len);
       chunk_w = measurer.advance(text.substr(pos, chunk_end - pos), font_size, style);
     }
@@ -753,8 +750,7 @@ void append_broken_chunks(TextMeasurer& measurer,
         continue;
       }
 
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      const auto [cp, len] = decode_utf8_codepoint(sv, pos);
       if (is_cjk_or_wide(cp)) {
         const std::string_view ch_sv = sv.substr(pos, len);
         const float cw = measurer.advance(ch_sv, font_size, fstyle);
@@ -776,8 +772,7 @@ void append_broken_chunks(TextMeasurer& measurer,
         if (sv[pos] == ' ' || sv[pos] == '\t') {
           break;
         }
-        char32_t next_cp = 0;
-        const std::size_t next_len = decode_utf8_codepoint(sv, pos, next_cp);
+        const auto [next_cp, next_len] = decode_utf8_codepoint(sv, pos);
         if (is_cjk_or_wide(next_cp)) {
           break;
         }
@@ -1244,8 +1239,7 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
         std::size_t end = pos;
         float chunk_w = 0.0F;
         while (end < expanded.size()) {
-          char32_t cp = 0;
-          const std::size_t len = decode_utf8_codepoint(expanded, end, cp);
+          const auto [cp, len] = decode_utf8_codepoint(expanded, end);
           if (len == 0U) {
             break;
           }
@@ -1263,8 +1257,7 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
             cur_w = 0.0F;
             continue;
           }
-          char32_t cp = 0;
-          const std::size_t len = decode_utf8_codepoint(expanded, pos, cp);
+          const auto [cp, len] = decode_utf8_codepoint(expanded, pos);
           end = pos + std::max<std::size_t>(1U, len);
           chunk_w = measurer.advance(std::string_view{expanded}.substr(pos, end - pos), pt, FontStyle::mono);
         }
@@ -4158,8 +4151,7 @@ std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, st
   std::size_t pos = 0U;
   std::size_t hit_idx = 0U;
   while (pos < n) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(utf8, pos, cp);
+    const auto [cp, len] = decode_utf8_codepoint(utf8, pos);
     if (len == 0U) {
       break;
     }

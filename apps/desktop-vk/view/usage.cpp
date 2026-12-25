@@ -323,7 +323,7 @@ void draw_bucket_popover(UiCtx& ctx,
   const float total_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
 
   float y = box.y + kPadY;
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  box.x + kPadX,
                                  y,
                                  kHeaderH,
@@ -333,7 +333,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                  FontStyle::semibold,
                                  std::max(10.0F, kPopW - kPadX * 2.0F - total_w - 8.0F),
                                  true);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  box.x + kPopW - kPadX - total_w,
                                  y,
                                  kHeaderH,
@@ -344,7 +344,7 @@ void draw_bucket_popover(UiCtx& ctx,
   y += kHeaderH + 8.0F;
 
   if (shown_rows == 0U) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, box.x + kPadX, y, 20.0F, "No activity", type::label, th.muted, FontStyle::regular);
+    draw_text_centered_y(ctx.dl, ctx.atlas, box.x + kPadX, y, 20.0F, "No activity", type::label, th.muted, FontStyle::regular);
   } else {
     for (std::size_t i = 0U; i < shown_rows; ++i) {
       const auto& row = rows[i];
@@ -353,7 +353,7 @@ void draw_bucket_popover(UiCtx& ctx,
       const float vw = ctx.atlas.measure_text(val_str, type::label, FontStyle::medium);
 
       ctx.dl.rect(Rect{box.x + kPadX, y + (kRowH - 8.0F) * 0.5F, 8.0F, 8.0F}, 2.5F, row.color);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      box.x + kPadX + 14.0F,
                                      y,
                                      kRowH,
@@ -363,7 +363,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      FontStyle::medium,
                                      std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
                                      true);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      box.x + kPopW - kPadX - vw,
                                      y,
                                      kRowH,
@@ -384,7 +384,7 @@ void draw_bucket_popover(UiCtx& ctx,
                           th.muted.with_alpha(0.75F),
                           th.chart_hatch_stripe,
                           3.5F);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      box.x + kPadX + 14.0F,
                                      y,
                                      16.0F,
@@ -392,7 +392,7 @@ void draw_bucket_popover(UiCtx& ctx,
                                      type::meta,
                                      th.muted,
                                      FontStyle::regular);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      box.x + kPopW - kPadX - hw,
                                      y,
                                      16.0F,
@@ -477,7 +477,7 @@ void render_usage_view(UiCtx& ctx,
                                             format_tokens_row(series.grand_total_tokens),
                                             format_cost_summary(series.grand_total_cost_usd));
     const float sw = std::min(ctx.atlas.measure_text(summary, type::label, FontStyle::medium), summary_avail);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    refresh_x - 12.0F - sw,
                                    header_rect.y,
                                    header_rect.h,
@@ -571,7 +571,7 @@ void render_usage_view(UiCtx& ctx,
 
   const float cx = chart_card.x + kCardPadX;
   float cy = chart_card.y + kCardPadY;
-  ctx.atlas.draw_text_centered_y(ctx.dl, cx, cy, kCardTitleH, "All agents", type::body, th.text, FontStyle::semibold);
+  draw_text_centered_y(ctx.dl, ctx.atlas, cx, cy, kCardTitleH, "All agents", type::body, th.text, FontStyle::semibold);
   cy += kCardTitleH + 14.0F;
 
   const Rect plot_rect{cx + kYAxisWidth + 4.0F, cy, std::max(60.0F, inner_w - kYAxisWidth - 4.0F), kChartPlotHeight};
@@ -591,7 +591,7 @@ void render_usage_view(UiCtx& ctx,
     const double tick_val = axis_max * static_cast<double>(frac);
     const std::string lbl = is_cost ? format_cost_axis(tick_val) : format_tokens_compact(tick_val, true);
     const float lw = ctx.atlas.measure_text(lbl, type::meta, FontStyle::regular);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    plot_rect.x - 10.0F - lw,
                                    gy - 8.0F,
                                    16.0F,
@@ -604,7 +604,7 @@ void render_usage_view(UiCtx& ctx,
   // Stacked bars
   const std::size_t bucket_count = series.buckets.size();
   if (bucket_count == 0U || raw_max <= 0.0) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    plot_rect.x + 12.0F,
                                    plot_rect.y,
                                    plot_rect.h,
@@ -715,7 +715,7 @@ void render_usage_view(UiCtx& ctx,
       if (tx < last_tick_right_x + 12.0F) {
         continue;
       }
-      ctx.atlas.draw_text(ctx.dl, tx, tick_y, tick, type::meta, th.muted, FontStyle::regular);
+      draw_text(ctx.dl, ctx.atlas, tx, tick_y, tick, type::meta, th.muted, FontStyle::regular);
       last_tick_right_x = tx + tw;
     }
   }
@@ -736,8 +736,7 @@ void render_usage_view(UiCtx& ctx,
     } else {
       ctx.dl.rect(swatch, 2.2F, item.color);
     }
-    ctx.atlas
-        .draw_text_centered_y(ctx.dl, lx + 14.0F, ly, kLegendRowH, item.label, type::label, th.subtext, FontStyle::regular);
+    draw_text_centered_y(ctx.dl, ctx.atlas, lx + 14.0F, ly, kLegendRowH, item.label, type::label, th.subtext, FontStyle::regular);
     lx += item.width + kLegendGapX;
   }
 
@@ -750,11 +749,11 @@ void render_usage_view(UiCtx& ctx,
   draw_card(ctx, agents_card, kCardRadius, false);
 
   float ay = agents_card.y + kCardPadY;
-  ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, kCardTitleH, "By agent", type::body, th.text, FontStyle::semibold);
+  draw_text_centered_y(ctx.dl, ctx.atlas, cx, ay, kCardTitleH, "By agent", type::body, th.text, FontStyle::semibold);
   ay += kCardTitleH + 10.0F;
 
   if (series.agents.empty()) {
-    ctx.atlas.draw_text_centered_y(ctx.dl, cx, ay, 48.0F, "No activity", type::ui, th.muted, FontStyle::regular);
+    draw_text_centered_y(ctx.dl, ctx.atlas, cx, ay, 48.0F, "No activity", type::ui, th.muted, FontStyle::regular);
   } else {
     const float left_col_w = std::clamp(inner_w * 0.18F, 136.0F, 180.0F);
     const float right_col_w = std::clamp(inner_w * 0.16F, 118.0F, 150.0F);
@@ -773,7 +772,7 @@ void render_usage_view(UiCtx& ctx,
 
       // Left: 20px mini 2D mascot + medium agent name
       draw_avatar_companion(ctx, cx + 12.0F, row_rect.center_y(), 20.0F, row.companion_id, CompanionMood::idle, false);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      cx + 30.0F,
                                      row_rect.y,
                                      row_rect.h,
@@ -820,7 +819,7 @@ void render_usage_view(UiCtx& ctx,
       const float right_edge = cx + inner_w;
       constexpr float kPctColW = 44.0F;
 
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      right_edge - pct_w,
                                      row_rect.y,
                                      row_rect.h,
@@ -828,7 +827,7 @@ void render_usage_view(UiCtx& ctx,
                                      type::label,
                                      th.muted,
                                      FontStyle::regular);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      right_edge - kPctColW - tot_w,
                                      row_rect.y,
                                      row_rect.h,

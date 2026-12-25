@@ -22,8 +22,9 @@ extern "C" {
 #define VKAPI_CALL
 #define VKAPI_PTR
 
-#define VK_MAKE_API_VERSION(variant, major, minor, patch) \
-  ((((std::uint32_t)(variant)) << 29U) | (((std::uint32_t)(major)) << 22U) | (((std::uint32_t)(minor)) << 12U) | ((std::uint32_t)(patch)))
+#define VK_MAKE_API_VERSION(variant, major, minor, patch)                                      \
+  ((static_cast<std::uint32_t>(variant) << 29U) | (static_cast<std::uint32_t>(major) << 22U) | \
+   (static_cast<std::uint32_t>(minor) << 12U) | static_cast<std::uint32_t>(patch))
 
 using VkFlags = std::uint32_t;
 using VkBool32 = std::uint32_t;
@@ -42,9 +43,13 @@ inline constexpr std::uint32_t VK_MAX_MEMORY_HEAPS = 16;
 inline constexpr std::uint32_t VK_MAX_EXTENSION_NAME_SIZE = 256;
 inline constexpr std::uint32_t VK_MAX_DESCRIPTION_SIZE = 256;
 
-#define ORAN_VK_DEFINE_HANDLE(name) struct name##_T; using name = name##_T*;
+#define ORAN_VK_DEFINE_HANDLE(name) \
+  struct name##_T;                  \
+  using name = name##_T*;
 #if defined(__LP64__) || defined(_WIN64) || (defined(__x86_64__) && !defined(__ILP32__))
-#define ORAN_VK_DEFINE_NON_DISPATCHABLE_HANDLE(name) struct name##_T; using name = name##_T*;
+#define ORAN_VK_DEFINE_NON_DISPATCHABLE_HANDLE(name) \
+  struct name##_T;                                   \
+  using name = name##_T*;
 #define VK_NULL_HANDLE nullptr
 #else
 #define ORAN_VK_DEFINE_NON_DISPATCHABLE_HANDLE(name) using name = std::uint64_t;
@@ -163,10 +168,20 @@ enum VkPhysicalDeviceType : std::int32_t {
   VK_PHYSICAL_DEVICE_TYPE_CPU = 4,
 };
 
-enum VkImageType : std::int32_t { VK_IMAGE_TYPE_2D = 1 };
-enum VkImageViewType : std::int32_t { VK_IMAGE_VIEW_TYPE_2D = 1 };
-enum VkImageTiling : std::int32_t { VK_IMAGE_TILING_OPTIMAL = 0, VK_IMAGE_TILING_LINEAR = 1 };
-enum VkSharingMode : std::int32_t { VK_SHARING_MODE_EXCLUSIVE = 0, VK_SHARING_MODE_CONCURRENT = 1 };
+enum VkImageType : std::int32_t {
+  VK_IMAGE_TYPE_2D = 1
+};
+enum VkImageViewType : std::int32_t {
+  VK_IMAGE_VIEW_TYPE_2D = 1
+};
+enum VkImageTiling : std::int32_t {
+  VK_IMAGE_TILING_OPTIMAL = 0,
+  VK_IMAGE_TILING_LINEAR = 1
+};
+enum VkSharingMode : std::int32_t {
+  VK_SHARING_MODE_EXCLUSIVE = 0,
+  VK_SHARING_MODE_CONCURRENT = 1
+};
 
 enum VkImageLayout : std::int32_t {
   VK_IMAGE_LAYOUT_UNDEFINED = 0,
@@ -178,8 +193,12 @@ enum VkImageLayout : std::int32_t {
   VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002,
 };
 
-enum VkSampleCountFlagBits : std::uint32_t { VK_SAMPLE_COUNT_1_BIT = 0x00000001 };
-enum VkComponentSwizzle : std::int32_t { VK_COMPONENT_SWIZZLE_IDENTITY = 0 };
+enum VkSampleCountFlagBits : std::uint32_t {
+  VK_SAMPLE_COUNT_1_BIT = 0x00000001
+};
+enum VkComponentSwizzle : std::int32_t {
+  VK_COMPONENT_SWIZZLE_IDENTITY = 0
+};
 enum VkAttachmentLoadOp : std::int32_t {
   VK_ATTACHMENT_LOAD_OP_LOAD = 0,
   VK_ATTACHMENT_LOAD_OP_CLEAR = 1,
@@ -189,20 +208,37 @@ enum VkAttachmentStoreOp : std::int32_t {
   VK_ATTACHMENT_STORE_OP_STORE = 0,
   VK_ATTACHMENT_STORE_OP_DONT_CARE = 1,
 };
-enum VkPipelineBindPoint : std::int32_t { VK_PIPELINE_BIND_POINT_GRAPHICS = 0 };
-enum VkSubpassContents : std::int32_t { VK_SUBPASS_CONTENTS_INLINE = 0 };
-enum VkCommandBufferLevel : std::int32_t { VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0 };
-enum VkPrimitiveTopology : std::int32_t { VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3 };
-enum VkPolygonMode : std::int32_t { VK_POLYGON_MODE_FILL = 0 };
-enum VkFrontFace : std::int32_t { VK_FRONT_FACE_COUNTER_CLOCKWISE = 0, VK_FRONT_FACE_CLOCKWISE = 1 };
+enum VkPipelineBindPoint : std::int32_t {
+  VK_PIPELINE_BIND_POINT_GRAPHICS = 0
+};
+enum VkSubpassContents : std::int32_t {
+  VK_SUBPASS_CONTENTS_INLINE = 0
+};
+enum VkCommandBufferLevel : std::int32_t {
+  VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0
+};
+enum VkPrimitiveTopology : std::int32_t {
+  VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3
+};
+enum VkPolygonMode : std::int32_t {
+  VK_POLYGON_MODE_FILL = 0
+};
+enum VkFrontFace : std::int32_t {
+  VK_FRONT_FACE_COUNTER_CLOCKWISE = 0,
+  VK_FRONT_FACE_CLOCKWISE = 1
+};
 enum VkBlendFactor : std::int32_t {
   VK_BLEND_FACTOR_ZERO = 0,
   VK_BLEND_FACTOR_ONE = 1,
   VK_BLEND_FACTOR_SRC_ALPHA = 6,
   VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7,
 };
-enum VkBlendOp : std::int32_t { VK_BLEND_OP_ADD = 0 };
-enum VkLogicOp : std::int32_t { VK_LOGIC_OP_COPY = 3 };
+enum VkBlendOp : std::int32_t {
+  VK_BLEND_OP_ADD = 0
+};
+enum VkLogicOp : std::int32_t {
+  VK_LOGIC_OP_COPY = 3
+};
 enum VkDynamicState : std::int32_t {
   VK_DYNAMIC_STATE_VIEWPORT = 0,
   VK_DYNAMIC_STATE_SCISSOR = 1,
@@ -211,11 +247,23 @@ enum VkDescriptorType : std::int32_t {
   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 1,
   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7,
 };
-enum VkFilter : std::int32_t { VK_FILTER_NEAREST = 0, VK_FILTER_LINEAR = 1 };
-enum VkSamplerMipmapMode : std::int32_t { VK_SAMPLER_MIPMAP_MODE_NEAREST = 0, VK_SAMPLER_MIPMAP_MODE_LINEAR = 1 };
-enum VkSamplerAddressMode : std::int32_t { VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE = 2 };
-enum VkCompareOp : std::int32_t { VK_COMPARE_OP_NEVER = 0 };
-enum VkBorderColor : std::int32_t { VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK = 0 };
+enum VkFilter : std::int32_t {
+  VK_FILTER_NEAREST = 0,
+  VK_FILTER_LINEAR = 1
+};
+enum VkSamplerMipmapMode : std::int32_t {
+  VK_SAMPLER_MIPMAP_MODE_NEAREST = 0,
+  VK_SAMPLER_MIPMAP_MODE_LINEAR = 1
+};
+enum VkSamplerAddressMode : std::int32_t {
+  VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE = 2
+};
+enum VkCompareOp : std::int32_t {
+  VK_COMPARE_OP_NEVER = 0
+};
+enum VkBorderColor : std::int32_t {
+  VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK = 0
+};
 
 inline constexpr VkFlags VK_QUEUE_GRAPHICS_BIT = 0x00000001;
 inline constexpr VkFlags VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
@@ -255,12 +303,36 @@ inline constexpr VkFlags VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
 inline constexpr VkFlags VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
 inline constexpr VkFlags VK_ACCESS_HOST_READ_BIT = 0x00002000;
 
-struct VkExtent2D { std::uint32_t width; std::uint32_t height; };
-struct VkExtent3D { std::uint32_t width; std::uint32_t height; std::uint32_t depth; };
-struct VkOffset2D { std::int32_t x; std::int32_t y; };
-struct VkOffset3D { std::int32_t x; std::int32_t y; std::int32_t z; };
-struct VkRect2D { VkOffset2D offset; VkExtent2D extent; };
-struct VkViewport { float x; float y; float width; float height; float minDepth; float maxDepth; };
+struct VkExtent2D {
+  std::uint32_t width;
+  std::uint32_t height;
+};
+struct VkExtent3D {
+  std::uint32_t width;
+  std::uint32_t height;
+  std::uint32_t depth;
+};
+struct VkOffset2D {
+  std::int32_t x;
+  std::int32_t y;
+};
+struct VkOffset3D {
+  std::int32_t x;
+  std::int32_t y;
+  std::int32_t z;
+};
+struct VkRect2D {
+  VkOffset2D offset;
+  VkExtent2D extent;
+};
+struct VkViewport {
+  float x;
+  float y;
+  float width;
+  float height;
+  float minDepth;
+  float maxDepth;
+};
 
 struct VkApplicationInfo {
   VkStructureType sType;
@@ -761,7 +833,10 @@ union VkClearColorValue {
 
 union VkClearValue {
   VkClearColorValue color;
-  struct { float depth; std::uint32_t stencil; } depthStencil;
+  struct {
+    float depth;
+    std::uint32_t stencil;
+  } depthStencil;
 };
 
 struct VkRenderPassBeginInfo {
@@ -890,23 +965,37 @@ struct VkApi {
   void (*destroy_instance)(VkInstance, const VkAllocationCallbacks*){nullptr};
   VkResult (*enumerate_physical_devices)(VkInstance, std::uint32_t*, VkPhysicalDevice*){nullptr};
   void (*get_physical_device_properties)(VkPhysicalDevice, VkPhysicalDeviceProperties*){nullptr};
-  void (*get_physical_device_queue_family_properties)(VkPhysicalDevice, std::uint32_t*, VkQueueFamilyProperties*){nullptr};
+  void (*get_physical_device_queue_family_properties)(VkPhysicalDevice, std::uint32_t*, VkQueueFamilyProperties*){
+      nullptr};
   void (*get_physical_device_memory_properties)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties*){nullptr};
-  VkResult (*create_device)(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice*){nullptr};
+  VkResult (*create_device)(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice*){
+      nullptr};
   void (*destroy_device)(VkDevice, const VkAllocationCallbacks*){nullptr};
   void (*get_device_queue)(VkDevice, std::uint32_t, std::uint32_t, VkQueue*){nullptr};
   VkResult (*device_wait_idle)(VkDevice){nullptr};
 
-  VkResult (*get_physical_device_surface_support_khr)(VkPhysicalDevice, std::uint32_t, VkSurfaceKHR, VkBool32*){nullptr};
-  VkResult (*get_physical_device_surface_capabilities_khr)(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR*){nullptr};
-  VkResult (*get_physical_device_surface_formats_khr)(VkPhysicalDevice, VkSurfaceKHR, std::uint32_t*, VkSurfaceFormatKHR*){nullptr};
-  VkResult (*get_physical_device_surface_present_modes_khr)(VkPhysicalDevice, VkSurfaceKHR, std::uint32_t*, VkPresentModeKHR*){nullptr};
+  VkResult (*get_physical_device_surface_support_khr)(VkPhysicalDevice, std::uint32_t, VkSurfaceKHR, VkBool32*){
+      nullptr};
+  VkResult (*get_physical_device_surface_capabilities_khr)(VkPhysicalDevice, VkSurfaceKHR, VkSurfaceCapabilitiesKHR*){
+      nullptr};
+  VkResult (*get_physical_device_surface_formats_khr)(VkPhysicalDevice,
+                                                      VkSurfaceKHR,
+                                                      std::uint32_t*,
+                                                      VkSurfaceFormatKHR*){nullptr};
+  VkResult (*get_physical_device_surface_present_modes_khr)(VkPhysicalDevice,
+                                                            VkSurfaceKHR,
+                                                            std::uint32_t*,
+                                                            VkPresentModeKHR*){nullptr};
   void (*destroy_surface_khr)(VkInstance, VkSurfaceKHR, const VkAllocationCallbacks*){nullptr};
 
-  VkResult (*create_swapchain_khr)(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*){nullptr};
+  VkResult (*create_swapchain_khr)(VkDevice,
+                                   const VkSwapchainCreateInfoKHR*,
+                                   const VkAllocationCallbacks*,
+                                   VkSwapchainKHR*){nullptr};
   void (*destroy_swapchain_khr)(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*){nullptr};
   VkResult (*get_swapchain_images_khr)(VkDevice, VkSwapchainKHR, std::uint32_t*, VkImage*){nullptr};
-  VkResult (*acquire_next_image_khr)(VkDevice, VkSwapchainKHR, std::uint64_t, VkSemaphore, VkFence, std::uint32_t*){nullptr};
+  VkResult (*acquire_next_image_khr)(VkDevice, VkSwapchainKHR, std::uint64_t, VkSemaphore, VkFence, std::uint32_t*){
+      nullptr};
   VkResult (*queue_present_khr)(VkQueue, const VkPresentInfoKHR*){nullptr};
 
   VkResult (*create_buffer)(VkDevice, const VkBufferCreateInfo*, const VkAllocationCallbacks*, VkBuffer*){nullptr};
@@ -919,36 +1008,63 @@ struct VkApi {
   void (*get_image_memory_requirements)(VkDevice, VkImage, VkMemoryRequirements*){nullptr};
   VkResult (*bind_image_memory)(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize){nullptr};
 
-  VkResult (*allocate_memory)(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*){nullptr};
+  VkResult (*allocate_memory)(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*){
+      nullptr};
   void (*free_memory)(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*){nullptr};
   VkResult (*map_memory)(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkFlags, void**){nullptr};
   void (*unmap_memory)(VkDevice, VkDeviceMemory){nullptr};
 
-  VkResult (*create_image_view)(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView*){nullptr};
+  VkResult (*create_image_view)(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView*){
+      nullptr};
   void (*destroy_image_view)(VkDevice, VkImageView, const VkAllocationCallbacks*){nullptr};
   VkResult (*create_sampler)(VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler*){nullptr};
   void (*destroy_sampler)(VkDevice, VkSampler, const VkAllocationCallbacks*){nullptr};
 
-  VkResult (*create_shader_module)(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule*){nullptr};
+  VkResult (*create_shader_module)(VkDevice,
+                                   const VkShaderModuleCreateInfo*,
+                                   const VkAllocationCallbacks*,
+                                   VkShaderModule*){nullptr};
   void (*destroy_shader_module)(VkDevice, VkShaderModule, const VkAllocationCallbacks*){nullptr};
-  VkResult (*create_render_pass)(VkDevice, const VkRenderPassCreateInfo*, const VkAllocationCallbacks*, VkRenderPass*){nullptr};
+  VkResult (*create_render_pass)(VkDevice, const VkRenderPassCreateInfo*, const VkAllocationCallbacks*, VkRenderPass*){
+      nullptr};
   void (*destroy_render_pass)(VkDevice, VkRenderPass, const VkAllocationCallbacks*){nullptr};
-  VkResult (*create_framebuffer)(VkDevice, const VkFramebufferCreateInfo*, const VkAllocationCallbacks*, VkFramebuffer*){nullptr};
+  VkResult (*create_framebuffer)(VkDevice,
+                                 const VkFramebufferCreateInfo*,
+                                 const VkAllocationCallbacks*,
+                                 VkFramebuffer*){nullptr};
   void (*destroy_framebuffer)(VkDevice, VkFramebuffer, const VkAllocationCallbacks*){nullptr};
 
-  VkResult (*create_descriptor_set_layout)(VkDevice, const VkDescriptorSetLayoutCreateInfo*, const VkAllocationCallbacks*, VkDescriptorSetLayout*){nullptr};
+  VkResult (*create_descriptor_set_layout)(VkDevice,
+                                           const VkDescriptorSetLayoutCreateInfo*,
+                                           const VkAllocationCallbacks*,
+                                           VkDescriptorSetLayout*){nullptr};
   void (*destroy_descriptor_set_layout)(VkDevice, VkDescriptorSetLayout, const VkAllocationCallbacks*){nullptr};
-  VkResult (*create_pipeline_layout)(VkDevice, const VkPipelineLayoutCreateInfo*, const VkAllocationCallbacks*, VkPipelineLayout*){nullptr};
+  VkResult (*create_pipeline_layout)(VkDevice,
+                                     const VkPipelineLayoutCreateInfo*,
+                                     const VkAllocationCallbacks*,
+                                     VkPipelineLayout*){nullptr};
   void (*destroy_pipeline_layout)(VkDevice, VkPipelineLayout, const VkAllocationCallbacks*){nullptr};
-  VkResult (*create_graphics_pipelines)(VkDevice, VkPipelineCache, std::uint32_t, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline*){nullptr};
+  VkResult (*create_graphics_pipelines)(VkDevice,
+                                        VkPipelineCache,
+                                        std::uint32_t,
+                                        const VkGraphicsPipelineCreateInfo*,
+                                        const VkAllocationCallbacks*,
+                                        VkPipeline*){nullptr};
   void (*destroy_pipeline)(VkDevice, VkPipeline, const VkAllocationCallbacks*){nullptr};
 
-  VkResult (*create_descriptor_pool)(VkDevice, const VkDescriptorPoolCreateInfo*, const VkAllocationCallbacks*, VkDescriptorPool*){nullptr};
+  VkResult (*create_descriptor_pool)(VkDevice,
+                                     const VkDescriptorPoolCreateInfo*,
+                                     const VkAllocationCallbacks*,
+                                     VkDescriptorPool*){nullptr};
   void (*destroy_descriptor_pool)(VkDevice, VkDescriptorPool, const VkAllocationCallbacks*){nullptr};
   VkResult (*allocate_descriptor_sets)(VkDevice, const VkDescriptorSetAllocateInfo*, VkDescriptorSet*){nullptr};
-  void (*update_descriptor_sets)(VkDevice, std::uint32_t, const VkWriteDescriptorSet*, std::uint32_t, const void*){nullptr};
+  void (*update_descriptor_sets)(VkDevice, std::uint32_t, const VkWriteDescriptorSet*, std::uint32_t, const void*){
+      nullptr};
 
-  VkResult (*create_command_pool)(VkDevice, const VkCommandPoolCreateInfo*, const VkAllocationCallbacks*, VkCommandPool*){nullptr};
+  VkResult (*create_command_pool)(VkDevice,
+                                  const VkCommandPoolCreateInfo*,
+                                  const VkAllocationCallbacks*,
+                                  VkCommandPool*){nullptr};
   void (*destroy_command_pool)(VkDevice, VkCommandPool, const VkAllocationCallbacks*){nullptr};
   VkResult (*allocate_command_buffers)(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer*){nullptr};
   VkResult (*reset_command_buffer)(VkCommandBuffer, VkFlags){nullptr};
@@ -958,16 +1074,44 @@ struct VkApi {
   void (*cmd_begin_render_pass)(VkCommandBuffer, const VkRenderPassBeginInfo*, VkSubpassContents){nullptr};
   void (*cmd_end_render_pass)(VkCommandBuffer){nullptr};
   void (*cmd_bind_pipeline)(VkCommandBuffer, VkPipelineBindPoint, VkPipeline){nullptr};
-  void (*cmd_bind_descriptor_sets)(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, std::uint32_t, std::uint32_t, const VkDescriptorSet*, std::uint32_t, const std::uint32_t*){nullptr};
-  void (*cmd_push_constants)(VkCommandBuffer, VkPipelineLayout, VkFlags, std::uint32_t, std::uint32_t, const void*){nullptr};
+  void (*cmd_bind_descriptor_sets)(VkCommandBuffer,
+                                   VkPipelineBindPoint,
+                                   VkPipelineLayout,
+                                   std::uint32_t,
+                                   std::uint32_t,
+                                   const VkDescriptorSet*,
+                                   std::uint32_t,
+                                   const std::uint32_t*){nullptr};
+  void (*cmd_push_constants)(VkCommandBuffer, VkPipelineLayout, VkFlags, std::uint32_t, std::uint32_t, const void*){
+      nullptr};
   void (*cmd_set_viewport)(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkViewport*){nullptr};
   void (*cmd_set_scissor)(VkCommandBuffer, std::uint32_t, std::uint32_t, const VkRect2D*){nullptr};
   void (*cmd_draw)(VkCommandBuffer, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t){nullptr};
-  void (*cmd_pipeline_barrier)(VkCommandBuffer, VkFlags, VkFlags, VkFlags, std::uint32_t, const void*, std::uint32_t, const void*, std::uint32_t, const VkImageMemoryBarrier*){nullptr};
-  void (*cmd_copy_buffer_to_image)(VkCommandBuffer, VkBuffer, VkImage, VkImageLayout, std::uint32_t, const VkBufferImageCopy*){nullptr};
-  void (*cmd_copy_image_to_buffer)(VkCommandBuffer, VkImage, VkImageLayout, VkBuffer, std::uint32_t, const VkBufferImageCopy*){nullptr};
+  void (*cmd_pipeline_barrier)(VkCommandBuffer,
+                               VkFlags,
+                               VkFlags,
+                               VkFlags,
+                               std::uint32_t,
+                               const void*,
+                               std::uint32_t,
+                               const void*,
+                               std::uint32_t,
+                               const VkImageMemoryBarrier*){nullptr};
+  void (*cmd_copy_buffer_to_image)(VkCommandBuffer,
+                                   VkBuffer,
+                                   VkImage,
+                                   VkImageLayout,
+                                   std::uint32_t,
+                                   const VkBufferImageCopy*){nullptr};
+  void (*cmd_copy_image_to_buffer)(VkCommandBuffer,
+                                   VkImage,
+                                   VkImageLayout,
+                                   VkBuffer,
+                                   std::uint32_t,
+                                   const VkBufferImageCopy*){nullptr};
 
-  VkResult (*create_semaphore)(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*){nullptr};
+  VkResult (*create_semaphore)(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*){
+      nullptr};
   void (*destroy_semaphore)(VkDevice, VkSemaphore, const VkAllocationCallbacks*){nullptr};
   VkResult (*create_fence)(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence*){nullptr};
   void (*destroy_fence)(VkDevice, VkFence, const VkAllocationCallbacks*){nullptr};

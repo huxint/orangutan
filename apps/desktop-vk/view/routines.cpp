@@ -84,9 +84,9 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
 void draw_pane_sub_header(UiCtx& ctx, Rect bar, std::string_view title, std::string_view count_text, float pad_x) {
   const Theme& th = ctx.theme;
   const float title_w =
-      ctx.atlas.draw_text_centered_y(ctx.dl, bar.x + pad_x, bar.y, bar.h, title, type::ui, th.text, FontStyle::semibold);
+      draw_text_centered_y(ctx.dl, ctx.atlas, bar.x + pad_x, bar.y, bar.h, title, type::ui, th.text, FontStyle::semibold);
   if (!count_text.empty()) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    bar.x + pad_x + title_w + 8.0F,
                                    bar.y,
                                    bar.h,
@@ -249,7 +249,7 @@ void render_routines_view(UiCtx& ctx,
   }
 
   if (snap.routines.empty()) {
-    ctx.atlas.draw_text(ctx.dl, left_x, ly + 20.0F, "No triggers configured", type::ui, th.muted);
+    draw_text(ctx.dl, ctx.atlas, left_x, ly + 20.0F, "No triggers configured", type::ui, th.muted);
     ly += 52.0F;
   } else {
     constexpr float kRowH = 66.0F;
@@ -278,7 +278,7 @@ void render_routines_view(UiCtx& ctx,
 
         const float tx = icon_well.x + icon_well.w + 14.0F;
         const float text_w = std::max(60.0F, left_w - kIconWell - 14.0F - kRightCtrlW);
-        ctx.atlas.draw_text_ellipsis(ctx.dl,
+        draw_text_ellipsis(ctx.dl, ctx.atlas,
                                      tx,
                                      row.y + 14.0F,
                                      text_w,
@@ -289,7 +289,7 @@ void render_routines_view(UiCtx& ctx,
 
         const std::string meta = format_routine_meta(r, now_ms);
         if (!meta.empty()) {
-          ctx.atlas.draw_text_ellipsis(ctx.dl, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
+          draw_text_ellipsis(ctx.dl, ctx.atlas, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
         }
 
         const float switch_cy = row.center_y();
@@ -429,7 +429,7 @@ void render_routines_view(UiCtx& ctx,
   const float right_start_y = ry;
 
   if (snap.reminders.empty()) {
-    ctx.atlas.draw_text(ctx.dl, qa_x, ry + 18.0F, "No reminders", type::ui, th.muted);
+    draw_text(ctx.dl, ctx.atlas, qa_x, ry + 18.0F, "No reminders", type::ui, th.muted);
     ry += 48.0F;
   } else {
     constexpr float kRemRowH = 54.0F;
@@ -460,7 +460,7 @@ void render_routines_view(UiCtx& ctx,
 
         const float text_x = cb_rect.x + cb_rect.w + 10.0F;
         const float text_max_w = std::max(40.0F, (qa_x + qa_w - 30.0F) - text_x);
-        const float drawn_tw = ctx.atlas.draw_text_ellipsis(ctx.dl,
+        const float drawn_tw = draw_text_ellipsis(ctx.dl, ctx.atlas,
                                                             text_x,
                                                             row.y + 9.0F,
                                                             text_max_w,
@@ -476,7 +476,7 @@ void render_routines_view(UiCtx& ctx,
 
         const std::string due = format_due_label(rem.due_at_ms, rem.completed);
         const Color due_col = (due == "Overdue") ? th.red : th.muted;
-        ctx.atlas.draw_text(ctx.dl, text_x, row.y + 29.0F, due, type::meta, due_col, FontStyle::regular);
+        draw_text(ctx.dl, ctx.atlas, text_x, row.y + 29.0F, due, type::meta, due_col, FontStyle::regular);
 
         draw_icon_button(
             ctx,

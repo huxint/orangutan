@@ -194,7 +194,7 @@ void draw_approval_banner(UiCtx& ctx,
     const Rect det_btn{right_limit - det_w, hdr.center_y() - 11.0F, det_w, 22.0F};
     const bool dhov = ctx.is_hovered(det_btn);
     ctx.dl.pill(det_btn, dhov ? th.surface : th.surface.with_alpha(0.62F));
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    det_btn.x + 7.0F,
                                    det_btn.y,
                                    det_btn.h,
@@ -224,7 +224,7 @@ void draw_approval_banner(UiCtx& ctx,
       !appr.requester_name.empty() ? std::string_view{appr.requester_name} : companion_profile(appr.requester).name;
   const float guard_w = ctx.atlas.measure_text(guard_name, type::ui, FontStyle::semibold);
   if (cx < max_right_x) {
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  cx,
                                  baseline_y,
                                  guard_name,
@@ -239,14 +239,14 @@ void draw_approval_banner(UiCtx& ctx,
   const std::string_view sep = " · ";
   const float sep_w = ctx.atlas.measure_text(sep, type::ui, FontStyle::regular);
   if (cx + sep_w < max_right_x) {
-    ctx.atlas.draw_text_baseline(ctx.dl, cx, baseline_y, sep, type::ui, th.subtext, FontStyle::regular);
+    draw_text_baseline(ctx.dl, ctx.atlas, cx, baseline_y, sep, type::ui, th.subtext, FontStyle::regular);
     cx += sep_w;
   }
 
   const std::string_view verb = terse_action_verb(appr.action_name);
   const float verb_w = ctx.atlas.measure_text(verb, type::ui, FontStyle::medium);
   if (cx < max_right_x) {
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  cx,
                                  baseline_y,
                                  verb,
@@ -259,7 +259,7 @@ void draw_approval_banner(UiCtx& ctx,
   }
 
   if (!appr.target.empty() && cx + 20.0F < max_right_x) {
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  cx,
                                  baseline_y,
                                  appr.target,
@@ -304,7 +304,7 @@ void draw_approval_banner(UiCtx& ctx,
         ctx.dl.rect(Rect{box.x + 2.0F, ly, box.w - 4.0F, 15.0F}, 3.0F, th.red_soft.with_alpha(0.65F));
         lc = th.red;
       }
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      box.x + 8.0F,
                                      ly,
                                      15.0F,
@@ -430,7 +430,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
         ctx.dl.rect(row, row_r, th.hover.with_alpha(row_hov));
       }
       ctx.dl.icon(item.icon, row.x + 15.0F, row.center_y(), 13.5F, lerp_color(th.subtext, th.accent, row_hov));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      row.x + 32.0F,
                                      row.y,
                                      row.h,
@@ -455,8 +455,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
       y += kRowH;
     }
   } else if (attachable.empty()) {
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, box.x + 14.0F, y, kRowH, "No workspace files indexed", type::label, th.muted, FontStyle::regular);
+    draw_text_centered_y(ctx.dl, ctx.atlas, box.x + 14.0F, y, kRowH, "No workspace files indexed", type::label, th.muted, FontStyle::regular);
   } else {
     for (std::size_t fi = 0U; fi < attachable.size(); ++fi) {
       const WorkspaceFileEntry& entry = *attachable[fi];
@@ -474,7 +473,7 @@ void draw_quick_prompt_popover(UiCtx& ctx,
                   row.center_y(),
                   13.0F,
                   attached ? th.accent : lerp_color(th.muted, th.accent, row_hov));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      row.x + 32.0F,
                                      row.y,
                                      row.h,
@@ -562,7 +561,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   const std::string model_hdr = active_spec.dm_companion.has_value()
                                     ? std::format("Model · {}", companion_profile(*active_spec.dm_companion).name)
                                     : std::string{"Model"};
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, model_hdr, type::meta, th.muted, FontStyle::semibold);
+  draw_text(ctx.dl, ctx.atlas, box.x + 12.0F, y, model_hdr, type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
   const auto apply_model_effort =
@@ -596,7 +595,7 @@ void draw_composer_model_popover(UiCtx& ctx,
     } else if (hov_t > 0.005F) {
       ctx.dl.rect(row, row_r, th.hover.with_alpha(hov_t));
     }
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    row.x + 10.0F,
                                    row.y,
                                    row.h,
@@ -622,7 +621,7 @@ void draw_composer_model_popover(UiCtx& ctx,
   }
 
   y += 12.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Reasoning effort", type::meta, th.muted, FontStyle::semibold);
+  draw_text(ctx.dl, ctx.atlas, box.x + 12.0F, y, "Reasoning effort", type::meta, th.muted, FontStyle::semibold);
   y += 18.0F;
 
   static constexpr std::array<std::string_view, 4> kEffortLabels{"Low", "Med", "High", "XHigh"};
@@ -645,7 +644,7 @@ void draw_composer_model_popover(UiCtx& ctx,
     ctx.dl.rect(foot, row_r, th.hover.with_alpha(fhov_t));
   }
   ctx.dl.icon(IconKind::sliders, foot.x + 11.0F, foot.center_y(), 12.5F, lerp_color(th.muted, th.accent, fhov_t));
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  foot.x + 25.0F,
                                  foot.y,
                                  foot.h,
@@ -691,25 +690,11 @@ ChatBottomLayout measure_chat_bottom_stack(UiCtx& ctx,
 
   const bool has_ime = composer_focused && state.composer.has_composition();
   const float wrap_w = std::max(40.0F, out.editor_w - 4.0F);
-  const float dpr = ctx.atlas.dpr();
-  const auto* cached_lines = state.composer.cached_wrap(has_ime, wrap_w, type::body, dpr);
-  if (cached_lines == nullptr) {
-    const std::string ime_display = has_ime ? state.composer.display_text() : std::string{};
-    const std::string_view composer_display = has_ime ? std::string_view{ime_display} : state.composer.text();
-    auto wrapped = ctx.atlas.wrap_text(composer_display, type::body, wrap_w, FontStyle::regular);
-    std::vector<TextEditor::CachedWrappedLine> cached;
-    cached.reserve(wrapped.size());
-    for (auto& ln : wrapped) {
-      cached.push_back(TextEditor::CachedWrappedLine{
-          .text = std::move(ln.text),
-          .byte_start = ln.byte_start,
-          .byte_end = ln.byte_end,
-          .width = ln.width,
-      });
-    }
-    cached_lines = &state.composer.store_wrap_cache(has_ime, wrap_w, type::body, dpr, std::move(cached));
-  }
-  out.clamped_lines = std::clamp<std::size_t>(cached_lines->size(), 1U, 5U);
+  const std::string ime_display = has_ime ? state.composer.display_text() : std::string{};
+  const std::string_view composer_display = has_ime ? std::string_view{ime_display} : state.composer.text();
+  const auto& cached_lines =
+      resolve_wrapped_lines(ctx.atlas, state.composer, composer_display, has_ime, wrap_w, type::body);
+  out.clamped_lines = std::clamp<std::size_t>(cached_lines.size(), 1U, 5U);
   const float composer_line_h = ctx.atlas.line_height(type::body, FontStyle::regular);
   out.editor_h = std::max(32.0F, static_cast<float>(out.clamped_lines) * composer_line_h + 8.0F);
 
@@ -777,7 +762,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     } else {
       ctx.dl.icon(IconKind::arrow_down, wp.x + 17.0F, wp.center_y(), 12.5F, th.subtext);
     }
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    wp.x + 30.0F,
                                    wp.y,
                                    wp.h,
@@ -811,8 +796,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
                             lerp_color(th.accent, th.accent_hover, hov_t),
                             Color{0.0F, 0.0F, 0.0F, 0.0F});
       ctx.dl.icon(IconKind::arrow_down, pill.x + 14.0F, pill.center_y(), 12.5F, th.on_accent);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, pill.x + 24.0F, pill.y, pill.h, kNewLabel, type::meta, th.on_accent, FontStyle::semibold);
+      draw_text_centered_y(ctx.dl, ctx.atlas, pill.x + 24.0F, pill.y, pill.h, kNewLabel, type::meta, th.on_accent, FontStyle::semibold);
       ctx.add_hit(pill, [&state]() { state.scroll.scroll_to_bottom(false); }, CursorKind::pointer);
     } else {
       const float fab_size = 34.0F;
@@ -843,7 +827,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     float qx = qstrip.x + 2.0F;
     const std::string hdr_lbl = std::format("Queued ({})", snap.queued_prompts.size());
     const float hw = ctx.atlas.measure_text(hdr_lbl, type::meta, FontStyle::semibold);
-    ctx.atlas.draw_text_centered_y(ctx.dl, qx, qstrip.y, qstrip.h, hdr_lbl, type::meta, th.muted, FontStyle::semibold);
+    draw_text_centered_y(ctx.dl, ctx.atlas, qx, qstrip.y, qstrip.h, hdr_lbl, type::meta, th.muted, FontStyle::semibold);
     qx += hw + 8.0F;
 
     for (std::size_t qi = 0U; qi < snap.queued_prompts.size(); ++qi) {
@@ -856,8 +840,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
       const float pw = std::ceil(tw + 28.0F);
       const Rect pill{qx, qstrip.y + 3.0F, pw, 24.0F};
       ctx.dl.pill(pill, th.panel, th.line_soft, 1.0F);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, pill.x + 9.0F, pill.y, pill.h, qp, type::meta, th.text, FontStyle::regular, tw + 2.0F, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, pill.x + 9.0F, pill.y, pill.h, qp, type::meta, th.text, FontStyle::regular, tw + 2.0F, true);
       draw_icon_button(
           ctx,
           Rect{pill.right() - 19.0F, pill.center_y() - 8.0F, 16.0F, 16.0F},
@@ -904,8 +887,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
       const Rect pill{ax, row_top, pill_w, 22.0F};
       ctx.dl.pill(pill, th.panel, th.line_soft, 1.0F);
       ctx.dl.icon(IconKind::file_code, pill.x + 11.0F, pill.center_y(), 11.0F, th.subtext);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, pill.x + 21.0F, pill.y, pill.h, name, type::meta, th.text, FontStyle::medium, nw + 2.0F, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, pill.x + 21.0F, pill.y, pill.h, name, type::meta, th.text, FontStyle::medium, nw + 2.0F, true);
       draw_icon_button(
           ctx,
           Rect{pill.x + pill.w - 19.0F, pill.center_y() - 8.0F, 16.0F, 16.0F},
@@ -929,10 +911,9 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     const float pw = ctx.atlas.measure_text(prefix, type::label, FontStyle::semibold);
     const float qx = qbar.x + 25.0F;
     const float max_qw = std::max(40.0F, qbar.w - 54.0F);
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, qx, qbar.y, qbar.h, prefix, type::label, th.text, FontStyle::semibold, max_qw, true);
+    draw_text_centered_y(ctx.dl, ctx.atlas, qx, qbar.y, qbar.h, prefix, type::label, th.text, FontStyle::semibold, max_qw, true);
     if (pw < max_qw) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      qx + pw,
                                      qbar.y,
                                      qbar.h,
@@ -1037,7 +1018,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     const Color chip_bg = state.model_menu_open ? th.accent_soft : lerp_color(card_bg, th.hover, chip_t);
     const Color chip_border = lerp_color(th.line, th.line_strong, chip_t);
     ctx.dl.pill(chip, chip_bg, chip_border, 1.0F);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    chip.x + 10.0F,
                                    chip.y,
                                    chip.h,
@@ -1121,7 +1102,7 @@ void render_chat_bottom_chrome(UiCtx& ctx,
     const std::string_view hint = (cbs.send_key == SendKey::ctrl_enter) ? "Ctrl+Enter ↵" : "Enter ↵";
     const float hw = ctx.atlas.measure_text(hint, 10.5F, FontStyle::regular);
     if (send_btn.x - 10.0F - hw > left_tool_x + 10.0F) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      send_btn.x - 10.0F - hw,
                                      toolbar_cy - 10.0F,
                                      20.0F,
@@ -1321,11 +1302,10 @@ void render_chat_bottom_chrome(UiCtx& ctx,
           ctx.dl.rect(row, 6.0F, th.hover);
         }
         ctx.dl.icon(auto_items[ai].icon, row.x + 14.0F, row.center_y(), 12.5F, hov ? th.accent : th.subtext);
-        const float lbl_w = ctx.atlas.draw_text_centered_y(
-            ctx.dl, row.x + 28.0F, row.y, row.h, auto_items[ai].label, type::label, th.text, FontStyle::semibold, row.w * 0.48F, true);
+        const float lbl_w = draw_text_centered_y(ctx.dl, ctx.atlas, row.x + 28.0F, row.y, row.h, auto_items[ai].label, type::label, th.text, FontStyle::semibold, row.w * 0.48F, true);
         const float det_x = row.x + 36.0F + lbl_w;
         if (det_x + 32.0F < row.right()) {
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          det_x,
                                          row.y,
                                          row.h,

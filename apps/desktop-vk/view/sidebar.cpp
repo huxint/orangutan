@@ -170,7 +170,7 @@ void render_sidebar(UiCtx& ctx,
 
   const float wm_x = brand_r.right() + 9.0F;
   const float wm_max_w = std::max(24.0F, palette_btn.x - 8.0F - wm_x);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  wm_x,
                                  header.y,
                                  header.h,
@@ -263,8 +263,8 @@ void render_sidebar(UiCtx& ctx,
     const FontMetrics name_fm = ctx.atlas.metrics(type::ui, FontStyle::semibold);
     const float l1_base = card.y + 8.0F + name_fm.baseline_offset_for_center(17.0F);
 
-    ctx.atlas.draw_text_baseline(ctx.dl, right_x - st_w, l1_base, st_label, type::meta, st_col, FontStyle::medium);
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas, right_x - st_w, l1_base, st_label, type::meta, st_col, FontStyle::medium);
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  tx,
                                  l1_base,
                                  lead_name,
@@ -285,7 +285,7 @@ void render_sidebar(UiCtx& ctx,
     } else {
       lead_sub_owned = "Personal Agent";
     }
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    tx,
                                    card.y + 27.0F,
                                    17.0F,
@@ -347,18 +347,16 @@ void render_sidebar(UiCtx& ctx,
       const float bw = std::max(18.0F, std::ceil(tw + 10.0F));
       const Rect badge{row.right() - 8.0F - bw, row.center_y() - 9.0F, bw, 18.0F};
       ctx.dl.pill(badge, th.amber_soft);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, badge.x + (badge.w - tw) * 0.5F, badge.y, badge.h, cnt, 10.5F, th.amber, FontStyle::semibold);
+      draw_text_centered_y(ctx.dl, ctx.atlas, badge.x + (badge.w - tw) * 0.5F, badge.y, badge.h, cnt, 10.5F, th.amber, FontStyle::semibold);
       right_reserve = bw + 14.0F;
     } else if (spec.view == NavView::agents && !snap.recent_team_members.empty()) {
       const std::string cnt = std::to_string(1U + snap.recent_team_members.size());
       const float tw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::regular);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, row.right() - 10.0F - tw, row.y, row.h, cnt, type::meta, th.muted, FontStyle::regular);
+      draw_text_centered_y(ctx.dl, ctx.atlas, row.right() - 10.0F - tw, row.y, row.h, cnt, type::meta, th.muted, FontStyle::regular);
       right_reserve = tw + 16.0F;
     }
 
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    row.x + 34.0F,
                                    row.y,
                                    row.h,
@@ -399,7 +397,7 @@ void render_sidebar(UiCtx& ctx,
     const Rect new_chat_btn{add_ch_btn.x - 2.0F - kActBtn, top_y + 2.0F, kActBtn, kActBtn};
     const Rect filter_btn{new_chat_btn.x - 2.0F - kActBtn, top_y + 2.0F, kActBtn, kActBtn};
 
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    area.x + 14.0F,
                                    top_y,
                                    kSecH,
@@ -503,7 +501,7 @@ void render_sidebar(UiCtx& ctx,
   if (state.creating_channel && top_y + 102.0F < footer.y) {
     const Rect form{area.x + 10.0F, top_y + 4.0F, std::max(40.0F, area.w - 20.0F), 96.0F};
     ctx.dl.rect(form, 10.0F, th.dark ? th.panel : th.surface, th.line_soft, 1.0F);
-    ctx.atlas.draw_text(ctx.dl, form.x + 10.0F, form.y + 8.0F, "New channel", type::label, th.subtext, FontStyle::semibold);
+    draw_text(ctx.dl, ctx.atlas, form.x + 10.0F, form.y + 8.0F, "New channel", type::label, th.subtext, FontStyle::semibold);
 
     const Rect input_r{form.x + 8.0F, form.y + 26.0F, std::max(24.0F, form.w - 16.0F), 28.0F};
     draw_text_box(
@@ -831,7 +829,7 @@ void render_sidebar(UiCtx& ctx,
         }
 
         const float title_max_w = std::max(24.0F, avail_w - right_reserve);
-        ctx.atlas.draw_text_baseline(ctx.dl,
+        draw_text_baseline(ctx.dl, ctx.atlas,
                                      tx,
                                      line1_baseline,
                                      display_title,
@@ -855,7 +853,7 @@ void render_sidebar(UiCtx& ctx,
                  !time_lbl.empty()) {
         const float time_w = ctx.atlas.measure_text(time_lbl, 10.5F, FontStyle::regular);
         if (time_w + 48.0F < avail_w) {
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          right_edge - time_w,
                                          row.y + 26.0F,
                                          17.0F,
@@ -876,7 +874,7 @@ void render_sidebar(UiCtx& ctx,
                         1.8F,
                         th.blue.with_alpha(0.45F + 0.55F * wave));
         }
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        tx + 22.0F,
                                        row.y + 26.0F,
                                        17.0F,
@@ -888,7 +886,7 @@ void render_sidebar(UiCtx& ctx,
                                        true);
       } else {
         const std::string_view preview = compact_sidebar_preview(conv, display_title);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        tx,
                                        row.y + 26.0F,
                                        17.0F,
@@ -910,7 +908,7 @@ void render_sidebar(UiCtx& ctx,
                          "Try another keyword");
         y += 140.0F;
       } else {
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        list_vp.x + 14.0F,
                                        y + 4.0F,
                                        26.0F,
@@ -924,11 +922,10 @@ void render_sidebar(UiCtx& ctx,
       bool drew_group = false;
       if (!needs_you.empty()) {
         const Rect sec{list_vp.x + 14.0F, y, std::max(40.0F, list_vp.w - 28.0F), kSubSecH};
-        ctx.atlas.draw_text_centered_y(ctx.dl, sec.x, sec.y, sec.h, "Needs you", type::meta, th.amber, FontStyle::semibold);
+        draw_text_centered_y(ctx.dl, ctx.atlas, sec.x, sec.y, sec.h, "Needs you", type::meta, th.amber, FontStyle::semibold);
         const std::string cnt = std::to_string(needs_you.size());
         const float cw = ctx.atlas.measure_text(cnt, type::meta, FontStyle::semibold);
-        ctx.atlas.draw_text_centered_y(
-            ctx.dl, sec.right() - cw, sec.y, sec.h, cnt, type::meta, th.amber, FontStyle::semibold);
+        draw_text_centered_y(ctx.dl, ctx.atlas, sec.right() - cw, sec.y, sec.h, cnt, type::meta, th.amber, FontStyle::semibold);
         y += kSubSecH + 2.0F;
         for (const ConversationSummary* cp : needs_you) {
           draw_conv_row(*cp, y);
@@ -942,7 +939,7 @@ void render_sidebar(UiCtx& ctx,
           y += 8.0F;
         }
         const Rect sec{list_vp.x + 14.0F, y, std::max(40.0F, list_vp.w - 28.0F), kSubSecH};
-        ctx.atlas.draw_text_centered_y(ctx.dl, sec.x, sec.y, sec.h, "Pinned", type::meta, th.muted, FontStyle::semibold);
+        draw_text_centered_y(ctx.dl, ctx.atlas, sec.x, sec.y, sec.h, "Pinned", type::meta, th.muted, FontStyle::semibold);
         y += kSubSecH + 2.0F;
         for (const ConversationSummary* cp : pinned) {
           draw_conv_row(*cp, y);
@@ -955,7 +952,7 @@ void render_sidebar(UiCtx& ctx,
         if (drew_group) {
           y += 8.0F;
           const Rect sec{list_vp.x + 14.0F, y, std::max(40.0F, list_vp.w - 28.0F), kSubSecH};
-          ctx.atlas.draw_text_centered_y(ctx.dl, sec.x, sec.y, sec.h, "Recent", type::meta, th.muted, FontStyle::semibold);
+          draw_text_centered_y(ctx.dl, ctx.atlas, sec.x, sec.y, sec.h, "Recent", type::meta, th.muted, FontStyle::semibold);
           y += kSubSecH + 2.0F;
         }
         for (const ConversationSummary* cp : recent) {
@@ -994,7 +991,7 @@ void render_sidebar(UiCtx& ctx,
   draw_sidebar_selected_card(ctx, settings_row, 8.0F, set_act_t);
   const Color set_fg = lerp_color(th.subtext, th.text, std::max(set_act_t, set_hov_t));
   ctx.dl.icon(IconKind::rail_settings, settings_row.x + 16.0F, settings_row.center_y(), 15.0F, set_fg);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  settings_row.x + 34.0F,
                                  settings_row.y,
                                  settings_row.h,
@@ -1068,9 +1065,9 @@ void render_sidebar_workspace_menu(UiCtx& ctx,
   }
 
   float y = box.y + 12.0F;
-  ctx.atlas.draw_text(ctx.dl, box.x + 12.0F, y, "Workspace", type::meta, th.muted, FontStyle::semibold);
+  draw_text(ctx.dl, ctx.atlas, box.x + 12.0F, y, "Workspace", type::meta, th.muted, FontStyle::semibold);
   y += 16.0F;
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
+  draw_text_ellipsis(ctx.dl, ctx.atlas,
                                box.x + 12.0F,
                                y,
                                box.w - 24.0F,
@@ -1114,7 +1111,7 @@ void render_sidebar_workspace_menu(UiCtx& ctx,
       ctx.dl.rect(row, item_r, th.fill(1.25F * hov_t));
     }
     ctx.dl.icon(icon, row.x + 15.0F, row.center_y(), 13.5F, lerp_color(th.subtext, th.text, hov_t));
-    ctx.atlas.draw_text_centered_y(ctx.dl, row.x + 30.0F, row.y, row.h, label, type::ui, th.text, FontStyle::medium);
+    draw_text_centered_y(ctx.dl, ctx.atlas, row.x + 30.0F, row.y, row.h, label, type::ui, th.text, FontStyle::medium);
     if (!hint.empty()) {
       draw_kbd_chip(ctx, row.x + row.w - 6.0F, row.center_y(), hint);
     }

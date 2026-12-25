@@ -245,7 +245,7 @@ void render_files_view(UiCtx& ctx,
   const float tree_start_y = ty;
 
   if (visible_entries.empty()) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  tree_vp.x + 14.0F,
                                  ty + 8.0F,
                                  std::max(40.0F, tree_vp.w - 28.0F),
@@ -294,7 +294,7 @@ void render_files_view(UiCtx& ctx,
         const Color text_col = selected ? th.selected_text : (entry.is_dir ? th.subtext : th.text);
         const FontStyle style = (selected || entry.is_dir) ? FontStyle::medium : FontStyle::regular;
 
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        ix + 18.0F,
                                        row_r.y,
                                        row_r.h,
@@ -317,8 +317,7 @@ void render_files_view(UiCtx& ctx,
               },
               CursorKind::pointer);
         } else {
-          ctx.atlas
-              .draw_text_centered_y(ctx.dl, row_r.x + row_r.w - size_w, row_r.y, row_r.h, size_str, type::meta, th.muted);
+          draw_text_centered_y(ctx.dl, ctx.atlas, row_r.x + row_r.w - size_w, row_r.y, row_r.h, size_str, type::meta, th.muted);
           ctx.add_hit(
               row_r,
               [&state, motion = ctx.motion, path = entry.rel_path]() {
@@ -351,7 +350,7 @@ void render_files_view(UiCtx& ctx,
     if (state.selected_path.empty()) {
       const std::string_view hint = "No file selected";
       const float hw = ctx.atlas.measure_text(hint, type::ui, FontStyle::regular);
-      ctx.atlas.draw_text(ctx.dl,
+      draw_text(ctx.dl, ctx.atlas,
                           preview_pane.center_x() - hw * 0.5F,
                           preview_pane.center_y() - 6.0F,
                           hint,
@@ -387,7 +386,7 @@ void render_files_view(UiCtx& ctx,
                   phead.center_y(),
                   13.5F,
                   th.muted);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      head_left + 20.0F,
                                      phead.y,
                                      phead.h,
@@ -447,7 +446,7 @@ void render_files_view(UiCtx& ctx,
       float content_h = 0.0F;
 
       if (state.cached_content.empty()) {
-        ctx.atlas.draw_text(ctx.dl, pvp.x + 24.0F, pvp.y + 20.0F + enter_dy, "Empty file", type::ui, th.muted, FontStyle::italic);
+        draw_text(ctx.dl, ctx.atlas, pvp.x + 24.0F, pvp.y + 20.0F + enter_dy, "Empty file", type::ui, th.muted, FontStyle::italic);
         content_h = 56.0F;
       } else if (lang.is_markdown) {
         const float md_y = pvp.y + 20.0F + enter_dy - state.preview_scroll.scroll_y;
@@ -504,7 +503,7 @@ void render_files_view(UiCtx& ctx,
           const float line_y = code_card.y + kPadTop + static_cast<float>(li) * kLineH - scroll_y;
           const std::string line_num = std::to_string(li + 1U);
           const float num_w = ctx.atlas.measure_text(line_num, type::meta, FontStyle::mono);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          code_card.x + kGutterW - 10.0F - num_w,
                                          line_y,
                                          kLineH,
@@ -527,7 +526,7 @@ void render_files_view(UiCtx& ctx,
             const std::string clean = expand_tabs(tok.text);
             const Color col = syntax_color_for(th.syntax, tok.kind);
             tx +=
-                ctx.atlas.draw_text_centered_y(ctx.dl, tx, line_y, kLineH, clean, kCodeFontSize, col, FontStyle::mono);
+                draw_text_centered_y(ctx.dl, ctx.atlas, tx, line_y, kLineH, clean, kCodeFontSize, col, FontStyle::mono);
           }
         }
         ctx.pop_clip();

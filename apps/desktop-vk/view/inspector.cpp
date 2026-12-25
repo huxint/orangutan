@@ -201,10 +201,10 @@ void draw_section_heading(UiCtx& ctx,
                           Color meta_col,
                           float right_reserve = 0.0F) {
   const Theme& th = ctx.theme;
-  ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 2.0F, r.y, r.h, title, type::label, th.subtext, FontStyle::semibold);
+  draw_text_centered_y(ctx.dl, ctx.atlas, r.x + 2.0F, r.y, r.h, title, type::label, th.subtext, FontStyle::semibold);
   if (!right_meta.empty()) {
     const float mw = ctx.atlas.measure_text(right_meta, type::meta, FontStyle::medium);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    r.x + r.w - right_reserve - mw - 2.0F,
                                    r.y,
                                    r.h,
@@ -231,7 +231,7 @@ void draw_diff_or_output_block(UiCtx& ctx, Rect box, std::string_view text, bool
         col = th.red;
       }
     }
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    box.x + 8.0F,
                                    ly,
                                    kDiffLineH,
@@ -353,7 +353,7 @@ float draw_activity_tab(UiCtx& ctx,
                        CompanionMood::guarding,
                        cbs.animate_companions);
     const std::string title = std::format("{} · {}", req_name, appr.action_name);
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  card.x + 38.0F,
                                  card.y + 11.0F,
                                  std::max(40.0F, card.w - 48.0F),
@@ -361,7 +361,7 @@ float draw_activity_tab(UiCtx& ctx,
                                  type::ui,
                                  th.text,
                                  FontStyle::semibold);
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  card.x + 38.0F,
                                  card.y + 29.0F,
                                  std::max(40.0F, card.w - 48.0F),
@@ -371,7 +371,7 @@ float draw_activity_tab(UiCtx& ctx,
                                  FontStyle::mono);
     float inner_y = card.y + 49.0F;
     if (has_reason) {
-      ctx.atlas.draw_text_ellipsis(ctx.dl,
+      draw_text_ellipsis(ctx.dl, ctx.atlas,
                                    card.x + 12.0F,
                                    inner_y,
                                    std::max(40.0F, card.w - 24.0F),
@@ -405,8 +405,7 @@ float draw_activity_tab(UiCtx& ctx,
       const Color border = th.dark ? th.line : th.line_soft;
       ctx.dl.rect(draw_r, std::min(8.0F, draw_r.h * 0.5F), bg, border, 1.0F);
       const float tw = ctx.atlas.measure_text("Deny", type::label, FontStyle::medium);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, draw_r.x + (draw_r.w - tw) * 0.5F, draw_r.y, draw_r.h, "Deny", type::label, th.text, FontStyle::medium);
+      draw_text_centered_y(ctx.dl, ctx.atlas, draw_r.x + (draw_r.w - tw) * 0.5F, draw_r.y, draw_r.h, "Deny", type::label, th.text, FontStyle::medium);
       ctx.add_hit(
           deny_rect,
           [&intents, id = appr.id, target = appr.target]() {
@@ -445,7 +444,7 @@ float draw_activity_tab(UiCtx& ctx,
         }
         const Rect pill{rx, cy, pw, 22.0F};
         ctx.dl.pill(pill, sel ? th.accent_soft : th.panel);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        pill.x + 8.0F,
                                        pill.y,
                                        pill.h,
@@ -537,7 +536,7 @@ float draw_activity_tab(UiCtx& ctx,
         const std::string dur = format_duration_ms(entry.duration_ms);
         if (!dur.empty()) {
           const float dw = ctx.atlas.measure_text(dur, type::meta, FontStyle::regular);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          right_x - dw,
                                          hdr.y + 6.0F,
                                          18.0F,
@@ -550,7 +549,7 @@ float draw_activity_tab(UiCtx& ctx,
       }
 
       const float tx = hdr.x + 26.0F;
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      tx,
                                      hdr.y + 6.0F,
                                      18.0F,
@@ -560,7 +559,7 @@ float draw_activity_tab(UiCtx& ctx,
                                      FontStyle::semibold,
                                      std::max(32.0F, right_x - tx),
                                      true);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      tx,
                                      hdr.y + 24.0F,
                                      16.0F,
@@ -650,7 +649,7 @@ float draw_context_tab(UiCtx& ctx,
   if (cache_pct > 0.5) {
     const std::string cache_str = std::format("{:.1f}% cache", cache_pct);
     top_right_w = ctx.atlas.measure_text(cache_str, type::meta, FontStyle::semibold);
-    ctx.atlas.draw_text(ctx.dl,
+    draw_text(ctx.dl, ctx.atlas,
                         sx + sw - top_right_w,
                         session_card.y + 13.0F,
                         cache_str,
@@ -658,7 +657,7 @@ float draw_context_tab(UiCtx& ctx,
                         th.green,
                         FontStyle::semibold);
   }
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
+  draw_text_ellipsis(ctx.dl, ctx.atlas,
                                sx,
                                session_card.y + 11.0F,
                                std::max(40.0F, sw - top_right_w - 8.0F),
@@ -680,15 +679,14 @@ float draw_context_tab(UiCtx& ctx,
                     : std::format("{} budget", format_tokens_compact(ctx_limit));
   const std::string pct_str = std::format("{:.0f}%", usage_ratio * 100.0F);
   const float pct_w = ctx.atlas.measure_text(pct_str, type::meta, FontStyle::medium);
-  ctx.atlas.draw_text_ellipsis(ctx.dl,
+  draw_text_ellipsis(ctx.dl, ctx.atlas,
                                sx,
                                session_card.y + 46.0F,
                                std::max(40.0F, sw - pct_w - 8.0F),
                                tok_str,
                                type::meta,
                                th.muted);
-  ctx.atlas
-      .draw_text(ctx.dl, sx + sw - pct_w, session_card.y + 46.0F, pct_str, type::meta, th.subtext, FontStyle::medium);
+  draw_text(ctx.dl, ctx.atlas, sx + sw - pct_w, session_card.y + 46.0F, pct_str, type::meta, th.subtext, FontStyle::medium);
 
   std::string footer_meta;
   if (sc.valid && sc.saved_messages > 0) {
@@ -701,7 +699,7 @@ float draw_context_tab(UiCtx& ctx,
   if (!sc.served_profile.empty()) {
     footer_meta = std::format("{} · {}", footer_meta, sc.served_profile);
   }
-  ctx.atlas.draw_text_ellipsis(ctx.dl, sx, session_card.y + 65.0F, sw, footer_meta, type::meta, th.muted);
+  draw_text_ellipsis(ctx.dl, ctx.atlas, sx, session_card.y + 65.0F, sw, footer_meta, type::meta, th.muted);
   cy += kSessionCardH + kSectionGap;
 
   // 2. Recalled Memory for THIS conversation (from hook::Event::memory_read_after)
@@ -722,7 +720,7 @@ float draw_context_tab(UiCtx& ctx,
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   if (snap.recalled_notes.empty()) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  x + 2.0F,
                                  cy + 2.0F,
                                  content_w - 4.0F,
@@ -746,7 +744,7 @@ float draw_context_tab(UiCtx& ctx,
       const bool shared = (hit.scope == "shared");
       const std::string_view scope_lbl = shared ? "Shared" : "Personal";
       const float scope_w = ctx.atlas.measure_text(scope_lbl, type::meta, FontStyle::medium);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      row.x + row.w - scope_w - 8.0F,
                                      row.y,
                                      row.h,
@@ -754,7 +752,7 @@ float draw_context_tab(UiCtx& ctx,
                                      type::meta,
                                      shared ? th.accent : th.green,
                                      FontStyle::medium);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      row.x + 8.0F,
                                      row.y,
                                      row.h,
@@ -790,7 +788,7 @@ float draw_context_tab(UiCtx& ctx,
   cy += kSectionHeaderH + kSectionHeaderGap;
 
   if (snap.touched_files.empty()) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  x + 2.0F,
                                  cy + 2.0F,
                                  content_w - 4.0F,
@@ -848,7 +846,7 @@ float draw_context_tab(UiCtx& ctx,
                  type::meta);
 
       const float tx = hdr.x + 26.0F;
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      tx,
                                      hdr.y + 6.0F,
                                      18.0F,
@@ -860,7 +858,7 @@ float draw_context_tab(UiCtx& ctx,
                                      true);
       const std::string_view dir = path_dirname(f.rel_path);
       const std::string sub = dir.empty() ? f.time_label : std::format("{} · {}", dir, f.time_label);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      tx,
                                      hdr.y + 24.0F,
                                      16.0F,
@@ -891,7 +889,7 @@ float draw_context_tab(UiCtx& ctx,
         if (cbs.on_open_file) {
           const Rect link_r{code_box.x, code_box.y + bh + 4.0F, code_box.w, 18.0F};
           const bool lhov = ctx.is_hovered(link_r);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          link_r.x + 2.0F,
                                          link_r.y,
                                          link_r.h,
@@ -971,8 +969,7 @@ float draw_members_tab(UiCtx& ctx,
     float right_limit = row.x + row.w - 8.0F;
     const std::string model = compact_model_label(lead != nullptr ? lead->assigned_model : snap.model_name);
     const float mw = ctx.atlas.measure_text(model, type::meta, FontStyle::regular);
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, right_limit - mw, row.y + 8.0F, 18.0F, model, type::meta, th.muted, FontStyle::regular);
+    draw_text_centered_y(ctx.dl, ctx.atlas, right_limit - mw, row.y + 8.0F, 18.0F, model, type::meta, th.muted, FontStyle::regular);
 
     const std::string_view st_lbl = l_status == AgentOnlineStatus::working
                                         ? "Working"
@@ -981,12 +978,11 @@ float draw_members_tab(UiCtx& ctx,
                              ? th.blue
                              : (l_status == AgentOnlineStatus::waiting ? th.amber : th.muted);
     const float sw = ctx.atlas.measure_text(st_lbl, type::meta, FontStyle::medium);
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, right_limit - sw, row.y + 29.0F, 16.0F, st_lbl, type::meta, st_col, FontStyle::medium);
+    draw_text_centered_y(ctx.dl, ctx.atlas, right_limit - sw, row.y + 29.0F, 16.0F, st_lbl, type::meta, st_col, FontStyle::medium);
     right_limit -= std::max(mw, sw) + 8.0F;
 
     const float tx = row.x + 42.0F;
-    const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+    const float name_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                         tx,
                                                         row.y + 8.0F,
                                                         18.0F,
@@ -999,7 +995,7 @@ float draw_members_tab(UiCtx& ctx,
     draw_badge(ctx, tx + name_w + 6.0F, row.y + 8.0F, "Lead", th.accent_soft, th.accent, type::meta);
     const std::string_view sub = (lead != nullptr && !lead->role_title.empty()) ? std::string_view{lead->role_title}
                                                                                 : std::string_view{"Personal Agent"};
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    tx,
                                    row.y + 29.0F,
                                    16.0F,
@@ -1028,7 +1024,7 @@ float draw_members_tab(UiCtx& ctx,
   if (members == nullptr) {
     const Rect empty_card{x, cy, content_w, 64.0F};
     draw_inspector_card(ctx, empty_card);
-    ctx.atlas.draw_wrapped(ctx.dl,
+    draw_wrapped(ctx.dl, ctx.atlas,
                            empty_card.x + 12.0F,
                            empty_card.y + 12.0F,
                            "No specialist team active in this chat. Your personal agent creates specialists on demand when parallel work helps.",
@@ -1100,14 +1096,13 @@ float draw_members_tab(UiCtx& ctx,
 
       const float tx = mcard.x + 44.0F;
       const float tw = std::max(36.0F, mcard.right() - bw - 16.0F - tx);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, tx, mcard.y + 9.0F, 18.0F, m.name, type::ui, th.text, FontStyle::semibold, tw, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, tx, mcard.y + 9.0F, 18.0F, m.name, type::ui, th.text, FontStyle::semibold, tw, true);
       const std::string sub = !m.role.empty()
                                   ? m.role
                                   : std::format("{} · {}",
                                                 avatar_style_label(m.appearance.shape),
                                                 mascot_behavior_label(m.appearance.behavior));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      tx,
                                      mcard.y + 28.0F,
                                      16.0F,
@@ -1121,8 +1116,7 @@ float draw_members_tab(UiCtx& ctx,
       float body_y = mcard.y + 52.0F;
       if (has_instr) {
         ctx.push_clip(Rect{mcard.x + 12.0F, body_y, inner_w, instr_h + 2.0F});
-        ctx.atlas.draw_wrapped(
-            ctx.dl, mcard.x + 12.0F, body_y, m.instructions, type::meta, th.subtext, inner_w, FontStyle::regular);
+        draw_wrapped(ctx.dl, ctx.atlas, mcard.x + 12.0F, body_y, m.instructions, type::meta, th.subtext, inner_w, FontStyle::regular);
         ctx.pop_clip();
         body_y += instr_h + 8.0F;
       }
@@ -1136,8 +1130,7 @@ float draw_members_tab(UiCtx& ctx,
           }
           const Rect chip{chip_x, body_y, cw, 19.0F};
           ctx.dl.rect(chip, 5.0F, th.surface);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, chip.x + 6.0F, chip.y, chip.h, tool, type::meta, th.subtext, FontStyle::mono);
+          draw_text_centered_y(ctx.dl, ctx.atlas, chip.x + 6.0F, chip.y, chip.h, tool, type::meta, th.subtext, FontStyle::mono);
           chip_x += cw + 5.0F;
         }
       }
@@ -1156,7 +1149,7 @@ float draw_members_tab(UiCtx& ctx,
     }
     constexpr std::string_view kLbl = "Customize personal agent →";
     const float lw = ctx.atlas.measure_text(kLbl, type::label, FontStyle::medium);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    foot.x + (foot.w - lw) * 0.5F,
                                    foot.y,
                                    foot.h,
@@ -1205,7 +1198,7 @@ void render_inspector_view(UiCtx& ctx,
   }
 
   const float title_x = header.x + 14.0F;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+  const float title_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                        title_x,
                                                        header.y,
                                                        header.h,
@@ -1217,7 +1210,7 @@ void render_inspector_view(UiCtx& ctx,
     const float sub_x = title_x + title_w + 8.0F;
     const float sub_w = right_limit - sub_x;
     if (sub_w > 36.0F) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      sub_x,
                                      header.y,
                                      header.h,

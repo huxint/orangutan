@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "text/text_types.hpp"
+
 namespace orangutan::vkui {
 
 /// Step backward by one UTF-8 code point from byte_offset, clamped to [0, text.size()].
@@ -71,29 +73,21 @@ public:
     return text_gen_;
   }
 
-  /// Pure STL cached wrapped-line entry shared between layout measurement and painting.
-  struct CachedWrappedLine {
-    std::string text;
-    std::size_t byte_start{0};
-    std::size_t byte_end{0};
-    float width{0.0F};
-  };
-
   /// Returns cached wrapped lines when `(text_gen, include_composition, max_width, font_size, dpr)` match.
-  [[nodiscard]] const std::vector<CachedWrappedLine>* cached_wrap(bool include_composition,
-                                                                  float max_width,
-                                                                  float font_size,
-                                                                  float dpr) const noexcept;
+  [[nodiscard]] const std::vector<WrappedLine>*
+  cached_wrap(bool include_composition, float max_width, float font_size, float dpr) const noexcept;
 
   /// Populates the wrapped-line cache for the current `text_gen()` and returns the stored lines.
-  const std::vector<CachedWrappedLine>& store_wrap_cache(bool include_composition,
-                                                         float max_width,
-                                                         float font_size,
-                                                         float dpr,
-                                                         std::vector<CachedWrappedLine> lines) const;
+  const std::vector<WrappedLine>& store_wrap_cache(bool include_composition,
+                                                   float max_width,
+                                                   float font_size,
+                                                   float dpr,
+                                                   std::vector<WrappedLine> lines) const;
 
   void set_text(std::string_view utf8, bool reset_history = true);
+  /// Clear committed text as an undoable edit (preserves undo stack; clears composition).
   void clear();
+  /// Reset buffer, cursor, selection, composition, and all undo/redo history.
   void reset() noexcept;
 
   // Caret and selection inspection.
@@ -190,6 +184,7 @@ private:
   enum class EditGroup : std::uint8_t {
     none = 0,
     insert_char,
+    delete_back,
   };
 
   struct WrapCache {
@@ -198,9 +193,10 @@ private:
     float max_width{-1.0F};
     float font_size{0.0F};
     float dpr{0.0F};
-    std::vector<CachedWrappedLine> lines;
+    std::vector<WrappedLine> lines;
   };
 
+  [[nodiscard]] bool needs_normalization(std::string_view utf8) const noexcept;
   [[nodiscard]] std::string normalize_input(std::string_view utf8) const;
   void push_undo_snapshot();
   void clear_composition_internal() noexcept;

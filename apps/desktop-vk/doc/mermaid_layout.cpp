@@ -164,8 +164,7 @@ struct WrappedText {
     std::vector<std::string_view> tokens;
     std::size_t pos = 0U;
     while (pos < para.size()) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(para, pos, cp);
+      const auto [cp, len] = decode_utf8_codepoint(para, pos);
       if (len == 0U) {
         break;
       }
@@ -179,8 +178,7 @@ struct WrappedText {
         const std::size_t start = pos;
         pos += len;
         while (pos < para.size()) {
-          char32_t ncp = 0;
-          const std::size_t nlen = decode_utf8_codepoint(para, pos, ncp);
+          const auto [ncp, nlen] = decode_utf8_codepoint(para, pos);
           if (nlen == 0U || ncp == U' ' || ncp == U'\t' || is_cjk_or_wide(ncp)) {
             break;
           }

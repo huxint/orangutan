@@ -1858,7 +1858,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
 
   const float title_x = header.x + pad_x + left_shift;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+  const float title_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                        title_x,
                                                        header.y,
                                                        header.h,
@@ -1937,7 +1937,7 @@ void DesktopApp::render_tasks_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
   const float count_left_min = seg_x + kSegW + 14.0F;
   if (new_btn.x - 14.0F - count_w > count_left_min) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    new_btn.x - 14.0F - count_w,
                                    header.y,
                                    header.h,
@@ -1995,7 +1995,7 @@ void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect s
       ctx, header, show_sidebar_toggle, sidebar_effectively_open(), [this]() { toggle_sidebar(); });
   const float pad_x = sheet.w >= 680.0F ? 20.0F : 14.0F;
   const float title_x = header.x + pad_x + left_shift;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+  const float title_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                        title_x,
                                                        header.y,
                                                        header.h,
@@ -2014,7 +2014,7 @@ void DesktopApp::render_agents_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect s
   const float right_limit = header.right() - kWindowControlsReserve - 12.0F;
   const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
   if (right_limit - count_w > title_x + title_w + 16.0F) {
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    right_limit - count_w,
                                    header.y,
                                    header.h,
@@ -2061,7 +2061,7 @@ void DesktopApp::render_usage_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
       ctx, header, show_sidebar_toggle, sidebar_effectively_open(), [this]() { toggle_sidebar(); });
   const float pad_x = sheet.w >= 680.0F ? 20.0F : 14.0F;
   const float title_x = header.x + pad_x + left_shift;
-  ctx.atlas.draw_text_centered_y(ctx.dl, title_x, header.y, header.h, "Usage", type::body, th.text, FontStyle::semibold);
+  draw_text_centered_y(ctx.dl, ctx.atlas, title_x, header.y, header.h, "Usage", type::body, th.text, FontStyle::semibold);
 
   const Rect body{sheet.x, sheet.y + kHeaderBarHeight, sheet.w, std::max(0.0F, sheet.h - kHeaderBarHeight)};
   render_usage_view(ctx, intent_queue_, snap, body, usage_state_, [this](CompanionId cid) {
@@ -2085,7 +2085,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   const float ctrl_y = header.y + (header.h - kCtrlH) * 0.5F;
 
   const float title_x = header.x + pad_x + left_shift;
-  const float title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+  const float title_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                        title_x,
                                                        header.y,
                                                        header.h,
@@ -2134,7 +2134,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     const std::string count_text = std::format("{} {}", snap.notes.size(), snap.notes.size() == 1U ? "note" : "notes");
     const float count_w = ctx.atlas.measure_text(count_text, type::label, FontStyle::regular);
     if (new_btn.x - 14.0F - count_w > meta_left_min) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      new_btn.x - 14.0F - count_w,
                                      header.y,
                                      header.h,
@@ -2179,7 +2179,7 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
     const float avail_meta_w = std::max(0.0F, refresh_btn.x - 14.0F - meta_left_min);
     if (avail_meta_w > 48.0F) {
       const float repo_w = std::min(avail_meta_w, ctx.atlas.measure_text(repo, type::code, FontStyle::mono));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      refresh_btn.x - 14.0F - repo_w,
                                      header.y,
                                      header.h,
@@ -2411,6 +2411,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
           },
       .on_show_toast = [this](std::string msg) { show_toast(std::move(msg)); },
   };
+  ctx.adopt_buffers(ui_ctx_buffers_);
 
   // Outer neutral chrome canvas (`theme.bg`) shared by the unified left sidebar & sheet margins.
   dl.rect(Rect{0.0F, 0.0F, logical_w, logical_h}, 0.0F, th.bg);
@@ -2741,6 +2742,7 @@ void DesktopApp::render(DrawList& dl, FontAtlas& atlas, float logical_w, float l
     pending_mouse_released_ = false;
   }
   drain_intents();
+  ctx.release_buffers(ui_ctx_buffers_);
 
   pending_mouse_pressed_ = false;
   pending_double_click_ = false;

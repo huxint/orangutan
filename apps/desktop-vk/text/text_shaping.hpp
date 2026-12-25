@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -22,8 +23,19 @@ struct ShapedLine {
   float width{0.0F};
 };
 
-/// Decode one UTF-8 codepoint starting at `pos`; returns byte length consumed (1..4).
-[[nodiscard]] std::size_t decode_utf8_codepoint(std::string_view utf8, std::size_t pos, char32_t& out) noexcept;
+/// Decoded Unicode scalar value and consumed UTF-8 byte count (`len == 0` at/past end).
+struct DecodedCodepoint {
+  char32_t cp{0};
+  std::size_t len{0};
+};
+
+/// Decode one UTF-8 codepoint starting at `pos` with RFC 3629 validation.
+/// Rejects invalid continuation bytes, overlong encodings, UTF-16 surrogates, and values > U+10FFFF
+/// by returning `{0xFFFD, 1}` so invalid lead bytes never swallow following ASCII or newlines.
+[[nodiscard]] DecodedCodepoint decode_utf8_codepoint(std::string_view utf8, std::size_t pos) noexcept;
+
+/// Encode `cp` as UTF-8 and append to `out` (maps surrogates and > U+10FFFF to U+FFFD).
+void append_utf8_codepoint(std::string& out, char32_t cp);
 
 /// True for CJK ideographs, kana, and Hangul (excludes CJK punctuation and emoji).
 [[nodiscard]] bool is_cjk_script(char32_t cp) noexcept;
@@ -40,12 +52,18 @@ struct ByteSpan {
   bool operator==(const ByteSpan&) const noexcept = default;
 };
 
-/// Pure: UTF-8 byte ranges within `utf8` that should enable OpenType `tnum` (digits plus
-/// numeric separators `.`, `,`, `:` between digits and leading unary `+`/`-` before a digit).
-/// Avoids Inter's `tnum` widening spaces, prose punctuation, and identifier hyphens (`file-write`).
+/// Populate `out` (cleared first) with UTF-8 byte ranges in `utf8` that should enable OpenType `tnum`
+/// (digits plus numeric separators `.`, `,`, `:` between digits and leading unary `+`/`-` before a digit).
+void fill_numeric_tnum_ranges(std::string_view utf8, std::vector<ByteSpan>& out);
+
+/// Pure convenience wrapper returning `fill_numeric_tnum_ranges(utf8)`.
 [[nodiscard]] std::vector<ByteSpan> numeric_tnum_ranges(std::string_view utf8);
 
-/// Pure: UTF-8 byte offsets where a CJK script character meets a Latin letter or digit without whitespace.
+/// Populate `out` (cleared first) with UTF-8 byte offsets where a CJK script character meets
+/// a Latin letter or digit without intervening whitespace.
+void fill_cjk_latin_gaps(std::string_view utf8, std::vector<std::uint32_t>& out);
+
+/// Pure convenience wrapper returning `fill_cjk_latin_gaps(utf8)`.
 [[nodiscard]] std::vector<std::uint32_t> cjk_latin_gaps(std::string_view utf8);
 
 /// Pure: Inter official dynamic tracking in em: a + b * exp(c * px), a=-0.0223, b=0.185, c=-0.1745.

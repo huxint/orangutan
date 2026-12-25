@@ -371,7 +371,7 @@ void render_agents_view(UiCtx& ctx,
   constexpr float kRowH = 58.0F;
 
   // Section 1: Personal Agent
-  ctx.atlas.draw_text(ctx.dl, left_pane.x + 12.0F, ly, "Personal Agent", type::meta, th.muted, FontStyle::semibold);
+  draw_text(ctx.dl, ctx.atlas, left_pane.x + 12.0F, ly, "Personal Agent", type::meta, th.muted, FontStyle::semibold);
   ly += 20.0F;
 
   if (lead != nullptr) {
@@ -413,13 +413,12 @@ void render_agents_view(UiCtx& ctx,
     float model_reserve = 0.0F;
     if (avail_w > model_w + 46.0F) {
       model_reserve = model_w + 8.0F;
-      ctx.atlas.draw_text_baseline(
-          ctx.dl, right_edge - model_w, line1_base, short_model, type::meta, th.muted, FontStyle::regular);
+      draw_text_baseline(ctx.dl, ctx.atlas, right_edge - model_w, line1_base, short_model, type::meta, th.muted, FontStyle::regular);
     }
 
     const std::string live_name = trim_copy(state.name_editor.text());
     const std::string display_name = !live_name.empty() ? live_name : lead_display_name(snap);
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  tx,
                                  line1_base,
                                  display_name,
@@ -430,8 +429,7 @@ void render_agents_view(UiCtx& ctx,
                                  true);
 
     const std::string_view role = lead->role_title.empty() ? std::string_view{"Personal Agent"} : std::string_view{lead->role_title};
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, tx, row.y + 31.0F, 17.0F, role, type::meta, th.muted, FontStyle::regular, avail_w, true);
+    draw_text_centered_y(ctx.dl, ctx.atlas, tx, row.y + 31.0F, 17.0F, role, type::meta, th.muted, FontStyle::regular, avail_w, true);
 
     ctx.add_hit(
         row,
@@ -454,16 +452,16 @@ void render_agents_view(UiCtx& ctx,
   {
     const float sec_x = left_pane.x + 12.0F;
     const float sec_w =
-        ctx.atlas.draw_text(ctx.dl, sec_x, ly, "Dynamic Specialists", type::meta, th.muted, FontStyle::semibold);
+        draw_text(ctx.dl, ctx.atlas, sec_x, ly, "Dynamic Specialists", type::meta, th.muted, FontStyle::semibold);
     if (!snap.recent_team_members.empty()) {
       const std::string cnt = std::to_string(snap.recent_team_members.size());
-      ctx.atlas.draw_text(ctx.dl, sec_x + sec_w + 6.0F, ly, cnt, type::meta, th.muted, FontStyle::regular);
+      draw_text(ctx.dl, ctx.atlas, sec_x + sec_w + 6.0F, ly, cnt, type::meta, th.muted, FontStyle::regular);
     }
     ly += 22.0F;
   }
 
   if (snap.recent_team_members.empty()) {
-    ctx.atlas.draw_wrapped(ctx.dl,
+    draw_wrapped(ctx.dl, ctx.atlas,
                            left_pane.x + 12.0F,
                            ly + 4.0F,
                            "Specialists spawned by your personal agent during parallel tasks appear here.",
@@ -519,11 +517,10 @@ void render_agents_view(UiCtx& ctx,
       float st_reserve = 0.0F;
       if (avail_w > st_w + 46.0F) {
         st_reserve = st_w + 8.0F;
-        ctx.atlas.draw_text_baseline(
-            ctx.dl, right_edge - st_w, line1_base, sv.label, type::meta, sv.fg, FontStyle::medium);
+        draw_text_baseline(ctx.dl, ctx.atlas, right_edge - st_w, line1_base, sv.label, type::meta, sv.fg, FontStyle::medium);
       }
 
-      ctx.atlas.draw_text_baseline(ctx.dl,
+      draw_text_baseline(ctx.dl, ctx.atlas,
                                    tx,
                                    line1_base,
                                    m.name,
@@ -538,8 +535,7 @@ void render_agents_view(UiCtx& ctx,
                                   : std::format("{} · {}",
                                                 avatar_style_label(m.appearance.shape),
                                                 mascot_behavior_label(m.appearance.behavior));
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, tx, row.y + 31.0F, 17.0F, sub, type::meta, th.muted, FontStyle::regular, avail_w, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, tx, row.y + 31.0F, 17.0F, sub, type::meta, th.muted, FontStyle::regular, avail_w, true);
 
       ctx.add_hit(
           row,
@@ -623,36 +619,35 @@ void render_agents_view(UiCtx& ctx,
 
       const float mx = ix + kStageSize + 16.0F;
       const float mw = std::max(60.0F, content_w - (kStageSize + 16.0F) - (can_open_chat && content_w >= 380.0F ? kOpenBtnW + 14.0F : 0.0F));
-      const float name_w = ctx.atlas.draw_text_centered_y(
-          ctx.dl, mx, iy + 2.0F, 24.0F, m.name, type::heading, th.text, FontStyle::semibold, std::max(40.0F, mw - 72.0F), true);
+      const float name_w = draw_text_centered_y(ctx.dl, ctx.atlas, mx, iy + 2.0F, 24.0F, m.name, type::heading, th.text, FontStyle::semibold, std::max(40.0F, mw - 72.0F), true);
       if (name_w + 68.0F <= mw) {
         draw_badge(ctx, mx + name_w + 8.0F, iy + 5.0F, sv.label, sv.bg, sv.fg, type::meta);
       }
       const std::string role_line = !m.role.empty() ? m.role : std::string{"Dynamic Specialist"};
-      ctx.atlas.draw_text_centered_y(ctx.dl, mx, iy + 28.0F, 18.0F, role_line, type::label, th.subtext, FontStyle::medium, mw, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, mx, iy + 28.0F, 18.0F, role_line, type::label, th.subtext, FontStyle::medium, mw, true);
       const std::string traits = format_appearance_summary(m.appearance);
-      ctx.atlas.draw_text_centered_y(ctx.dl, mx, iy + 48.0F, 18.0F, traits, type::meta, th.muted, FontStyle::regular, mw, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, mx, iy + 48.0F, 18.0F, traits, type::meta, th.muted, FontStyle::regular, mw, true);
       iy += kStageSize + 24.0F;
 
       if (!m.current_task.empty()) {
-        ctx.atlas.draw_text(ctx.dl, ix, iy, "Assigned task", type::ui, th.text, FontStyle::semibold);
+        draw_text(ctx.dl, ctx.atlas, ix, iy, "Assigned task", type::ui, th.text, FontStyle::semibold);
         iy += 22.0F;
-        const auto tm = ctx.atlas.draw_wrapped(ctx.dl, ix, iy, m.current_task, type::ui, th.text, content_w);
+        const auto tm = draw_wrapped(ctx.dl, ctx.atlas, ix, iy, m.current_task, type::ui, th.text, content_w);
         iy += tm.height + 22.0F;
       }
 
       if (!m.instructions.empty()) {
-        ctx.atlas.draw_text(ctx.dl, ix, iy, "Remit & instructions", type::ui, th.text, FontStyle::semibold);
+        draw_text(ctx.dl, ctx.atlas, ix, iy, "Remit & instructions", type::ui, th.text, FontStyle::semibold);
         iy += 22.0F;
         const auto im = ctx.atlas.measure_wrapped(m.instructions, type::ui, std::max(60.0F, content_w - 24.0F));
         const Rect card{ix, iy, content_w, im.height + 24.0F};
         ctx.dl.rect(card, 10.0F, th.panel, th.line_soft, 1.0F);
-        ctx.atlas.draw_wrapped(ctx.dl, card.x + 12.0F, card.y + 12.0F, m.instructions, type::ui, th.subtext, std::max(60.0F, content_w - 24.0F));
+        draw_wrapped(ctx.dl, ctx.atlas, card.x + 12.0F, card.y + 12.0F, m.instructions, type::ui, th.subtext, std::max(60.0F, content_w - 24.0F));
         iy += card.h + 22.0F;
       }
 
       if (!m.tools.empty()) {
-        ctx.atlas.draw_text(ctx.dl, ix, iy, "Permitted tools", type::ui, th.text, FontStyle::semibold);
+        draw_text(ctx.dl, ctx.atlas, ix, iy, "Permitted tools", type::ui, th.text, FontStyle::semibold);
         iy += 24.0F;
         float cx = ix;
         float cy_t = iy;
@@ -664,20 +659,20 @@ void render_agents_view(UiCtx& ctx,
           }
           const Rect chip{cx, cy_t, cw, 24.0F};
           ctx.dl.rect(chip, 6.0F, th.panel, th.line_soft, 1.0F);
-          ctx.atlas.draw_text_centered_y(ctx.dl, chip.x + 9.0F, chip.y, chip.h, tool, type::label, th.text, FontStyle::mono);
+          draw_text_centered_y(ctx.dl, ctx.atlas, chip.x + 9.0F, chip.y, chip.h, tool, type::label, th.text, FontStyle::mono);
           cx += cw + 6.0F;
         }
         iy = cy_t + 36.0F;
       }
 
       if (!m.conversation_title.empty()) {
-        ctx.atlas.draw_text(ctx.dl, ix, iy, "Origin conversation", type::ui, th.text, FontStyle::semibold);
+        draw_text(ctx.dl, ctx.atlas, ix, iy, "Origin conversation", type::ui, th.text, FontStyle::semibold);
         iy += 22.0F;
-        ctx.atlas.draw_text_ellipsis(ctx.dl, ix, iy, content_w, m.conversation_title, type::ui, th.subtext);
+        draw_text_ellipsis(ctx.dl, ctx.atlas, ix, iy, content_w, m.conversation_title, type::ui, th.subtext);
         iy += 28.0F;
       }
     } else if (lead == nullptr) {
-      ctx.atlas.draw_text_ellipsis(ctx.dl, ix, iy + 12.0F, content_w, "No agent configured", type::ui, th.muted);
+      draw_text_ellipsis(ctx.dl, ctx.atlas, ix, iy + 12.0F, content_w, "No agent configured", type::ui, th.muted);
       iy += 48.0F;
     } else {
       // ---- Mode A: Lead Personal Agent Studio (Freeform Name + Combinatorial Appearance + Behavior) ----
@@ -764,7 +759,7 @@ void render_agents_view(UiCtx& ctx,
       const float mx = ix + kStageSize + 16.0F;
       const float mw =
           std::max(60.0F, content_w - (kStageSize + 16.0F) - (inline_actions ? (actions_w + 16.0F) : 0.0F));
-      const float name_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+      const float name_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                           mx,
                                                           iy + 3.0F,
                                                           24.0F,
@@ -778,11 +773,9 @@ void render_agents_view(UiCtx& ctx,
         draw_badge(ctx, mx + name_w + 8.0F, iy + 6.0F, "Lead", th.accent_soft, th.accent, type::meta);
       }
       const std::string subtitle = std::format("Personal Agent · {}", sv.label);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, mx, iy + 29.0F, 18.0F, subtitle, type::label, th.subtext, FontStyle::medium, mw, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, mx, iy + 29.0F, 18.0F, subtitle, type::label, th.subtext, FontStyle::medium, mw, true);
       const std::string trait_summary = format_appearance_summary(edit_app);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, mx, iy + 49.0F, 18.0F, trait_summary, type::meta, th.muted, FontStyle::regular, mw, true);
+      draw_text_centered_y(ctx.dl, ctx.atlas, mx, iy + 49.0F, 18.0F, trait_summary, type::meta, th.muted, FontStyle::regular, mw, true);
 
       iy += kStageSize;
       if (!inline_actions) {
@@ -810,7 +803,7 @@ void render_agents_view(UiCtx& ctx,
       iy += 24.0F;
 
       // 2. Name Input (Freeform user-editable personal agent name)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Name", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Name", type::ui, th.text, FontStyle::semibold);
       iy += 22.0F;
       draw_text_box(
           ctx,
@@ -830,7 +823,7 @@ void render_agents_view(UiCtx& ctx,
 
       // 3. Combinatorial Appearance Studio (Shape × Color × Accessory × Behavior)
       // 3a. Shape (8 procedural SDF silhouettes)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Shape", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Shape", type::ui, th.text, FontStyle::semibold);
       iy += 22.0F;
       {
         float cx = ix;
@@ -852,7 +845,7 @@ void render_agents_view(UiCtx& ctx,
           mini.shape = shape;
           mini.accessory = (shape == CompanionId::oran) ? MascotAccessory::sprout : MascotAccessory::none;
           draw_mascot(ctx.dl, mini, r.x + 15.0F, r.center_y(), 8.0F, CompanionMood::idle, ctx.time_sec, false);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          r.x + 28.0F,
                                          r.y,
                                          r.h,
@@ -873,7 +866,7 @@ void render_agents_view(UiCtx& ctx,
       }
 
       // 3b. Color (9 crisp studio swatches)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Color", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Color", type::ui, th.text, FontStyle::semibold);
       iy += 22.0F;
       {
         float cx = ix;
@@ -913,7 +906,7 @@ void render_agents_view(UiCtx& ctx,
       }
 
       // 3c. Accessory (8 analytical SDF headgear/overlays)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Accessory", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Accessory", type::ui, th.text, FontStyle::semibold);
       iy += 22.0F;
       {
         float cx = ix;
@@ -931,7 +924,7 @@ void render_agents_view(UiCtx& ctx,
           const bool hov = ctx.is_hovered(r);
           const float ht = ctx.smooth(widget_id("agents.acc", static_cast<std::uint64_t>(acc)), (!active && hov) ? 1.0F : 0.0F, 18.0F);
           ctx.dl.rect(r, 8.0F, active ? th.accent : th.fill(0.92F + 0.65F * ht));
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          r.x + 10.0F,
                                          r.y,
                                          r.h,
@@ -952,7 +945,7 @@ void render_agents_view(UiCtx& ctx,
       }
 
       // 3d. Behavior (6 distinct animated motion personalities)
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Behavior", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Behavior", type::ui, th.text, FontStyle::semibold);
       iy += 22.0F;
       {
         float cx = ix;
@@ -970,7 +963,7 @@ void render_agents_view(UiCtx& ctx,
           const bool hov = ctx.is_hovered(r);
           const float ht = ctx.smooth(widget_id("agents.beh", static_cast<std::uint64_t>(beh)), (!active && hov) ? 1.0F : 0.0F, 18.0F);
           ctx.dl.rect(r, 8.0F, active ? th.accent : th.fill(0.92F + 0.65F * ht));
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          r.x + 10.0F,
                                          r.y,
                                          r.h,
@@ -998,7 +991,7 @@ void render_agents_view(UiCtx& ctx,
                             (trim_copy(state.handbook_editor.text()) != trim_copy(sel.handbook_excerpt)) ||
                             (preview_name != stored_name) || (state.editing_appearance != sel.appearance);
 
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Model", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Model", type::ui, th.text, FontStyle::semibold);
       if (on_open_model_defaults) {
         const bool inherits_defaults =
             (chosen_model == snap.settings.model_name && state.editing_effort == snap.settings.reasoning_effort);
@@ -1013,8 +1006,7 @@ void render_agents_view(UiCtx& ctx,
           const bool lhov = ctx.is_hovered(link_pill);
           const Color fg = lhov ? th.accent : th.muted;
           ctx.dl.pill(link_pill, lhov ? th.accent_soft : th.fill(1.0F));
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, link_pill.x + 8.0F, link_pill.y, link_pill.h, badge_lbl, type::meta, fg, FontStyle::medium);
+          draw_text_centered_y(ctx.dl, ctx.atlas, link_pill.x + 8.0F, link_pill.y, link_pill.h, badge_lbl, type::meta, fg, FontStyle::medium);
           ctx.dl.icon(IconKind::external_link,
                       link_pill.x + 8.0F + text_w + kIconGap + kIconSize * 0.5F,
                       link_pill.center_y(),
@@ -1042,7 +1034,7 @@ void render_agents_view(UiCtx& ctx,
         const Color bg = active_m ? th.accent : th.fill(0.95F + 0.70F * chip_hov);
         const Color fg = active_m ? th.on_accent : lerp_color(th.subtext, th.text, chip_hov);
         ctx.dl.rect(chip_rect, 8.0F, bg);
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        chip_rect.x + 10.0F,
                                        chip_rect.y,
                                        chip_rect.h,
@@ -1059,7 +1051,7 @@ void render_agents_view(UiCtx& ctx,
       iy += chips_h + 22.0F;
 
       // Reasoning
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Reasoning", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Reasoning", type::ui, th.text, FontStyle::semibold);
       iy += 24.0F;
       draw_segmented_control(
           ctx,
@@ -1071,7 +1063,7 @@ void render_agents_view(UiCtx& ctx,
       iy += 30.0F + 22.0F;
 
       // Instructions
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Instructions", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Instructions", type::ui, th.text, FontStyle::semibold);
       iy += 24.0F;
       constexpr float kHandbookH = 104.0F;
       draw_text_box(
@@ -1121,11 +1113,10 @@ void render_agents_view(UiCtx& ctx,
       iy += kSaveH + 28.0F;
 
       // 5. Recent threads
-      ctx.atlas.draw_text(ctx.dl, ix, iy, "Recent threads", type::ui, th.text, FontStyle::semibold);
+      draw_text(ctx.dl, ctx.atlas, ix, iy, "Recent threads", type::ui, th.text, FontStyle::semibold);
       iy += 24.0F;
       if (snap.coding_threads.empty()) {
-        ctx.atlas.draw_text_centered_y(
-            ctx.dl, ix, iy, 32.0F, "No recent threads", type::label, th.muted, FontStyle::regular);
+        draw_text_centered_y(ctx.dl, ctx.atlas, ix, iy, 32.0F, "No recent threads", type::label, th.muted, FontStyle::regular);
         iy += 32.0F;
       } else {
         constexpr float kThreadRowH = 38.0F;
@@ -1148,7 +1139,7 @@ void render_agents_view(UiCtx& ctx,
           const std::string short_time = format_relative_time_ms(t.updated_at_ms, now_ms, t.time_ago);
           if (!short_time.empty()) {
             const float tw = ctx.atlas.measure_text(short_time, type::meta, FontStyle::regular);
-            ctx.atlas.draw_text_centered_y(ctx.dl,
+            draw_text_centered_y(ctx.dl, ctx.atlas,
                                            right_cursor - tw,
                                            trow.y,
                                            trow.h,
@@ -1160,7 +1151,7 @@ void render_agents_view(UiCtx& ctx,
           }
           if (!t.pr_tag.empty()) {
             const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::regular);
-            ctx.atlas.draw_text_centered_y(ctx.dl,
+            draw_text_centered_y(ctx.dl, ctx.atlas,
                                            right_cursor - pw,
                                            trow.y,
                                            trow.h,
@@ -1172,7 +1163,7 @@ void render_agents_view(UiCtx& ctx,
           }
 
           const float title_avail = std::max(40.0F, right_cursor - (trow.x + 22.0F));
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          trow.x + 22.0F,
                                          trow.y,
                                          trow.h,

@@ -9,10 +9,10 @@
 #include <vector>
 
 #include "doc/markdown_render.hpp"
-#include "gfx/vk_renderer.hpp"
 #include "model/agent_bridge.hpp"
 #include "model/intents.hpp"
 #include "model/prefs.hpp"
+#include "model/renderer_info.hpp"
 #include "model/types.hpp"
 #include "text/font_atlas.hpp"
 #include "ui/motion.hpp"
@@ -255,6 +255,7 @@ private:
   Theme dark_{dark_theme()};
   Theme active_theme_{light_theme()};
   MotionStore motion_{};
+  UiCtxBuffers ui_ctx_buffers_{};
   DesktopPreferences prefs_{};
   bool persist_preferences_{false};
   bool prefs_dirty_{false};

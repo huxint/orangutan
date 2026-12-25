@@ -8,7 +8,7 @@ target("orangutan")
     add_includedirs(path.join(root, "include"))
     add_files(path.join(root, "apps/personal/*.cpp"))
     add_deps("oran-bootstrap")
-    add_packages("nlohmann_json", "libsodium")
+    add_packages("nlohmann_json")
     set_pcxxheader(path.join(root, "include/oran/_pch.hpp"))
 target_end()
 
@@ -20,6 +20,34 @@ target_end()
 --   desktop-vk-view  : modular screen views, chrome bars, overlays
 --   orangutan-desktop: shell orchestrator, SDL3 host loop, CLI entry point
 local vk_root = path.join(root, "apps/desktop-vk")
+local vk_pch = path.join(vk_root, "_pch.hpp")
+
+local function add_pkgconfig_or_fallback(target, find_package, pc_names, fallback_inc, fallback_link, public_inc)
+    for _, pc_name in ipairs(pc_names) do
+        local info = find_package("pkgconfig::" .. pc_name)
+        if info then
+            if info.sysincludedirs then
+                target:add("sysincludedirs", info.sysincludedirs, { public = public_inc or false })
+            end
+            if info.includedirs then
+                target:add("sysincludedirs", info.includedirs, { public = public_inc or false })
+            end
+            if info.linkdirs then
+                target:add("linkdirs", info.linkdirs, { public = true })
+            end
+            if info.links then
+                target:add("syslinks", info.links, { public = true })
+            end
+            return
+        end
+    end
+    if fallback_inc then
+        target:add("sysincludedirs", fallback_inc, { public = public_inc or false })
+    end
+    if fallback_link then
+        target:add("syslinks", fallback_link, { public = true })
+    end
+end
 
 target("desktop-vk-core")
     set_kind("static")
@@ -31,20 +59,15 @@ target("desktop-vk-core")
         path.join(vk_root, "ui/stream_reveal.cpp"),
         path.join(vk_root, "ui/text_editor.cpp"),
         path.join(vk_root, "text/text_shaping.cpp"),
-        path.join(vk_root, "doc/math_ast.cpp"),
-        path.join(vk_root, "doc/math_layout.cpp"),
-        path.join(vk_root, "doc/mermaid_ast.cpp"),
-        path.join(vk_root, "doc/mermaid_layout.cpp"),
-        path.join(vk_root, "doc/iui_ast.cpp"),
-        path.join(vk_root, "doc/iui_layout.cpp"),
-        path.join(vk_root, "doc/markdown_ast.cpp"),
-        path.join(vk_root, "doc/markdown_layout.cpp"),
+        path.join(vk_root, "doc/*.cpp"),
         path.join(vk_root, "model/companion.cpp"),
         path.join(vk_root, "model/parallel_run_ops.cpp"),
         path.join(vk_root, "model/prefs.cpp"),
         path.join(vk_root, "model/settings_registry.cpp")
     )
+    remove_files(path.join(vk_root, "doc/markdown_render*.cpp"))
     add_packages("nlohmann_json")
+    set_pcxxheader(vk_pch)
 target_end()
 
 target("desktop-vk-ui")
@@ -52,18 +75,27 @@ target("desktop-vk-ui")
     set_group("oran-apps")
     set_default(false)
     add_deps("desktop-vk-core")
-    add_sysincludedirs("/usr/include/freetype2", "/usr/include/harfbuzz", "/usr/include/libpng16")
+    on_load(function (target)
+        import("lib.detect.find_package")
+        add_pkgconfig_or_fallback(target, find_package, { "freetype2" }, "/usr/include/freetype2", "freetype")
+        add_pkgconfig_or_fallback(target, find_package, { "harfbuzz" }, "/usr/include/harfbuzz", "harfbuzz")
+        add_pkgconfig_or_fallback(target, find_package, { "fontconfig" }, nil, "fontconfig")
+        add_pkgconfig_or_fallback(target, find_package, { "libpng16", "libpng" }, "/usr/include/libpng16", "png16")
+        target:add("syslinks", "dl", { public = true })
+    end)
     add_cxxflags("--embed-dir=" .. path.join(vk_root, "fonts"), { force = true })
     add_files(
-        path.join(vk_root, "gfx/vk_renderer.cpp"),
-        path.join(vk_root, "text/embedded_fonts.cpp"),
-        path.join(vk_root, "text/font_atlas.cpp"),
-        path.join(vk_root, "ui/primitives.cpp"),
-        path.join(vk_root, "ui/ui_ctx.cpp"),
-        path.join(vk_root, "ui/widgets.cpp"),
-        path.join(vk_root, "doc/markdown_render.cpp")
+        path.join(vk_root, "gfx/*.cpp"),
+        path.join(vk_root, "text/*.cpp"),
+        path.join(vk_root, "ui/*.cpp"),
+        path.join(vk_root, "doc/markdown_render*.cpp")
     )
-    add_syslinks("freetype", "harfbuzz", "fontconfig", "png16", "dl", { public = true })
+    remove_files(
+        path.join(vk_root, "text/text_shaping.cpp"),
+        path.join(vk_root, "ui/stream_reveal.cpp"),
+        path.join(vk_root, "ui/text_editor.cpp")
+    )
+    set_pcxxheader(vk_pch)
 target_end()
 
 target("desktop-vk-model")
@@ -72,14 +104,17 @@ target("desktop-vk-model")
     set_default(false)
     add_includedirs(path.join(root, "include"), path.join(root, "apps/personal"))
     add_deps("desktop-vk-core", "oran-bootstrap")
-    add_packages("nlohmann_json", "libsodium")
+    add_packages("nlohmann_json")
     add_files(
-        path.join(vk_root, "model/desktop_store.cpp"),
-        path.join(vk_root, "model/agent_bridge.cpp"),
-        path.join(vk_root, "model/agent_bridge_workspace.cpp"),
-        path.join(vk_root, "model/agent_bridge_showcase.cpp"),
+        path.join(vk_root, "model/*.cpp"),
         path.join(root, "apps/personal/local_provider.cpp"),
         path.join(root, "apps/personal/reminders.cpp")
+    )
+    remove_files(
+        path.join(vk_root, "model/companion.cpp"),
+        path.join(vk_root, "model/parallel_run_ops.cpp"),
+        path.join(vk_root, "model/prefs.cpp"),
+        path.join(vk_root, "model/settings_registry.cpp")
     )
     set_pcxxheader(path.join(root, "include/oran/_pch.hpp"))
 target_end()
@@ -88,8 +123,9 @@ target("desktop-vk-view")
     set_kind("static")
     set_group("oran-apps")
     set_default(false)
-    add_deps("desktop-vk-ui")
+    add_deps("desktop-vk-ui", "desktop-vk-model")
     add_files(path.join(vk_root, "view/*.cpp"))
+    set_pcxxheader(vk_pch)
 target_end()
 
 target("orangutan-desktop")
@@ -98,7 +134,11 @@ target("orangutan-desktop")
     set_default(false)
     add_deps("desktop-vk-view", "desktop-vk-model")
     add_files(path.join(vk_root, "app/*.cpp"))
-    add_syslinks("SDL3")
+    on_load(function (target)
+        import("lib.detect.find_package")
+        add_pkgconfig_or_fallback(target, find_package, { "sdl3" }, nil, "SDL3")
+    end)
+    set_pcxxheader(vk_pch)
 target_end()
 
 target("oran-telegram")

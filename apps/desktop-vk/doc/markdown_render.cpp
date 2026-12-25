@@ -280,13 +280,12 @@ void draw_math_glyphs(UiCtx& ctx,
       }
       const ScopedOpacity op{ctx.dl, local_alpha};
       if (!group_unsettled) {
-        ctx.atlas.draw_math_glyph(ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color);
+        draw_math_glyph(ctx.dl, ctx.atlas, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color);
         continue;
       }
       const std::uint32_t doc_byte = p0 + static_cast<std::uint32_t>((k * static_cast<std::size_t>(span)) / group_count);
       const GlyphRevealSample sample = reveal.tracker->sample(doc_byte, reveal.now_sec, reveal.style);
-      ctx.atlas.draw_math_glyph_reveal(
-          ctx.dl, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color, doc_key, doc_byte, reveal.style, sample);
+      draw_math_glyph_reveal(ctx.dl, ctx.atlas, mg.glyph_id, ox + mg.x, by, mg.pt, mg.color, doc_key, doc_byte, reveal.style, sample);
     }
 
     i = group_end;
@@ -328,7 +327,7 @@ void draw_run_with_reveal(UiCtx& ctx,
   const bool eligible = (reveal.tracker != nullptr) && (run.plain_end > run.plain_begin) &&
                         (run.selectable || run.role == RunRole::math_text);
   if (!eligible) {
-    ctx.atlas.draw_text_baseline(ctx.dl, rx, baseline, run.text, run.pt, color, run.font);
+    draw_text_baseline(ctx.dl, ctx.atlas, rx, baseline, run.text, run.pt, color, run.font);
     return;
   }
 
@@ -341,7 +340,7 @@ void draw_run_with_reveal(UiCtx& ctx,
       .now_sec = reveal.now_sec,
       .map_span_linearly = (run.role == RunRole::math_text),
   };
-  ctx.atlas.draw_text_baseline_reveal(ctx.dl, rx, baseline, run.text, run.pt, color, run.font, tr);
+  draw_text_baseline_reveal(ctx.dl, ctx.atlas, rx, baseline, run.text, run.pt, color, run.font, tr);
 }
 
 [[nodiscard]] std::uint32_t hit_test_doc(const DocLayout& layout,
@@ -547,8 +546,7 @@ void draw_iui_action_button(UiCtx& ctx,
   ctx.dl.icon(icon, draw_r.x + 17.0F, draw_r.center_y(), 12.5F, fg);
   const float text_x = draw_r.x + 29.0F;
   const float max_txt_w = std::max(0.0F, draw_r.right() - 10.0F - text_x);
-  ctx.atlas.draw_text_centered_y(
-      ctx.dl, text_x, draw_r.y, draw_r.h, label, type::label, fg, FontStyle::medium, max_txt_w, true);
+  draw_text_centered_y(ctx.dl, ctx.atlas, text_x, draw_r.y, draw_r.h, label, type::label, fg, FontStyle::medium, max_txt_w, true);
 
   if (hov && !tooltip.empty()) {
     ctx.set_tooltip(r, format_tooltip_text(tooltip));
@@ -588,7 +586,7 @@ void draw_source_toggle_pill(UiCtx& ctx,
   const Color rest_fg = style.on_accent ? style.muted : style.muted.with_alpha(hover_only ? 0.90F : 0.72F);
   const Color fg = lerp_color(rest_fg, style.text, ht);
   const float lw = ctx.atlas.measure_text(label, type::meta, FontStyle::medium);
-  ctx.atlas.draw_text_centered_y(ctx.dl,
+  draw_text_centered_y(ctx.dl, ctx.atlas,
                                  r.x + (r.w - lw) * 0.5F,
                                  r.y,
                                  r.h,
@@ -683,8 +681,7 @@ void draw_table_filter_bar(UiCtx& ctx,
   } else {
     const std::string_view shown = saved_query.empty() ? std::string_view{"Filter rows…"} : saved_query;
     const Color text_col = saved_query.empty() ? th.muted : th.text;
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, text_rect.x + 2.0F, text_rect.y, text_rect.h, shown, type::label, text_col, FontStyle::regular, text_rect.w - 4.0F, true);
+    draw_text_centered_y(ctx.dl, ctx.atlas, text_rect.x + 2.0F, text_rect.y, text_rect.h, shown, type::label, text_col, FontStyle::regular, text_rect.w - 4.0F, true);
     ctx.add_hit(
         bar,
         [ed = options.filter_editor,
@@ -708,8 +705,7 @@ void draw_table_filter_bar(UiCtx& ctx,
 
   if (count_w > 0.0F) {
     const float count_x = bar.right() - clear_reserve - count_w - 2.0F;
-    ctx.atlas.draw_text_centered_y(
-        ctx.dl, count_x, bar.y, bar.h, blk.table_filter_count, type::meta, th.muted, FontStyle::medium);
+    draw_text_centered_y(ctx.dl, ctx.atlas, count_x, bar.y, bar.h, blk.table_filter_count, type::meta, th.muted, FontStyle::medium);
   }
 
   if (show_clear) {
@@ -1406,7 +1402,7 @@ float paint_markdown(UiCtx& ctx,
           const Color fg = lerp_color(rest_fg, style.text, ht);
           const Color draw_fg = fg.with_alpha(fg.a * vis);
           ctx.dl.icon(IconKind::copy, r.x + 11.0F, r.center_y(), 11.5F, draw_fg);
-          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
+          draw_text_centered_y(ctx.dl, ctx.atlas, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
           if (!act.hover_only || blk_hovered) {
             ctx.add_hit(
                 r,
@@ -1436,7 +1432,7 @@ float paint_markdown(UiCtx& ctx,
           const Color fg = lerp_color(rest_fg, style.text, ht);
           const Color draw_fg = fg.with_alpha(fg.a * blk_vis_t);
           ctx.dl.icon(IconKind::copy, r.x + 11.0F, r.center_y(), 11.5F, draw_fg);
-          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
+          draw_text_centered_y(ctx.dl, ctx.atlas, r.x + 21.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
           if (blk_hovered) {
             ctx.add_hit(
                 r,
@@ -1471,10 +1467,9 @@ float paint_markdown(UiCtx& ctx,
             const float total_w = lw + 16.0F;
             const float sx = r.center_x() - total_w * 0.5F;
             ctx.dl.icon(IconKind::chevron_down, sx + 5.0F, r.center_y(), 10.0F, fg);
-            ctx.atlas.draw_text_centered_y(ctx.dl, sx + 14.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
+            draw_text_centered_y(ctx.dl, ctx.atlas, sx + 14.0F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           } else {
-            ctx.atlas.draw_text_centered_y(
-                ctx.dl, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
+            draw_text_centered_y(ctx.dl, ctx.atlas, r.center_x() - lw * 0.5F, r.y, r.h, act.label, type::meta, fg, FontStyle::medium);
           }
           if (can_toggle_block_expanded(options)) {
             ctx.add_hit(
@@ -1546,7 +1541,7 @@ float paint_markdown(UiCtx& ctx,
           const Color fg = lerp_color(style.muted, style.on_accent ? style.text : th.accent, ht);
           ctx.dl.rect(r, 5.0F, bg.with_alpha(bg.a * blk_vis_t));
           const float lw = ctx.atlas.measure_text(act.label, type::meta, FontStyle::medium);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          r.x + (r.w - lw) * 0.5F,
                                          r.y,
                                          r.h,
@@ -1651,7 +1646,7 @@ float paint_markdown(UiCtx& ctx,
           const Color fg = lerp_color(rest_fg, style.text, ht);
           const Color draw_fg = fg.with_alpha(fg.a * vis);
           ctx.dl.icon(IconKind::filter, r.x + 11.0F, r.center_y(), 11.0F, draw_fg);
-          ctx.atlas.draw_text_centered_y(ctx.dl, r.x + 20.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
+          draw_text_centered_y(ctx.dl, ctx.atlas, r.x + 20.0F, r.y, r.h, act.label, type::meta, draw_fg, FontStyle::medium);
           if (!act.hover_only || blk_hovered) {
             const std::uint64_t eff_fid = effective_filter_focus_id(options);
             ctx.add_hit(

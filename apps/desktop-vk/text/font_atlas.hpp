@@ -1,17 +1,15 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "text/text_shaping.hpp"
 #include "text/text_types.hpp"
-#include "ui/primitives.hpp"
-#include "ui/stream_reveal.hpp"
 
 namespace orangutan::vkui {
 
@@ -26,30 +24,8 @@ struct GlyphEntry {
   std::uint32_t bitmap_h_px{0};
 };
 
-struct TextBlockMetrics {
-  float width{0.0F};
-  float height{0.0F};
-  std::size_t line_count{0};
-};
-
-struct WrappedLine {
-  std::string text;
-  std::size_t byte_start{0};
-  std::size_t byte_end{0};
-  float width{0.0F};
-};
-
-/// Non-owning per-run parameters for FontAtlas per-glyph streaming reveal (zero heap allocation).
-struct TextRevealRun {
-  const StreamRevealTracker* tracker{nullptr};
-  StreamRevealStyle style{StreamRevealStyle::blur_in};
-  std::uint64_t doc_key{0ULL};
-  std::uint32_t doc_plain_begin{0U};
-  std::uint32_t doc_plain_end{0U};
-  float now_sec{0.0F};
-  bool map_span_linearly{false};
-};
-
+/// FreeType2 + HarfBuzz glyph atlas, line shaper, and OpenType MATH query engine (zero UI/GPU dependencies).
+/// Call `begin_frame()` once between frames so atlas recycling never invalidates UVs already emitted in a frame.
 class FontAtlas {
 public:
   static constexpr std::uint32_t kAtlasSize = 2048U;
@@ -62,8 +38,11 @@ public:
   FontAtlas(const FontAtlas&) = delete;
   FontAtlas& operator=(const FontAtlas&) = delete;
 
-  bool init(float dpr = 1.0F, std::uint32_t max_texture_dim = 4096U);
+  /// Initialize FreeType, HarfBuzz, embedded Inter/JetBrains Mono/STIX Two Math, and system CJK/symbol fallbacks.
+  /// On failure, tears down all partial state cleanly and returns `false`.
+  [[nodiscard]] bool init(float dpr = 1.0F, std::uint32_t max_texture_dim = 4096U);
   void set_dpr(float dpr);
+  /// Recycle the atlas between frames if it overflowed or shelf space is nearly full; preserves UV stability mid-frame.
   void begin_frame();
 
   // Exact FreeType vertical metrics for optical alignment.
@@ -73,64 +52,32 @@ public:
   }
   [[nodiscard]] float line_height(float size_pt, FontStyle style);
 
-  // Primary HarfBuzz-shaped multi-style text measurement, rendering, wrapping, and caret hit-testing.
-  [[nodiscard]] float measure_text(std::string_view utf8, float size_pt, FontStyle style = FontStyle::regular);
-  float draw_text(DrawList& dl,
-                  float x,
-                  float y_top,
-                  std::string_view utf8,
-                  float size_pt,
-                  Color color,
-                  FontStyle style = FontStyle::regular);
-  float draw_text_baseline(DrawList& dl,
-                           float x,
-                           float baseline_y,
-                           std::string_view utf8,
-                           float size_pt,
-                           Color color,
-                           FontStyle style = FontStyle::regular,
-                           float max_width = 0.0F,
-                           bool ellipsis = false);
-  /// Shape `utf8` unbroken via HarfBuzz and render each glyph with per-glyph streaming reveal (1-tap when settled).
-  float draw_text_baseline_reveal(DrawList& dl,
-                                  float x,
-                                  float baseline_y,
-                                  std::string_view utf8,
-                                  float size_pt,
-                                  Color color,
-                                  FontStyle style,
-                                  const TextRevealRun& reveal);
-  float draw_text_centered_y(DrawList& dl,
-                             float x,
-                             float box_y,
-                             float box_h,
-                             std::string_view utf8,
-                             float size_pt,
-                             Color color,
-                             FontStyle style = FontStyle::regular,
-                             float max_width = 0.0F,
-                             bool ellipsis = false);
-  float draw_text_ellipsis(DrawList& dl,
-                           float x,
-                           float y_top,
-                           float max_width,
-                           std::string_view utf8,
-                           float size_pt,
-                           Color color,
-                           FontStyle style = FontStyle::regular);
+  // HarfBuzz shaping, measurement, wrapping, and caret hit-testing.
+  /// Returns a cached shaped line reference valid until evicted from the 4096-entry LRU or `set_dpr()`/`init()`.
+  [[nodiscard]] const ShapedLine& shape_line(std::string_view utf8, float size_pt, FontStyle style);
+  /// Rasterize and pack a single glyph into the R8 atlas; returns `nullptr` on failure, overflow, or oversized bitmap.
+  [[nodiscard]] const GlyphEntry*
+  rasterize_glyph(std::uint8_t face_key, std::uint32_t glyph_id, std::uint32_t px_size, std::uint8_t subpx_bin);
+  [[nodiscard]] std::uint32_t pt_to_px(float size_pt) const noexcept;
+  [[nodiscard]] std::uint32_t math_pt_to_px(float size_pt) const noexcept;
+  [[nodiscard]] std::uint8_t math_face_id() const noexcept;
+  [[nodiscard]] bool is_mono_face(std::uint8_t face_key) const noexcept;
 
+  [[nodiscard]] float measure_text(std::string_view utf8, float size_pt, FontStyle style = FontStyle::regular);
+  /// Wrap `utf8` into owned lines. Passing `max_width <= 20.0F` disables soft wrapping (splits on hard newlines only).
   [[nodiscard]] std::vector<WrappedLine>
   wrap_text(std::string_view utf8, float size_pt, float max_width, FontStyle style = FontStyle::regular);
   [[nodiscard]] TextBlockMetrics
   measure_wrapped(std::string_view utf8, float size_pt, float max_width, FontStyle style = FontStyle::regular);
-  TextBlockMetrics draw_wrapped(DrawList& dl,
-                                float x,
-                                float y_top,
-                                std::string_view utf8,
-                                float size_pt,
-                                Color color,
-                                float max_width,
-                                FontStyle style = FontStyle::regular);
+
+  /// Zero-allocation traversal over wrapped lines of `utf8` (callback must not call `wrap_text` re-entrantly).
+  template <typename Fn>
+  void for_each_wrapped_line(std::string_view utf8, float size_pt, float max_width, FontStyle style, Fn&& on_line) {
+    auto trampoline = [](const WrappedLineView& view, void* user) {
+      (*static_cast<Fn*>(user))(view);
+    };
+    visit_wrapped_lines(utf8, size_pt, max_width, style, trampoline, &on_line);
+  }
 
   /// Returns UTF-8 byte offset in [0, utf8.size()] nearest to local_x (never splits a codepoint).
   [[nodiscard]] std::size_t hit_test_x(std::string_view utf8, float size_pt, FontStyle style, float local_x);
@@ -140,31 +87,13 @@ public:
                                          float size_pt,
                                          FontStyle style = FontStyle::regular);
 
-  // OpenType MATH table queries & direct glyph-ID rendering backed by embedded STIX Two Math.
+  // OpenType MATH table queries backed by embedded STIX Two Math (implemented in `text/math_font.cpp`).
   [[nodiscard]] bool has_math_font() const noexcept;
   [[nodiscard]] MathConstants math_constants(float size_pt);
   [[nodiscard]] std::uint32_t math_glyph_for_codepoint(char32_t cp, int script_level = 0);
   [[nodiscard]] MathGlyphMetrics math_glyph_metrics(std::uint32_t glyph_id, float size_pt);
-  [[nodiscard]] std::vector<MathGlyphVariant>
-  math_glyph_variants(std::uint32_t glyph_id, float size_pt, bool vertical);
+  [[nodiscard]] std::vector<MathGlyphVariant> math_glyph_variants(std::uint32_t glyph_id, float size_pt, bool vertical);
   [[nodiscard]] MathGlyphAssembly math_glyph_assembly(std::uint32_t glyph_id, float size_pt, bool vertical);
-  void draw_math_glyph(DrawList& dl,
-                       std::uint32_t glyph_id,
-                       float x,
-                       float baseline_y,
-                       float size_pt,
-                       Color color);
-  /// Render a single STIX Two Math glyph with streaming reveal (falls back to 1-tap `draw_math_glyph` when settled).
-  void draw_math_glyph_reveal(DrawList& dl,
-                              std::uint32_t glyph_id,
-                              float x,
-                              float baseline_y,
-                              float size_pt,
-                              Color color,
-                              std::uint64_t doc_key,
-                              std::uint32_t doc_byte,
-                              StreamRevealStyle style,
-                              const GlyphRevealSample& sample);
 
   [[nodiscard]] bool dirty() const noexcept {
     return dirty_;
@@ -190,7 +119,7 @@ public:
     if (atlas_h_ == 0U) {
       return 0.0F;
     }
-    return std::min(1.0F, static_cast<float>(pen_y_ + row_h_) / static_cast<float>(atlas_h_));
+    return std::min(1.0F, static_cast<float>(next_shelf_y_) / static_cast<float>(atlas_h_));
   }
   [[nodiscard]] const std::vector<std::uint8_t>& pixels() const noexcept {
     return pixels_;
@@ -210,37 +139,27 @@ public:
 
 private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  struct Shelf {
+    std::uint32_t y{0U};
+    std::uint32_t h{0U};
+    std::uint32_t pen_x{2U};
+  };
 
   void reset_atlas();
-  [[nodiscard]] const ShapedLine& shape_line(std::string_view utf8, float size_pt, FontStyle style);
-  [[nodiscard]] const GlyphEntry*
-  get_glyph_by_id(std::uint8_t face_key, std::uint32_t glyph_id, std::uint32_t px_size, std::uint8_t subpx_bin);
-  void emit_shaped_glyph(DrawList& dl,
-                         const ShapedGlyph& g,
-                         float origin_x,
-                         float baseline_y,
-                         std::uint32_t px_size,
-                         Color color,
-                         float gamma);
-  void emit_shaped_glyph_reveal(DrawList& dl,
-                                const ShapedGlyph& g,
-                                float origin_x,
-                                float baseline_y,
-                                std::uint32_t px_size,
-                                Color color,
-                                float gamma,
-                                const GlyphRevealSample& sample,
-                                bool emit_particles,
-                                std::uint64_t doc_key,
-                                std::uint32_t doc_byte);
+  [[nodiscard]] bool pack_rect(std::uint32_t gw, std::uint32_t gh, std::uint32_t& out_x, std::uint32_t& out_y) noexcept;
+  void visit_wrapped_lines(std::string_view utf8,
+                           float size_pt,
+                           float max_width,
+                           FontStyle style,
+                           void (*fn)(const WrappedLineView&, void*),
+                           void* user);
 
+  std::unique_ptr<Impl> impl_;
   float dpr_{1.0F};
   std::uint32_t atlas_w_{kDefaultAtlasWidth};
   std::uint32_t atlas_h_{kDefaultAtlasHeight};
-  std::uint32_t pen_x_{2U};
-  std::uint32_t pen_y_{2U};
-  std::uint32_t row_h_{0U};
+  std::array<Shelf, 4> shelves_{};
+  std::uint32_t next_shelf_y_{2U};
   std::uint32_t dirty_y0_{0U};
   std::uint32_t dirty_y1_{kDefaultAtlasHeight};
   std::uint64_t generation_{1U};

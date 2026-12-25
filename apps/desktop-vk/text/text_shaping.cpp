@@ -4,45 +4,83 @@
 #include <cmath>
 
 namespace orangutan::vkui {
+namespace {
 
-std::size_t decode_utf8_codepoint(std::string_view utf8, std::size_t pos, char32_t& out) noexcept {
+[[nodiscard]] constexpr bool is_utf8_continuation(std::uint8_t b) noexcept {
+  return (b & 0xC0U) == 0x80U;
+}
+
+}  // namespace
+
+DecodedCodepoint decode_utf8_codepoint(std::string_view utf8, std::size_t pos) noexcept {
   if (pos >= utf8.size()) {
-    out = 0;
-    return 0;
+    return DecodedCodepoint{.cp = 0, .len = 0};
   }
   const auto b0 = static_cast<std::uint8_t>(utf8[pos]);
   if (b0 < 0x80U) {
-    out = b0;
-    return 1;
+    return DecodedCodepoint{.cp = static_cast<char32_t>(b0), .len = 1};
   }
-  if ((b0 & 0xE0U) == 0xC0U && pos + 1 < utf8.size()) {
-    out = ((b0 & 0x1FU) << 6U) | (static_cast<std::uint8_t>(utf8[pos + 1]) & 0x3FU);
-    return 2;
+  if (b0 >= 0xC2U && b0 <= 0xDFU && pos + 1U < utf8.size()) {
+    const auto b1 = static_cast<std::uint8_t>(utf8[pos + 1U]);
+    if (is_utf8_continuation(b1)) {
+      const char32_t cp = (static_cast<char32_t>(b0 & 0x1FU) << 6U) | static_cast<char32_t>(b1 & 0x3FU);
+      return DecodedCodepoint{.cp = cp, .len = 2};
+    }
+  } else if ((b0 & 0xF0U) == 0xE0U && pos + 2U < utf8.size()) {
+    const auto b1 = static_cast<std::uint8_t>(utf8[pos + 1U]);
+    const auto b2 = static_cast<std::uint8_t>(utf8[pos + 2U]);
+    if (is_utf8_continuation(b1) && is_utf8_continuation(b2)) {
+      const char32_t cp = (static_cast<char32_t>(b0 & 0x0FU) << 12U) | (static_cast<char32_t>(b1 & 0x3FU) << 6U) |
+                          static_cast<char32_t>(b2 & 0x3FU);
+      if (cp >= 0x0800U && (cp < 0xD800U || cp > 0xDFFFU)) {
+        return DecodedCodepoint{.cp = cp, .len = 3};
+      }
+    }
+  } else if (b0 >= 0xF0U && b0 <= 0xF4U && pos + 3U < utf8.size()) {
+    const auto b1 = static_cast<std::uint8_t>(utf8[pos + 1U]);
+    const auto b2 = static_cast<std::uint8_t>(utf8[pos + 2U]);
+    const auto b3 = static_cast<std::uint8_t>(utf8[pos + 3U]);
+    if (is_utf8_continuation(b1) && is_utf8_continuation(b2) && is_utf8_continuation(b3)) {
+      const char32_t cp = (static_cast<char32_t>(b0 & 0x07U) << 18U) | (static_cast<char32_t>(b1 & 0x3FU) << 12U) |
+                          (static_cast<char32_t>(b2 & 0x3FU) << 6U) | static_cast<char32_t>(b3 & 0x3FU);
+      if (cp >= 0x10000U && cp <= 0x10FFFFU) {
+        return DecodedCodepoint{.cp = cp, .len = 4};
+      }
+    }
   }
-  if ((b0 & 0xF0U) == 0xE0U && pos + 2 < utf8.size()) {
-    out = ((b0 & 0x0FU) << 12U) | ((static_cast<std::uint8_t>(utf8[pos + 1]) & 0x3FU) << 6U) |
-          (static_cast<std::uint8_t>(utf8[pos + 2]) & 0x3FU);
-    return 3;
+  return DecodedCodepoint{.cp = 0xFFFDU, .len = 1};
+}
+
+void append_utf8_codepoint(std::string& out, char32_t cp) {
+  if (cp > 0x10FFFFU || (cp >= 0xD800U && cp <= 0xDFFFU)) {
+    cp = 0xFFFDU;
   }
-  if ((b0 & 0xF8U) == 0xF0U && pos + 3 < utf8.size()) {
-    out = ((b0 & 0x07U) << 18U) | ((static_cast<std::uint8_t>(utf8[pos + 1]) & 0x3FU) << 12U) |
-          ((static_cast<std::uint8_t>(utf8[pos + 2]) & 0x3FU) << 6U) |
-          (static_cast<std::uint8_t>(utf8[pos + 3]) & 0x3FU);
-    return 4;
+  if (cp < 0x80U) {
+    out.push_back(static_cast<char>(cp));
+  } else if (cp < 0x800U) {
+    out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
+    out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+  } else if (cp < 0x10000U) {
+    out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+    out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+  } else {
+    out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+    out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
   }
-  out = U'?';
-  return 1;
 }
 
 bool is_cjk_script(char32_t cp) noexcept {
-  return (cp >= 0x1100U && cp <= 0x11FFU) ||    // Hangul Jamo
-         (cp >= 0x3040U && cp <= 0x30FFU) ||    // Hiragana & Katakana
-         (cp >= 0x3130U && cp <= 0x318FU) ||    // Hangul Compatibility Jamo
-         (cp >= 0x3400U && cp <= 0x4DBFU) ||    // CJK Unified Ideographs Ext A
-         (cp >= 0x4E00U && cp <= 0x9FFFU) ||    // CJK Unified Ideographs
-         (cp >= 0xAC00U && cp <= 0xD7AFU) ||    // Hangul Syllables
-         (cp >= 0xF900U && cp <= 0xFAFFU) ||    // CJK Compatibility Ideographs
-         (cp >= 0x20000U && cp <= 0x3134FU);    // CJK Unified Ideographs Ext B..G
+  return (cp >= 0x1100U && cp <= 0x11FFU) ||  // Hangul Jamo
+         (cp >= 0x3040U && cp <= 0x30FFU) ||  // Hiragana & Katakana
+         (cp >= 0x3130U && cp <= 0x318FU) ||  // Hangul Compatibility Jamo
+         (cp >= 0x3400U && cp <= 0x4DBFU) ||  // CJK Unified Ideographs Ext A
+         (cp >= 0x4E00U && cp <= 0x9FFFU) ||  // CJK Unified Ideographs
+         (cp >= 0xAC00U && cp <= 0xD7AFU) ||  // Hangul Syllables
+         (cp >= 0xF900U && cp <= 0xFAFFU) ||  // CJK Compatibility Ideographs
+         (cp >= 0x20000U && cp <= 0x3134FU);  // CJK Unified Ideographs Ext B..G
 }
 
 bool is_latin_or_digit(char32_t cp) noexcept {
@@ -53,12 +91,12 @@ bool is_latin_or_digit(char32_t cp) noexcept {
 }
 
 bool is_cjk_or_wide(char32_t cp) noexcept {
-  return is_cjk_script(cp) ||
-         (cp >= 0x2E80U && cp <= 0x303FU) ||  // CJK radicals & punctuation
-         (cp >= 0xFF00U && cp <= 0xFFEFU);    // Fullwidth forms
+  return is_cjk_script(cp) || (cp >= 0x2E80U && cp <= 0x303FU) ||  // CJK radicals & punctuation
+         (cp >= 0xFF00U && cp <= 0xFFEFU);                         // Fullwidth forms
 }
 
-std::vector<ByteSpan> numeric_tnum_ranges(std::string_view utf8) {
+void fill_numeric_tnum_ranges(std::string_view utf8, std::vector<ByteSpan>& out) {
+  out.clear();
   auto is_digit = [](char c) noexcept {
     return c >= '0' && c <= '9';
   };
@@ -66,7 +104,6 @@ std::vector<ByteSpan> numeric_tnum_ranges(std::string_view utf8) {
     return c == '.' || c == ',' || c == ':';
   };
 
-  std::vector<ByteSpan> ranges;
   const std::size_t n = utf8.size();
   std::size_t i = 0;
   while (i < n) {
@@ -91,33 +128,42 @@ std::vector<ByteSpan> numeric_tnum_ranges(std::string_view utf8) {
         break;
       }
     }
-    ranges.push_back(ByteSpan{.start = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(i)});
+    out.push_back(ByteSpan{.start = static_cast<std::uint32_t>(begin), .end = static_cast<std::uint32_t>(i)});
   }
+}
+
+std::vector<ByteSpan> numeric_tnum_ranges(std::string_view utf8) {
+  std::vector<ByteSpan> ranges;
+  fill_numeric_tnum_ranges(utf8, ranges);
   return ranges;
 }
 
-std::vector<std::uint32_t> cjk_latin_gaps(std::string_view utf8) {
-  std::vector<std::uint32_t> gaps;
+void fill_cjk_latin_gaps(std::string_view utf8, std::vector<std::uint32_t>& out) {
+  out.clear();
   bool has_prev = false;
   bool prev_cjk = false;
   bool prev_lat = false;
   std::size_t pos = 0;
   while (pos < utf8.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(utf8, pos, cp);
-    if (len == 0) {
+    const DecodedCodepoint dec = decode_utf8_codepoint(utf8, pos);
+    if (dec.len == 0U) {
       break;
     }
-    const bool cur_cjk = is_cjk_script(cp);
-    const bool cur_lat = is_latin_or_digit(cp);
+    const bool cur_cjk = is_cjk_script(dec.cp);
+    const bool cur_lat = is_latin_or_digit(dec.cp);
     if (has_prev && ((prev_cjk && cur_lat) || (prev_lat && cur_cjk))) {
-      gaps.push_back(static_cast<std::uint32_t>(pos));
+      out.push_back(static_cast<std::uint32_t>(pos));
     }
     has_prev = true;
     prev_cjk = cur_cjk;
     prev_lat = cur_lat;
-    pos += len;
+    pos += dec.len;
   }
+}
+
+std::vector<std::uint32_t> cjk_latin_gaps(std::string_view utf8) {
+  std::vector<std::uint32_t> gaps;
+  fill_cjk_latin_gaps(utf8, gaps);
   return gaps;
 }
 
@@ -135,7 +181,6 @@ float shaped_caret_x(const ShapedLine& line, std::string_view utf8, std::size_t 
     return line.width;
   }
 
-  // Group contiguous glyphs by cluster byte offset.
   std::size_t i = 0;
   while (i < line.glyphs.size()) {
     const std::uint32_t cluster_start = line.glyphs[i].cluster;
@@ -145,8 +190,8 @@ float shaped_caret_x(const ShapedLine& line, std::string_view utf8, std::size_t 
       adv += line.glyphs[i].advance;
       ++i;
     }
-    const std::size_t cluster_end = (i < line.glyphs.size()) ? static_cast<std::size_t>(line.glyphs[i].cluster)
-                                                             : utf8.size();
+    const std::size_t cluster_end =
+        (i < line.glyphs.size()) ? static_cast<std::size_t>(line.glyphs[i].cluster) : utf8.size();
     if (clamped <= cluster_start) {
       return x0;
     }
@@ -176,8 +221,8 @@ std::size_t shaped_hit_test_x(const ShapedLine& line, std::string_view utf8, flo
       adv += line.glyphs[i].advance;
       ++i;
     }
-    const std::size_t cluster_end = (i < line.glyphs.size()) ? static_cast<std::size_t>(line.glyphs[i].cluster)
-                                                             : utf8.size();
+    const std::size_t cluster_end =
+        (i < line.glyphs.size()) ? static_cast<std::size_t>(line.glyphs[i].cluster) : utf8.size();
     const float next_x = (i < line.glyphs.size()) ? line.glyphs[i].x : line.width;
     const float span_w = std::max(adv, next_x - x0);
     if (local_x < x0 + span_w * 0.5F) {

@@ -678,8 +678,7 @@ private:
     float pen_x = 0.0F;
     std::size_t pos = 0;
     while (pos < op.text.size()) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(op.text, pos, cp);
+      const auto [cp, len] = decode_utf8_codepoint(op.text, pos);
       pos += len;
       if (cp == U' ') {
         pen_x += pt * 0.22F;

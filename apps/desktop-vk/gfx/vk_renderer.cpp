@@ -11,8 +11,6 @@
 #include <limits>
 #include <string_view>
 
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_vulkan.h>
 #include <png.h>
 
 #include "gfx/shaders_spv.hpp"
@@ -114,6 +112,13 @@ bool load_dev_fn(const VkApi& vk, VkDevice dev, const char* name, Fn& out) {
 
 VkRenderer::~VkRenderer() {
   shutdown();
+}
+
+VkExtent2D VkRenderer::query_window_pixel_extent() const noexcept {
+  if (surface_hooks_.query_pixel_extent) {
+    return surface_hooks_.query_pixel_extent();
+  }
+  return VkExtent2D{0U, 0U};
 }
 
 bool VkRenderer::load_global_api(PFN_vkGetInstanceProcAddr gipa, std::string& err) {
@@ -371,6 +376,7 @@ bool VkRenderer::create_device_for_candidate(const DeviceCandidate& cand, bool r
   api_version_ = cand.api_version;
   driver_version_ = cand.driver_version;
   max_image_dim_2d_ = cand.max_image_dim_2d;
+  device_lost_ = false;
   vk_.get_physical_device_memory_properties(physical_device_, &mem_props_);
 
   const float prio = 1.0F;
@@ -460,28 +466,28 @@ void VkRenderer::destroy_atlas_resources() {
     return;
   }
   for (auto& f : frames_) {
-    if (f.atlas_staging_mapped != nullptr && f.atlas_staging_mem != VK_NULL_HANDLE) {
+    if (f.atlas_staging_mapped != nullptr && f.atlas_staging_mem != VK_NULL_HANDLE && vk_.unmap_memory != nullptr) {
       vk_.unmap_memory(device_, f.atlas_staging_mem);
       f.atlas_staging_mapped = nullptr;
     }
-    if (f.atlas_staging_buf != VK_NULL_HANDLE) {
+    if (f.atlas_staging_buf != VK_NULL_HANDLE && vk_.destroy_buffer != nullptr) {
       vk_.destroy_buffer(device_, f.atlas_staging_buf, nullptr);
       f.atlas_staging_buf = VK_NULL_HANDLE;
     }
-    if (f.atlas_staging_mem != VK_NULL_HANDLE) {
+    if (f.atlas_staging_mem != VK_NULL_HANDLE && vk_.free_memory != nullptr) {
       vk_.free_memory(device_, f.atlas_staging_mem, nullptr);
       f.atlas_staging_mem = VK_NULL_HANDLE;
     }
   }
-  if (atlas_view_ != VK_NULL_HANDLE) {
+  if (atlas_view_ != VK_NULL_HANDLE && vk_.destroy_image_view != nullptr) {
     vk_.destroy_image_view(device_, atlas_view_, nullptr);
     atlas_view_ = VK_NULL_HANDLE;
   }
-  if (atlas_image_ != VK_NULL_HANDLE) {
+  if (atlas_image_ != VK_NULL_HANDLE && vk_.destroy_image != nullptr) {
     vk_.destroy_image(device_, atlas_image_, nullptr);
     atlas_image_ = VK_NULL_HANDLE;
   }
-  if (atlas_mem_ != VK_NULL_HANDLE) {
+  if (atlas_mem_ != VK_NULL_HANDLE && vk_.free_memory != nullptr) {
     vk_.free_memory(device_, atlas_mem_, nullptr);
     atlas_mem_ = VK_NULL_HANDLE;
   }
@@ -508,6 +514,7 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
   ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   if (vk_.create_image(device_, &ici, nullptr, &atlas_image_) != VK_SUCCESS) {
+    atlas_image_ = VK_NULL_HANDLE;
     err = "failed to create glyph atlas VkImage";
     return false;
   }
@@ -516,6 +523,7 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
   vk_.get_image_memory_requirements(device_, atlas_image_, &req);
   const auto mt = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   if (mt == std::numeric_limits<std::uint32_t>::max()) {
+    destroy_atlas_resources();
     err = "no device-local memory type for glyph atlas";
     return false;
   }
@@ -525,6 +533,7 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
   mai.memoryTypeIndex = mt;
   if (vk_.allocate_memory(device_, &mai, nullptr, &atlas_mem_) != VK_SUCCESS ||
       vk_.bind_image_memory(device_, atlas_image_, atlas_mem_, 0) != VK_SUCCESS) {
+    destroy_atlas_resources();
     err = "failed to allocate/bind glyph atlas memory";
     return false;
   }
@@ -536,6 +545,7 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
   ivci.format = VK_FORMAT_R8_UNORM;
   ivci.subresourceRange = VkImageSubresourceRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   if (vk_.create_image_view(device_, &ivci, nullptr, &atlas_view_) != VK_SUCCESS) {
+    destroy_atlas_resources();
     err = "failed to create glyph atlas image view";
     return false;
   }
@@ -551,13 +561,16 @@ bool VkRenderer::create_atlas_resources(std::uint32_t w, std::uint32_t h, std::s
     sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sci.maxAnisotropy = 1.0F;
     if (vk_.create_sampler(device_, &sci, nullptr, &atlas_sampler_) != VK_SUCCESS) {
+      destroy_atlas_resources();
       err = "failed to create glyph atlas sampler";
       return false;
     }
   }
 
   const VkDeviceSize atlas_bytes = static_cast<VkDeviceSize>(clamped_w) * clamped_h;
-  for (auto& f : frames_) {
+  const std::uint32_t frame_count = active_frame_count();
+  for (std::uint32_t i = 0U; i < frame_count; ++i) {
+    auto& f = frames_[i];
     if (!create_buffer(atlas_bytes,
                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -583,7 +596,9 @@ void VkRenderer::update_atlas_descriptors() {
   dii.imageView = atlas_view_;
   dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-  for (auto& f : frames_) {
+  const std::uint32_t frame_count = active_frame_count();
+  for (std::uint32_t i = 0U; i < frame_count; ++i) {
+    auto& f = frames_[i];
     if (f.desc_set == VK_NULL_HANDLE) {
       continue;
     }
@@ -598,13 +613,16 @@ void VkRenderer::update_atlas_descriptors() {
   }
 }
 
-bool VkRenderer::ensure_atlas_resources(const FontAtlas& atlas) {
-  const std::uint32_t target_w = std::clamp(atlas.width(), 64U, max_image_dim_2d_);
-  const std::uint32_t target_h = std::clamp(atlas.height(), 64U, max_image_dim_2d_);
+bool VkRenderer::ensure_atlas_resources(const AtlasUploadView& atlas) {
+  const std::uint32_t target_w = std::clamp(atlas.width, 64U, max_image_dim_2d_);
+  const std::uint32_t target_h = std::clamp(atlas.height, 64U, max_image_dim_2d_);
   if (atlas_image_ != VK_NULL_HANDLE && atlas_width_ == target_w && atlas_height_ == target_h) {
     return true;
   }
-  vk_.device_wait_idle(device_);
+  if (vk_.device_wait_idle(device_) != VK_SUCCESS) {
+    device_lost_ = true;
+    return false;
+  }
   destroy_atlas_resources();
   std::string err;
   if (!create_atlas_resources(target_w, target_h, err)) {
@@ -639,7 +657,7 @@ bool VkRenderer::ensure_instance_capacity(FrameSync& f, std::uint32_t needed) {
     return false;
   }
 
-  // Safe to destroy immediately because the caller already waited on f.in_flight fence.
+  // Precondition: caller waited on f.in_flight.
   if (f.instance_mapped != nullptr && f.instance_mem != VK_NULL_HANDLE) {
     vk_.unmap_memory(device_, f.instance_mem);
   }
@@ -671,7 +689,72 @@ bool VkRenderer::ensure_instance_capacity(FrameSync& f, std::uint32_t needed) {
   return true;
 }
 
-bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout final_layout, std::string& err) {
+bool VkRenderer::recreate_signaled_fence(FrameSync& f) {
+  if (device_ == VK_NULL_HANDLE) {
+    return false;
+  }
+  if (f.in_flight != VK_NULL_HANDLE && vk_.destroy_fence != nullptr) {
+    vk_.destroy_fence(device_, f.in_flight, nullptr);
+    f.in_flight = VK_NULL_HANDLE;
+  }
+  VkFenceCreateInfo fnci{};
+  fnci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  fnci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+  if (vk_.create_fence(device_, &fnci, nullptr, &f.in_flight) != VK_SUCCESS) {
+    f.in_flight = VK_NULL_HANDLE;
+    device_lost_ = true;
+    return false;
+  }
+  return true;
+}
+
+bool VkRenderer::recreate_pending_semaphores() {
+  if (device_ == VK_NULL_HANDLE) {
+    return false;
+  }
+  const std::uint32_t frame_count = active_frame_count();
+  VkSemaphoreCreateInfo smci{};
+  smci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+  for (std::uint32_t i = 0U; i < frame_count; ++i) {
+    auto& f = frames_[i];
+    if (!f.acquire_sem_pending) {
+      continue;
+    }
+    if (f.image_available != VK_NULL_HANDLE && vk_.destroy_semaphore != nullptr) {
+      vk_.destroy_semaphore(device_, f.image_available, nullptr);
+      f.image_available = VK_NULL_HANDLE;
+    }
+    if (vk_.create_semaphore(device_, &smci, nullptr, &f.image_available) != VK_SUCCESS) {
+      f.image_available = VK_NULL_HANDLE;
+      device_lost_ = true;
+      return false;
+    }
+    f.acquire_sem_pending = false;
+  }
+  return true;
+}
+
+void VkRenderer::destroy_render_pass_and_pipelines() {
+  if (device_ == VK_NULL_HANDLE) {
+    return;
+  }
+  if (mask_pipeline_ != VK_NULL_HANDLE && vk_.destroy_pipeline != nullptr) {
+    vk_.destroy_pipeline(device_, mask_pipeline_, nullptr);
+    mask_pipeline_ = VK_NULL_HANDLE;
+  }
+  if (pipeline_ != VK_NULL_HANDLE && vk_.destroy_pipeline != nullptr) {
+    vk_.destroy_pipeline(device_, pipeline_, nullptr);
+    pipeline_ = VK_NULL_HANDLE;
+  }
+  if (render_pass_ != VK_NULL_HANDLE && vk_.destroy_render_pass != nullptr) {
+    vk_.destroy_render_pass(device_, render_pass_, nullptr);
+    render_pass_ = VK_NULL_HANDLE;
+  }
+}
+
+bool VkRenderer::create_render_pass_and_pipelines(VkFormat target_format,
+                                                  VkImageLayout final_layout,
+                                                  std::string& err) {
   color_format_ = target_format;
   target_is_srgb_ = (target_format == VK_FORMAT_B8G8R8A8_SRGB || target_format == VK_FORMAT_R8G8B8A8_SRGB);
 
@@ -694,13 +777,25 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
   subpass.colorAttachmentCount = 1;
   subpass.pColorAttachments = &color_ref;
 
-  VkSubpassDependency dep{};
-  dep.srcSubpass = VK_SUBPASS_EXTERNAL;
-  dep.dstSubpass = 0;
-  dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  dep.srcAccessMask = 0;
-  dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  std::array<VkSubpassDependency, 2> deps{};
+  deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+  deps[0].dstSubpass = 0;
+  deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  deps[0].srcAccessMask = 0;
+  deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+  std::uint32_t dep_count = 1U;
+  if (final_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+    // Synchronize offscreen color writes with the subsequent vkCmdCopyImageToBuffer readback.
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    dep_count = 2U;
+  }
 
   VkRenderPassCreateInfo rpci{};
   rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -708,46 +803,11 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
   rpci.pAttachments = &color_att;
   rpci.subpassCount = 1;
   rpci.pSubpasses = &subpass;
-  rpci.dependencyCount = 1;
-  rpci.pDependencies = &dep;
+  rpci.dependencyCount = dep_count;
+  rpci.pDependencies = deps.data();
   if (vk_.create_render_pass(device_, &rpci, nullptr, &render_pass_) != VK_SUCCESS) {
+    render_pass_ = VK_NULL_HANDLE;
     err = "failed to create Vulkan render pass";
-    return false;
-  }
-
-  std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
-  bindings[0].binding = 0;
-  bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-  bindings[0].descriptorCount = 1;
-  bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-
-  bindings[1].binding = 1;
-  bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  bindings[1].descriptorCount = 1;
-  bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-  VkDescriptorSetLayoutCreateInfo dslci{};
-  dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-  dslci.bindingCount = static_cast<std::uint32_t>(bindings.size());
-  dslci.pBindings = bindings.data();
-  if (vk_.create_descriptor_set_layout(device_, &dslci, nullptr, &desc_layout_) != VK_SUCCESS) {
-    err = "failed to create descriptor set layout";
-    return false;
-  }
-
-  VkPushConstantRange pcr{};
-  pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-  pcr.offset = 0;
-  pcr.size = sizeof(PushConstants);
-
-  VkPipelineLayoutCreateInfo plci{};
-  plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-  plci.setLayoutCount = 1;
-  plci.pSetLayouts = &desc_layout_;
-  plci.pushConstantRangeCount = 1;
-  plci.pPushConstantRanges = &pcr;
-  if (vk_.create_pipeline_layout(device_, &plci, nullptr, &pipeline_layout_) != VK_SUCCESS) {
-    err = "failed to create pipeline layout";
     return false;
   }
 
@@ -769,6 +829,7 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     if (frag_mod != VK_NULL_HANDLE) {
       vk_.destroy_shader_module(device_, frag_mod, nullptr);
     }
+    destroy_render_pass_and_pipelines();
     err = "failed to create SPIR-V shader modules";
     return false;
   }
@@ -876,11 +937,55 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
   vk_.destroy_shader_module(device_, vert_mod, nullptr);
   vk_.destroy_shader_module(device_, frag_mod, nullptr);
   if (pipe_res != VK_SUCCESS || mask_pipe_res != VK_SUCCESS) {
+    destroy_render_pass_and_pipelines();
     err = "failed to create Vulkan graphics pipeline";
     return false;
   }
+  return true;
+}
 
-  if (!create_atlas_resources(FontAtlas::kDefaultAtlasWidth, FontAtlas::kDefaultAtlasHeight, err)) {
+bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout final_layout, std::string& err) {
+  std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+  bindings[0].binding = 0;
+  bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  bindings[0].descriptorCount = 1;
+  bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+  bindings[1].binding = 1;
+  bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  bindings[1].descriptorCount = 1;
+  bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+  VkDescriptorSetLayoutCreateInfo dslci{};
+  dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+  dslci.bindingCount = static_cast<std::uint32_t>(bindings.size());
+  dslci.pBindings = bindings.data();
+  if (vk_.create_descriptor_set_layout(device_, &dslci, nullptr, &desc_layout_) != VK_SUCCESS) {
+    err = "failed to create descriptor set layout";
+    return false;
+  }
+
+  VkPushConstantRange pcr{};
+  pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+  pcr.offset = 0;
+  pcr.size = sizeof(PushConstants);
+
+  VkPipelineLayoutCreateInfo plci{};
+  plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  plci.setLayoutCount = 1;
+  plci.pSetLayouts = &desc_layout_;
+  plci.pushConstantRangeCount = 1;
+  plci.pPushConstantRanges = &pcr;
+  if (vk_.create_pipeline_layout(device_, &plci, nullptr, &pipeline_layout_) != VK_SUCCESS) {
+    err = "failed to create pipeline layout";
+    return false;
+  }
+
+  if (!create_render_pass_and_pipelines(target_format, final_layout, err)) {
+    return false;
+  }
+
+  if (!create_atlas_resources(kDefaultAtlasWidth, kDefaultAtlasHeight, err)) {
     return false;
   }
 
@@ -893,13 +998,14 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     return false;
   }
 
+  const std::uint32_t frame_count = active_frame_count();
   std::array<VkDescriptorPoolSize, 2> pool_sizes{{
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, frame_count},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, frame_count},
   }};
   VkDescriptorPoolCreateInfo dpci{};
   dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-  dpci.maxSets = kFramesInFlight;
+  dpci.maxSets = frame_count;
   dpci.poolSizeCount = static_cast<std::uint32_t>(pool_sizes.size());
   dpci.pPoolSizes = pool_sizes.data();
   if (vk_.create_descriptor_pool(device_, &dpci, nullptr, &desc_pool_) != VK_SUCCESS) {
@@ -907,7 +1013,7 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     return false;
   }
 
-  for (std::uint32_t i = 0; i < kFramesInFlight; ++i) {
+  for (std::uint32_t i = 0; i < frame_count; ++i) {
     auto& f = frames_[i];
     VkCommandBufferAllocateInfo cbai{};
     cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -924,9 +1030,14 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
     VkFenceCreateInfo fnci{};
     fnci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fnci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    if (vk_.create_semaphore(device_, &smci, nullptr, &f.image_available) != VK_SUCCESS ||
-        vk_.create_fence(device_, &fnci, nullptr, &f.in_flight) != VK_SUCCESS) {
-      err = "failed to create sync primitives";
+    if (!offscreen_) {
+      if (vk_.create_semaphore(device_, &smci, nullptr, &f.image_available) != VK_SUCCESS) {
+        err = "failed to create acquire semaphore";
+        return false;
+      }
+    }
+    if (vk_.create_fence(device_, &fnci, nullptr, &f.in_flight) != VK_SUCCESS) {
+      err = "failed to create frame fence";
       return false;
     }
 
@@ -951,22 +1062,41 @@ bool VkRenderer::create_core_resources(VkFormat target_format, VkImageLayout fin
 
 bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string& err) {
   VkSurfaceCapabilitiesKHR caps{};
-  vk_.get_physical_device_surface_capabilities_khr(physical_device_, surface_, &caps);
+  if (vk_.get_physical_device_surface_capabilities_khr(physical_device_, surface_, &caps) != VK_SUCCESS) {
+    err = "failed to query Vulkan surface capabilities";
+    return false;
+  }
 
   std::uint32_t fmt_count = 0;
-  vk_.get_physical_device_surface_formats_khr(physical_device_, surface_, &fmt_count, nullptr);
-  std::vector<VkSurfaceFormatKHR> formats(fmt_count);
-  vk_.get_physical_device_surface_formats_khr(physical_device_, surface_, &fmt_count, formats.data());
-  if (formats.empty()) {
+  if (vk_.get_physical_device_surface_formats_khr(physical_device_, surface_, &fmt_count, nullptr) != VK_SUCCESS ||
+      fmt_count == 0U) {
     err = "no Vulkan surface formats available";
+    return false;
+  }
+  std::vector<VkSurfaceFormatKHR> formats(fmt_count);
+  if (vk_.get_physical_device_surface_formats_khr(physical_device_, surface_, &fmt_count, formats.data()) !=
+      VK_SUCCESS) {
+    err = "failed to enumerate Vulkan surface formats";
     return false;
   }
 
   VkSurfaceFormatKHR chosen = formats[0];
-  for (const auto& f : formats) {
-    if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) {
-      chosen = f;
-      break;
+  bool pinned_existing = false;
+  if (render_pass_ != VK_NULL_HANDLE) {
+    for (const auto& f : formats) {
+      if (f.format == color_format_) {
+        chosen = f;
+        pinned_existing = true;
+        break;
+      }
+    }
+  }
+  if (!pinned_existing) {
+    for (const auto& f : formats) {
+      if (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) {
+        chosen = f;
+        break;
+      }
     }
   }
 
@@ -1008,6 +1138,9 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
       chosen_alpha_mode = CompositeAlphaMode::pre_multiplied;
     }
   }
+
+  const bool alpha_changed = (render_pass_ != VK_NULL_HANDLE && chosen_alpha_mode != alpha_mode_);
+  const bool format_changed = (render_pass_ != VK_NULL_HANDLE && chosen.format != color_format_);
   alpha_mode_ = chosen_alpha_mode;
 
   destroy_swapchain_attachments();
@@ -1042,12 +1175,23 @@ bool VkRenderer::create_swapchain(std::uint32_t w, std::uint32_t h, std::string&
   swapchain_ = new_swapchain;
 
   std::uint32_t sc_count = 0;
-  vk_.get_swapchain_images_khr(device_, swapchain_, &sc_count, nullptr);
+  if (vk_.get_swapchain_images_khr(device_, swapchain_, &sc_count, nullptr) != VK_SUCCESS || sc_count == 0U) {
+    err = "failed to query swapchain images";
+    return false;
+  }
   swapchain_images_.resize(sc_count);
-  vk_.get_swapchain_images_khr(device_, swapchain_, &sc_count, swapchain_images_.data());
+  if (vk_.get_swapchain_images_khr(device_, swapchain_, &sc_count, swapchain_images_.data()) != VK_SUCCESS) {
+    err = "failed to retrieve swapchain images";
+    return false;
+  }
 
   if (render_pass_ == VK_NULL_HANDLE) {
     if (!create_core_resources(chosen.format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, err)) {
+      return false;
+    }
+  } else if (format_changed || alpha_changed) {
+    destroy_render_pass_and_pipelines();
+    if (!create_render_pass_and_pipelines(chosen.format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, err)) {
       return false;
     }
   }
@@ -1097,21 +1241,27 @@ void VkRenderer::destroy_swapchain_attachments() {
   if (device_ == VK_NULL_HANDLE) {
     return;
   }
-  for (auto sem : present_semaphores_) {
-    if (sem != VK_NULL_HANDLE) {
-      vk_.destroy_semaphore(device_, sem, nullptr);
+  if (vk_.destroy_semaphore != nullptr) {
+    for (auto sem : present_semaphores_) {
+      if (sem != VK_NULL_HANDLE) {
+        vk_.destroy_semaphore(device_, sem, nullptr);
+      }
     }
   }
   present_semaphores_.clear();
-  for (auto fb : framebuffers_) {
-    if (fb != VK_NULL_HANDLE) {
-      vk_.destroy_framebuffer(device_, fb, nullptr);
+  if (vk_.destroy_framebuffer != nullptr) {
+    for (auto fb : framebuffers_) {
+      if (fb != VK_NULL_HANDLE) {
+        vk_.destroy_framebuffer(device_, fb, nullptr);
+      }
     }
   }
   framebuffers_.clear();
-  for (auto iv : swapchain_views_) {
-    if (iv != VK_NULL_HANDLE) {
-      vk_.destroy_image_view(device_, iv, nullptr);
+  if (vk_.destroy_image_view != nullptr) {
+    for (auto iv : swapchain_views_) {
+      if (iv != VK_NULL_HANDLE) {
+        vk_.destroy_image_view(device_, iv, nullptr);
+      }
     }
   }
   swapchain_views_.clear();
@@ -1123,17 +1273,23 @@ void VkRenderer::destroy_swapchain() {
     return;
   }
   destroy_swapchain_attachments();
-  if (swapchain_ != VK_NULL_HANDLE) {
+  if (swapchain_ != VK_NULL_HANDLE && vk_.destroy_swapchain_khr != nullptr) {
     vk_.destroy_swapchain_khr(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
   }
 }
 
 bool VkRenderer::recreate_swapchain(std::uint32_t w, std::uint32_t h) {
-  if (offscreen_ || device_ == VK_NULL_HANDLE || w == 0U || h == 0U) {
+  if (offscreen_ || device_ == VK_NULL_HANDLE || device_lost_ || w == 0U || h == 0U) {
     return false;
   }
-  vk_.device_wait_idle(device_);
+  if (vk_.device_wait_idle(device_) != VK_SUCCESS) {
+    device_lost_ = true;
+    return false;
+  }
+  if (!recreate_pending_semaphores()) {
+    return false;
+  }
   std::string err;
   return create_swapchain(w, h, err);
 }
@@ -1216,32 +1372,29 @@ bool VkRenderer::create_offscreen_target(std::uint32_t w, std::uint32_t h, std::
   return true;
 }
 
-bool VkRenderer::init_window(SDL_Window* window,
+bool VkRenderer::init_window(WindowSurfaceHooks hooks,
                              bool enable_validation,
                              std::string& error_out,
                              bool enable_transparency) {
   offscreen_ = false;
-  window_ = window;
+  device_lost_ = false;
+  surface_hooks_ = std::move(hooks);
   window_transparency_requested_ = enable_transparency;
 
-  auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-  if (!load_global_api(gipa, error_out)) {
+  if (!load_global_api(surface_hooks_.get_instance_proc_addr, error_out)) {
     return false;
   }
-
-  Uint32 ext_count = 0;
-  const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&ext_count);
-  if (sdl_exts == nullptr || ext_count == 0) {
-    error_out = std::format("SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
+  if (surface_hooks_.instance_extensions.empty() || !surface_hooks_.create_surface) {
+    error_out = "incomplete window surface hooks";
     return false;
   }
-  std::vector<const char*> exts(sdl_exts, sdl_exts + ext_count);
-  if (!create_instance(exts, enable_validation, error_out)) {
+  if (!create_instance(surface_hooks_.instance_extensions, enable_validation, error_out)) {
     return false;
   }
-
-  if (!SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_)) {
-    error_out = std::format("SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
+  if (!surface_hooks_.create_surface(instance_, surface_, error_out) || surface_ == VK_NULL_HANDLE) {
+    if (error_out.empty()) {
+      error_out = "failed to create Vulkan window surface";
+    }
     return false;
   }
 
@@ -1251,11 +1404,9 @@ bool VkRenderer::init_window(SDL_Window* window,
     return false;
   }
 
-  int pw = 1280;
-  int ph = 820;
-  SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-  const auto w = static_cast<std::uint32_t>(std::max(pw, 1));
-  const auto h = static_cast<std::uint32_t>(std::max(ph, 1));
+  const VkExtent2D init_ext = query_window_pixel_extent();
+  const std::uint32_t w = std::max(init_ext.width, 1U);
+  const std::uint32_t h = std::max(init_ext.height, 1U);
 
   std::string last_err;
   for (const DeviceCandidate& cand : candidates) {
@@ -1275,6 +1426,7 @@ bool VkRenderer::init_offscreen(std::uint32_t width,
                                 bool enable_validation,
                                 std::string& error_out) {
   offscreen_ = true;
+  device_lost_ = false;
   dl_vulkan_ = ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
   if (dl_vulkan_ == nullptr) {
     dl_vulkan_ = ::dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -1308,34 +1460,52 @@ bool VkRenderer::init_offscreen(std::uint32_t width,
   return false;
 }
 
-bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas) {
-  if (!atlas.dirty() && atlas_initialized_) {
+bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, const AtlasUploadView& atlas, bool& did_upload) {
+  did_upload = false;
+  if (!atlas.dirty && atlas_initialized_) {
     return true;
   }
-  if (f.atlas_staging_mapped == nullptr || f.atlas_staging_buf == VK_NULL_HANDLE) {
+  if (f.atlas_staging_mapped == nullptr || f.atlas_staging_buf == VK_NULL_HANDLE || atlas_width_ == 0U ||
+      atlas_height_ == 0U || atlas.width == 0U) {
     return false;
   }
-  const auto& px = atlas.pixels();
-  const std::uint32_t y0 = atlas_initialized_ ? std::min(atlas.dirty_row_start(), atlas_height_) : 0U;
-  const std::uint32_t y1 = atlas_initialized_ ? std::min(atlas.dirty_row_end(), atlas_height_) : atlas_height_;
-  if (atlas_initialized_ && y1 <= y0) {
-    atlas.clear_dirty();
+
+  const std::uint32_t src_rows_total = static_cast<std::uint32_t>(atlas.pixels.size() / atlas.width);
+  const std::uint32_t max_rows = std::min({atlas_height_, atlas.height, src_rows_total});
+  const std::uint32_t y0 = atlas_initialized_ ? std::min(atlas.dirty_row_start, max_rows) : 0U;
+  const std::uint32_t y1 = atlas_initialized_ ? std::min(atlas.dirty_row_end, max_rows) : max_rows;
+  if (y1 <= y0) {
+    did_upload = atlas_initialized_;
     return true;
   }
 
-  const std::size_t row_offset = static_cast<std::size_t>(y0) * static_cast<std::size_t>(atlas_width_);
-  const std::size_t row_bytes = static_cast<std::size_t>(y1 - y0) * static_cast<std::size_t>(atlas_width_);
-  const std::size_t avail_src = row_offset < px.size() ? (px.size() - row_offset) : 0U;
-  const std::size_t avail_dst = row_offset < static_cast<std::size_t>(atlas_staging_bytes_)
-                                    ? (static_cast<std::size_t>(atlas_staging_bytes_) - row_offset)
-                                    : 0U;
-  const std::size_t copy_bytes = std::min({row_bytes, avail_src, avail_dst});
-  if (copy_bytes == 0U) {
-    atlas.clear_dirty();
+  const std::size_t dst_row_offset = static_cast<std::size_t>(y0) * static_cast<std::size_t>(atlas_width_);
+  const std::size_t avail_dst_bytes = dst_row_offset < static_cast<std::size_t>(atlas_staging_bytes_)
+                                          ? (static_cast<std::size_t>(atlas_staging_bytes_) - dst_row_offset)
+                                          : 0U;
+  const std::uint32_t max_dst_rows = static_cast<std::uint32_t>(avail_dst_bytes / atlas_width_);
+  const std::uint32_t copy_rows = std::min(y1 - y0, max_dst_rows);
+  if (copy_rows == 0U) {
     return true;
   }
-  // Safe without vkQueueWaitIdle: caller waited on f.in_flight fence, and the image barrier chains GPU order.
-  std::memcpy(static_cast<std::uint8_t*>(f.atlas_staging_mapped) + row_offset, px.data() + row_offset, copy_bytes);
+
+  // Precondition: caller waited on f.in_flight; image barrier below orders transfer before fragment sampling.
+  auto* dst_base = static_cast<std::uint8_t*>(f.atlas_staging_mapped) + dst_row_offset;
+  if (atlas.width == atlas_width_) {
+    const std::size_t copy_bytes = static_cast<std::size_t>(copy_rows) * static_cast<std::size_t>(atlas_width_);
+    std::memcpy(dst_base, atlas.pixels.data() + dst_row_offset, copy_bytes);
+  } else {
+    const std::size_t row_copy = std::min(atlas.width, atlas_width_);
+    for (std::uint32_t r = 0U; r < copy_rows; ++r) {
+      const std::uint8_t* src_row =
+          atlas.pixels.data() + static_cast<std::size_t>(y0 + r) * static_cast<std::size_t>(atlas.width);
+      std::uint8_t* dst_row = dst_base + static_cast<std::size_t>(r) * static_cast<std::size_t>(atlas_width_);
+      std::memcpy(dst_row, src_row, row_copy);
+      if (row_copy < atlas_width_) {
+        std::memset(dst_row + row_copy, 0, atlas_width_ - row_copy);
+      }
+    }
+  }
 
   VkImageMemoryBarrier to_dst{};
   to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1361,11 +1531,16 @@ bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas) {
                            &to_dst);
 
   VkBufferImageCopy region{};
-  region.bufferOffset = static_cast<VkDeviceSize>(row_offset);
+  region.bufferOffset = static_cast<VkDeviceSize>(dst_row_offset);
   region.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   region.imageOffset = VkOffset3D{0, static_cast<std::int32_t>(y0), 0};
-  region.imageExtent = VkExtent3D{atlas_width_, y1 - y0, 1U};
-  vk_.cmd_copy_buffer_to_image(f.cmd, f.atlas_staging_buf, atlas_image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  region.imageExtent = VkExtent3D{atlas_width_, copy_rows, 1U};
+  vk_.cmd_copy_buffer_to_image(f.cmd,
+                               f.atlas_staging_buf,
+                               atlas_image_,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               1,
+                               &region);
 
   VkImageMemoryBarrier to_read{};
   to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -1389,115 +1564,33 @@ bool VkRenderer::upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas) {
                            1,
                            &to_read);
 
-  atlas.clear_dirty();
-  atlas_initialized_ = true;
+  did_upload = true;
   return true;
 }
 
-void VkRenderer::on_resize(std::uint32_t width, std::uint32_t height) {
-  if (width > 0U && height > 0U &&
-      (swapchain_ == VK_NULL_HANDLE || width != extent_.width || height != extent_.height)) {
-    swapchain_dirty_ = true;
-  }
-}
-
-bool VkRenderer::sync_swapchain(std::uint32_t width, std::uint32_t height) {
-  if (offscreen_ || device_ == VK_NULL_HANDLE || width == 0U || height == 0U) {
-    return false;
-  }
-  if (!swapchain_dirty_ && swapchain_ != VK_NULL_HANDLE && width == extent_.width && height == extent_.height) {
-    return true;
-  }
-  return recreate_swapchain(width, height);
-}
-
-VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color) {
-  if (offscreen_ || device_ == VK_NULL_HANDLE) {
-    return PresentStatus::error;
-  }
-  if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE) {
-    int pw = 0;
-    int ph = 0;
-    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-    if (pw <= 0 || ph <= 0) {
-      return PresentStatus::skipped;
-    }
-    if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
-      return PresentStatus::error;
-    }
-    return PresentStatus::resized;
-  }
-
-  auto& f = frames_[frame_index_];
-  vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
-
-  if (!ensure_atlas_resources(atlas)) {
-    return PresentStatus::error;
-  }
-
-  std::uint32_t img_index = 0;
-  VkResult acq = vk_.acquire_next_image_khr(device_,
-                                            swapchain_,
-                                            std::numeric_limits<std::uint64_t>::max(),
-                                            f.image_available,
-                                            VK_NULL_HANDLE,
-                                            &img_index);
-  if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-    int pw = 0;
-    int ph = 0;
-    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-    if (pw <= 0 || ph <= 0) {
-      return PresentStatus::skipped;
-    }
-    if (!recreate_swapchain(static_cast<std::uint32_t>(pw), static_cast<std::uint32_t>(ph))) {
-      return PresentStatus::error;
-    }
-    // Never submit a DrawList laid out for the previous swapchain size into the new extent.
-    return PresentStatus::resized;
-  }
-  if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
-    swapchain_dirty_ = true;
-    return PresentStatus::skipped;
-  }
-
-  const auto& insts = dl.instances();
-  const auto count = static_cast<std::uint32_t>(insts.size());
-  if (count > 0 && !ensure_instance_capacity(f, count)) {
-    return PresentStatus::error;
-  }
-
-  vk_.reset_fences(device_, 1, &f.in_flight);
-  vk_.reset_command_buffer(f.cmd, 0);
-
-  if (count > 0) {
-    std::memcpy(f.instance_mapped, insts.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
-  }
-
-  VkCommandBufferBeginInfo bi{};
-  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vk_.begin_command_buffer(f.cmd, &bi);
-
-  upload_atlas_if_dirty(f, atlas);
-
+void VkRenderer::record_ui_pass(const FrameSync& f,
+                                VkFramebuffer framebuffer,
+                                const FrameView& frame,
+                                std::uint32_t count,
+                                bool apply_srgb_clear) {
   VkClearValue clear{};
-  clear.color.float32[0] = target_is_srgb_ ? srgb_to_linear_channel(clear_color.r) : clear_color.r;
-  clear.color.float32[1] = target_is_srgb_ ? srgb_to_linear_channel(clear_color.g) : clear_color.g;
-  clear.color.float32[2] = target_is_srgb_ ? srgb_to_linear_channel(clear_color.b) : clear_color.b;
+  clear.color.float32[0] = apply_srgb_clear ? srgb_to_linear_channel(frame.clear_rgba[0]) : frame.clear_rgba[0];
+  clear.color.float32[1] = apply_srgb_clear ? srgb_to_linear_channel(frame.clear_rgba[1]) : frame.clear_rgba[1];
+  clear.color.float32[2] = apply_srgb_clear ? srgb_to_linear_channel(frame.clear_rgba[2]) : frame.clear_rgba[2];
   clear.color.float32[3] = 1.0F;
 
   VkRenderPassBeginInfo rpbi{};
   rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
   rpbi.renderPass = render_pass_;
-  rpbi.framebuffer = framebuffers_[img_index];
+  rpbi.framebuffer = framebuffer;
   rpbi.renderArea = VkRect2D{{0, 0}, extent_};
   rpbi.clearValueCount = 1;
   rpbi.pClearValues = &clear;
 
   vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-  const float corner_r_px = dl.window_corner_radius_px();
+  const float corner_r_px = frame.window_corner_radius_px;
   const bool apply_corner_mask = (corner_r_px > 0.5F && mask_pipeline_ != VK_NULL_HANDLE);
-  if (count > 0 || apply_corner_mask) {
+  if (count > 0U || apply_corner_mask) {
     const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
     const VkRect2D sc{{0, 0}, extent_};
     vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
@@ -1510,13 +1603,14 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
                                  &f.desc_set,
                                  0,
                                  nullptr);
-    if (count > 0) {
+    const float srgb_flag = apply_srgb_clear ? 1.0F : 0.0F;
+    if (count > 0U) {
       vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
       const PushConstants pc{
           static_cast<float>(extent_.width),
           static_cast<float>(extent_.height),
-          target_is_srgb_ ? 1.0F : 0.0F,
-          dl.dpr(),
+          srgb_flag,
+          frame.dpr,
           0.0F,
           0.0F,
           0.0F,
@@ -1535,8 +1629,8 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
       const PushConstants mask_pc{
           static_cast<float>(extent_.width),
           static_cast<float>(extent_.height),
-          target_is_srgb_ ? 1.0F : 0.0F,
-          dl.dpr(),
+          srgb_flag,
+          frame.dpr,
           corner_r_px,
           1.0F,
           0.0F,
@@ -1552,7 +1646,128 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
     }
   }
   vk_.cmd_end_render_pass(f.cmd);
-  vk_.end_command_buffer(f.cmd);
+}
+
+void VkRenderer::on_resize(std::uint32_t width, std::uint32_t height) {
+  if (width > 0U && height > 0U &&
+      (swapchain_ == VK_NULL_HANDLE || width != extent_.width || height != extent_.height)) {
+    swapchain_dirty_ = true;
+  }
+}
+
+bool VkRenderer::sync_swapchain(std::uint32_t width, std::uint32_t height) {
+  if (offscreen_ || device_ == VK_NULL_HANDLE || device_lost_ || width == 0U || height == 0U) {
+    return false;
+  }
+  if (!swapchain_dirty_ && swapchain_ != VK_NULL_HANDLE && width == extent_.width && height == extent_.height) {
+    return true;
+  }
+  return recreate_swapchain(width, height);
+}
+
+VkRenderer::PresentStatus
+VkRenderer::render_frame(const FrameView& frame, const AtlasUploadView& atlas, bool* atlas_uploaded_out) {
+  if (atlas_uploaded_out != nullptr) {
+    *atlas_uploaded_out = false;
+  }
+  if (offscreen_ || device_ == VK_NULL_HANDLE || device_lost_) {
+    return PresentStatus::error;
+  }
+  if (swapchain_dirty_ || swapchain_ == VK_NULL_HANDLE) {
+    const VkExtent2D ext = query_window_pixel_extent();
+    if (ext.width == 0U || ext.height == 0U) {
+      return PresentStatus::skipped;
+    }
+    if (!recreate_swapchain(ext.width, ext.height)) {
+      return PresentStatus::error;
+    }
+    return PresentStatus::resized;
+  }
+
+  auto& f = frames_[frame_index_];
+  const VkResult wait_res =
+      vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+  if (wait_res != VK_SUCCESS) {
+    if (wait_res == VK_ERROR_DEVICE_LOST) {
+      device_lost_ = true;
+    }
+    return PresentStatus::error;
+  }
+
+  if (!ensure_atlas_resources(atlas)) {
+    return PresentStatus::error;
+  }
+
+  // Grow instance SSBO before acquiring a swapchain image so OOM never leaves an acquired image/semaphore pending.
+  const auto count = static_cast<std::uint32_t>(frame.instances.size());
+  if (count > 0U && !ensure_instance_capacity(f, count)) {
+    return PresentStatus::error;
+  }
+
+  std::uint32_t img_index = 0;
+  const VkResult acq = vk_.acquire_next_image_khr(device_,
+                                                  swapchain_,
+                                                  std::numeric_limits<std::uint64_t>::max(),
+                                                  f.image_available,
+                                                  VK_NULL_HANDLE,
+                                                  &img_index);
+  if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+    const VkExtent2D ext = query_window_pixel_extent();
+    if (ext.width == 0U || ext.height == 0U) {
+      return PresentStatus::skipped;
+    }
+    if (!recreate_swapchain(ext.width, ext.height)) {
+      return PresentStatus::error;
+    }
+    // Never submit a FrameView laid out for the previous swapchain size into the new extent.
+    return PresentStatus::resized;
+  }
+  if (acq == VK_ERROR_DEVICE_LOST) {
+    device_lost_ = true;
+    return PresentStatus::error;
+  }
+  if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+    swapchain_dirty_ = true;
+    return PresentStatus::skipped;
+  }
+  f.acquire_sem_pending = true;
+
+  if (count > 0U) {
+    std::memcpy(f.instance_mapped, frame.instances.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
+  }
+
+  if (vk_.reset_command_buffer(f.cmd, 0) != VK_SUCCESS) {
+    swapchain_dirty_ = true;
+    return PresentStatus::error;
+  }
+
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (vk_.begin_command_buffer(f.cmd, &bi) != VK_SUCCESS) {
+    swapchain_dirty_ = true;
+    return PresentStatus::error;
+  }
+
+  bool did_upload = false;
+  if (!upload_atlas_if_dirty(f, atlas, did_upload)) {
+    static_cast<void>(vk_.end_command_buffer(f.cmd));
+    swapchain_dirty_ = true;
+    return PresentStatus::error;
+  }
+
+  record_ui_pass(f, framebuffers_[img_index], frame, count, target_is_srgb_);
+
+  if (vk_.end_command_buffer(f.cmd) != VK_SUCCESS) {
+    swapchain_dirty_ = true;
+    return PresentStatus::error;
+  }
+
+  // Reset fence immediately before queue_submit so earlier failures never leave f.in_flight unsignaled.
+  if (vk_.reset_fences(device_, 1, &f.in_flight) != VK_SUCCESS) {
+    swapchain_dirty_ = true;
+    return PresentStatus::error;
+  }
 
   VkSemaphore present_sem = present_semaphores_[img_index];
   const VkFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1565,8 +1780,23 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
   si.pCommandBuffers = &f.cmd;
   si.signalSemaphoreCount = 1;
   si.pSignalSemaphores = &present_sem;
-  if (vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight) != VK_SUCCESS) {
+  const VkResult sub_res = vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight);
+  if (sub_res != VK_SUCCESS) {
+    if (sub_res == VK_ERROR_DEVICE_LOST) {
+      device_lost_ = true;
+    } else {
+      static_cast<void>(recreate_signaled_fence(f));
+      swapchain_dirty_ = true;
+    }
     return PresentStatus::error;
+  }
+  f.acquire_sem_pending = false;
+
+  if (did_upload) {
+    atlas_initialized_ = true;
+    if (atlas_uploaded_out != nullptr) {
+      *atlas_uploaded_out = true;
+    }
   }
 
   VkPresentInfoKHR pi{};
@@ -1577,150 +1807,130 @@ VkRenderer::PresentStatus VkRenderer::render_frame(const DrawList& dl, FontAtlas
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &img_index;
   const VkResult pres = vk_.queue_present_khr(graphics_queue_, &pi);
+  if (pres == VK_ERROR_DEVICE_LOST) {
+    device_lost_ = true;
+    return PresentStatus::error;
+  }
   if (pres == VK_ERROR_OUT_OF_DATE_KHR) {
     swapchain_dirty_ = true;
   } else if (pres == VK_SUBOPTIMAL_KHR) {
-    int pw = 0;
-    int ph = 0;
-    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-    if (pw > 0 && ph > 0 &&
-        (static_cast<std::uint32_t>(pw) != extent_.width || static_cast<std::uint32_t>(ph) != extent_.height)) {
+    const VkExtent2D ext = query_window_pixel_extent();
+    if (ext.width > 0U && ext.height > 0U && (ext.width != extent_.width || ext.height != extent_.height)) {
       swapchain_dirty_ = true;
     }
   }
 
-  frame_index_ = (frame_index_ + 1U) % kFramesInFlight;
+  frame_index_ = (frame_index_ + 1U) % active_frame_count();
   return PresentStatus::ok;
 }
 
-bool VkRenderer::render_offscreen_png(const DrawList& dl,
-                                      FontAtlas& atlas,
-                                      Color clear_color,
+bool VkRenderer::render_offscreen_png(const FrameView& frame,
+                                      const AtlasUploadView& atlas,
                                       const std::string& png_path,
-                                      std::string& error_out) {
-  if (!offscreen_ || device_ == VK_NULL_HANDLE) {
+                                      std::string& error_out,
+                                      bool* atlas_uploaded_out) {
+  if (atlas_uploaded_out != nullptr) {
+    *atlas_uploaded_out = false;
+  }
+  if (!offscreen_ || device_ == VK_NULL_HANDLE || device_lost_) {
     error_out = "renderer is not initialized in offscreen mode";
     return false;
   }
 
   auto& f = frames_[0];
-  vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+  const VkResult wait_res =
+      vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+  if (wait_res != VK_SUCCESS) {
+    if (wait_res == VK_ERROR_DEVICE_LOST) {
+      device_lost_ = true;
+    }
+    error_out = "vkWaitForFences failed before offscreen render";
+    return false;
+  }
 
   if (!ensure_atlas_resources(atlas)) {
     error_out = "failed to prepare GPU glyph atlas resources";
     return false;
   }
 
-  const auto& insts = dl.instances();
-  const auto count = static_cast<std::uint32_t>(insts.size());
-  if (count > 0 && !ensure_instance_capacity(f, count)) {
+  const auto count = static_cast<std::uint32_t>(frame.instances.size());
+  if (count > 0U && !ensure_instance_capacity(f, count)) {
     error_out = "failed to resize instance SSBO";
     return false;
   }
 
-  vk_.reset_fences(device_, 1, &f.in_flight);
-  vk_.reset_command_buffer(f.cmd, 0);
+  if (count > 0U) {
+    std::memcpy(f.instance_mapped, frame.instances.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
+  }
 
-  if (count > 0) {
-    std::memcpy(f.instance_mapped, insts.data(), static_cast<std::size_t>(count) * sizeof(UiInstance));
+  if (vk_.reset_command_buffer(f.cmd, 0) != VK_SUCCESS) {
+    error_out = "vkResetCommandBuffer failed in offscreen render";
+    return false;
   }
 
   VkCommandBufferBeginInfo bi{};
   bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  vk_.begin_command_buffer(f.cmd, &bi);
-
-  upload_atlas_if_dirty(f, atlas);
-
-  VkClearValue clear{};
-  clear.color.float32[0] = clear_color.r;
-  clear.color.float32[1] = clear_color.g;
-  clear.color.float32[2] = clear_color.b;
-  clear.color.float32[3] = 1.0F;
-
-  VkRenderPassBeginInfo rpbi{};
-  rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-  rpbi.renderPass = render_pass_;
-  rpbi.framebuffer = offscreen_fb_;
-  rpbi.renderArea = VkRect2D{{0, 0}, extent_};
-  rpbi.clearValueCount = 1;
-  rpbi.pClearValues = &clear;
-
-  vk_.cmd_begin_render_pass(f.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-  const float corner_r_px = dl.window_corner_radius_px();
-  const bool apply_corner_mask = (corner_r_px > 0.5F && mask_pipeline_ != VK_NULL_HANDLE);
-  if (count > 0 || apply_corner_mask) {
-    const VkViewport vp{0.0F, 0.0F, static_cast<float>(extent_.width), static_cast<float>(extent_.height), 0.0F, 1.0F};
-    const VkRect2D sc{{0, 0}, extent_};
-    vk_.cmd_set_viewport(f.cmd, 0, 1, &vp);
-    vk_.cmd_set_scissor(f.cmd, 0, 1, &sc);
-    vk_.cmd_bind_descriptor_sets(f.cmd,
-                                 VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                 pipeline_layout_,
-                                 0,
-                                 1,
-                                 &f.desc_set,
-                                 0,
-                                 nullptr);
-    if (count > 0) {
-      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-      const PushConstants pc{
-          static_cast<float>(extent_.width),
-          static_cast<float>(extent_.height),
-          0.0F,
-          dl.dpr(),
-          0.0F,
-          0.0F,
-          0.0F,
-          0.0F,
-      };
-      vk_.cmd_push_constants(f.cmd,
-                             pipeline_layout_,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                             0,
-                             sizeof(pc),
-                             &pc);
-      vk_.cmd_draw(f.cmd, 6U, count, 0U, 0U);
-    }
-    if (apply_corner_mask) {
-      vk_.cmd_bind_pipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mask_pipeline_);
-      const PushConstants mask_pc{
-          static_cast<float>(extent_.width),
-          static_cast<float>(extent_.height),
-          0.0F,
-          dl.dpr(),
-          corner_r_px,
-          1.0F,
-          0.0F,
-          0.0F,
-      };
-      vk_.cmd_push_constants(f.cmd,
-                             pipeline_layout_,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                             0,
-                             sizeof(mask_pc),
-                             &mask_pc);
-      vk_.cmd_draw(f.cmd, 6U, 1U, 0U, 0U);
-    }
+  if (vk_.begin_command_buffer(f.cmd, &bi) != VK_SUCCESS) {
+    error_out = "vkBeginCommandBuffer failed in offscreen render";
+    return false;
   }
-  vk_.cmd_end_render_pass(f.cmd);
+
+  bool did_upload = false;
+  if (!upload_atlas_if_dirty(f, atlas, did_upload)) {
+    static_cast<void>(vk_.end_command_buffer(f.cmd));
+    error_out = "failed to record glyph atlas upload in offscreen render";
+    return false;
+  }
+
+  record_ui_pass(f, offscreen_fb_, frame, count, false);
 
   VkBufferImageCopy copy{};
   copy.imageSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
   copy.imageExtent = VkExtent3D{extent_.width, extent_.height, 1U};
   vk_.cmd_copy_image_to_buffer(f.cmd, offscreen_image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_buf_, 1, &copy);
 
-  vk_.end_command_buffer(f.cmd);
+  if (vk_.end_command_buffer(f.cmd) != VK_SUCCESS) {
+    error_out = "vkEndCommandBuffer failed in offscreen render";
+    return false;
+  }
+
+  if (vk_.reset_fences(device_, 1, &f.in_flight) != VK_SUCCESS) {
+    error_out = "vkResetFences failed in offscreen render";
+    return false;
+  }
 
   VkSubmitInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   si.commandBufferCount = 1;
   si.pCommandBuffers = &f.cmd;
-  if (vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight) != VK_SUCCESS) {
+  const VkResult sub_res = vk_.queue_submit(graphics_queue_, 1, &si, f.in_flight);
+  if (sub_res != VK_SUCCESS) {
+    if (sub_res == VK_ERROR_DEVICE_LOST) {
+      device_lost_ = true;
+    } else {
+      static_cast<void>(recreate_signaled_fence(f));
+    }
     error_out = "vkQueueSubmit failed in offscreen render";
     return false;
   }
-  vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+
+  if (did_upload) {
+    atlas_initialized_ = true;
+    if (atlas_uploaded_out != nullptr) {
+      *atlas_uploaded_out = true;
+    }
+  }
+
+  const VkResult done_res =
+      vk_.wait_for_fences(device_, 1, &f.in_flight, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+  if (done_res != VK_SUCCESS) {
+    if (done_res == VK_ERROR_DEVICE_LOST) {
+      device_lost_ = true;
+    }
+    error_out = "vkWaitForFences failed after offscreen render";
+    return false;
+  }
 
   void* mapped = nullptr;
   const VkDeviceSize bytes = static_cast<VkDeviceSize>(extent_.width) * extent_.height * 4ULL;
@@ -1737,112 +1947,105 @@ bool VkRenderer::render_offscreen_png(const DrawList& dl,
 void VkRenderer::destroy_device_resources() {
   if (device_ != VK_NULL_HANDLE) {
     if (vk_.device_wait_idle != nullptr) {
-      vk_.device_wait_idle(device_);
+      static_cast<void>(vk_.device_wait_idle(device_));
     }
     destroy_swapchain();
 
     for (auto& f : frames_) {
-      if (f.instance_mapped != nullptr && f.instance_mem != VK_NULL_HANDLE) {
+      if (f.instance_mapped != nullptr && f.instance_mem != VK_NULL_HANDLE && vk_.unmap_memory != nullptr) {
         vk_.unmap_memory(device_, f.instance_mem);
         f.instance_mapped = nullptr;
       }
-      if (f.instance_buf != VK_NULL_HANDLE) {
+      if (f.instance_buf != VK_NULL_HANDLE && vk_.destroy_buffer != nullptr) {
         vk_.destroy_buffer(device_, f.instance_buf, nullptr);
         f.instance_buf = VK_NULL_HANDLE;
       }
-      if (f.instance_mem != VK_NULL_HANDLE) {
+      if (f.instance_mem != VK_NULL_HANDLE && vk_.free_memory != nullptr) {
         vk_.free_memory(device_, f.instance_mem, nullptr);
         f.instance_mem = VK_NULL_HANDLE;
       }
       f.instance_capacity = 0U;
-      if (f.in_flight != VK_NULL_HANDLE) {
+      if (f.in_flight != VK_NULL_HANDLE && vk_.destroy_fence != nullptr) {
         vk_.destroy_fence(device_, f.in_flight, nullptr);
         f.in_flight = VK_NULL_HANDLE;
       }
-      if (f.image_available != VK_NULL_HANDLE) {
+      if (f.image_available != VK_NULL_HANDLE && vk_.destroy_semaphore != nullptr) {
         vk_.destroy_semaphore(device_, f.image_available, nullptr);
         f.image_available = VK_NULL_HANDLE;
       }
       f.cmd = VK_NULL_HANDLE;
       f.desc_set = VK_NULL_HANDLE;
+      f.acquire_sem_pending = false;
     }
 
     destroy_atlas_resources();
-    if (atlas_sampler_ != VK_NULL_HANDLE) {
+    if (atlas_sampler_ != VK_NULL_HANDLE && vk_.destroy_sampler != nullptr) {
       vk_.destroy_sampler(device_, atlas_sampler_, nullptr);
       atlas_sampler_ = VK_NULL_HANDLE;
     }
 
-    if (offscreen_fb_ != VK_NULL_HANDLE) {
+    if (offscreen_fb_ != VK_NULL_HANDLE && vk_.destroy_framebuffer != nullptr) {
       vk_.destroy_framebuffer(device_, offscreen_fb_, nullptr);
       offscreen_fb_ = VK_NULL_HANDLE;
     }
-    if (offscreen_view_ != VK_NULL_HANDLE) {
+    if (offscreen_view_ != VK_NULL_HANDLE && vk_.destroy_image_view != nullptr) {
       vk_.destroy_image_view(device_, offscreen_view_, nullptr);
       offscreen_view_ = VK_NULL_HANDLE;
     }
-    if (offscreen_image_ != VK_NULL_HANDLE) {
+    if (offscreen_image_ != VK_NULL_HANDLE && vk_.destroy_image != nullptr) {
       vk_.destroy_image(device_, offscreen_image_, nullptr);
       offscreen_image_ = VK_NULL_HANDLE;
     }
-    if (offscreen_mem_ != VK_NULL_HANDLE) {
+    if (offscreen_mem_ != VK_NULL_HANDLE && vk_.free_memory != nullptr) {
       vk_.free_memory(device_, offscreen_mem_, nullptr);
       offscreen_mem_ = VK_NULL_HANDLE;
     }
-    if (readback_buf_ != VK_NULL_HANDLE) {
+    if (readback_buf_ != VK_NULL_HANDLE && vk_.destroy_buffer != nullptr) {
       vk_.destroy_buffer(device_, readback_buf_, nullptr);
       readback_buf_ = VK_NULL_HANDLE;
     }
-    if (readback_mem_ != VK_NULL_HANDLE) {
+    if (readback_mem_ != VK_NULL_HANDLE && vk_.free_memory != nullptr) {
       vk_.free_memory(device_, readback_mem_, nullptr);
       readback_mem_ = VK_NULL_HANDLE;
     }
 
-    if (desc_pool_ != VK_NULL_HANDLE) {
+    if (desc_pool_ != VK_NULL_HANDLE && vk_.destroy_descriptor_pool != nullptr) {
       vk_.destroy_descriptor_pool(device_, desc_pool_, nullptr);
       desc_pool_ = VK_NULL_HANDLE;
     }
-    if (cmd_pool_ != VK_NULL_HANDLE) {
+    if (cmd_pool_ != VK_NULL_HANDLE && vk_.destroy_command_pool != nullptr) {
       vk_.destroy_command_pool(device_, cmd_pool_, nullptr);
       cmd_pool_ = VK_NULL_HANDLE;
     }
-    if (mask_pipeline_ != VK_NULL_HANDLE) {
-      vk_.destroy_pipeline(device_, mask_pipeline_, nullptr);
-      mask_pipeline_ = VK_NULL_HANDLE;
-    }
-    if (pipeline_ != VK_NULL_HANDLE) {
-      vk_.destroy_pipeline(device_, pipeline_, nullptr);
-      pipeline_ = VK_NULL_HANDLE;
-    }
-    if (pipeline_layout_ != VK_NULL_HANDLE) {
+    destroy_render_pass_and_pipelines();
+    if (pipeline_layout_ != VK_NULL_HANDLE && vk_.destroy_pipeline_layout != nullptr) {
       vk_.destroy_pipeline_layout(device_, pipeline_layout_, nullptr);
       pipeline_layout_ = VK_NULL_HANDLE;
     }
-    if (desc_layout_ != VK_NULL_HANDLE) {
+    if (desc_layout_ != VK_NULL_HANDLE && vk_.destroy_descriptor_set_layout != nullptr) {
       vk_.destroy_descriptor_set_layout(device_, desc_layout_, nullptr);
       desc_layout_ = VK_NULL_HANDLE;
     }
-    if (render_pass_ != VK_NULL_HANDLE) {
-      vk_.destroy_render_pass(device_, render_pass_, nullptr);
-      render_pass_ = VK_NULL_HANDLE;
-    }
 
-    vk_.destroy_device(device_, nullptr);
+    if (vk_.destroy_device != nullptr) {
+      vk_.destroy_device(device_, nullptr);
+    }
     device_ = VK_NULL_HANDLE;
   }
   physical_device_ = VK_NULL_HANDLE;
   graphics_queue_ = VK_NULL_HANDLE;
   atlas_initialized_ = false;
+  device_lost_ = false;
 }
 
 void VkRenderer::shutdown() {
   destroy_device_resources();
 
-  if (surface_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE) {
+  if (surface_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE && vk_.destroy_surface_khr != nullptr) {
     vk_.destroy_surface_khr(instance_, surface_, nullptr);
     surface_ = VK_NULL_HANDLE;
   }
-  if (instance_ != VK_NULL_HANDLE) {
+  if (instance_ != VK_NULL_HANDLE && vk_.destroy_instance != nullptr) {
     vk_.destroy_instance(instance_, nullptr);
     instance_ = VK_NULL_HANDLE;
   }
@@ -1850,6 +2053,7 @@ void VkRenderer::shutdown() {
     ::dlclose(dl_vulkan_);
     dl_vulkan_ = nullptr;
   }
+  surface_hooks_ = {};
 }
 
 }  // namespace orangutan::vkui

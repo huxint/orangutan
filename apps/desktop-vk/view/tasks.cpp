@@ -329,7 +329,7 @@ void render_tasks_view(UiCtx& ctx,
 
       // Clean quiet section header aligned with the unified left-pane axis (`Tasks` header & segmented control)
       const Rect grp_hdr{list_x, ly, list_vp.w, 28.0F};
-      const float grp_title_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+      const float grp_title_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                                card_x,
                                                                grp_hdr.y,
                                                                grp_hdr.h,
@@ -337,7 +337,7 @@ void render_tasks_view(UiCtx& ctx,
                                                                type::meta,
                                                                th.subtext,
                                                                FontStyle::semibold);
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      card_x + 6.0F + grp_title_w,
                                      grp_hdr.y,
                                      grp_hdr.h,
@@ -378,7 +378,7 @@ void render_tasks_view(UiCtx& ctx,
           const Color border = th.dark ? th.line : th.line_soft;
           ctx.dl.rect(draw_r, std::min(8.0F, draw_r.h * 0.5F), bg, border, 1.0F);
           const float tw = ctx.atlas.measure_text("Deny", type::label, FontStyle::medium);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          draw_r.x + (draw_r.w - tw) * 0.5F,
                                          draw_r.y,
                                          draw_r.h,
@@ -403,7 +403,7 @@ void render_tasks_view(UiCtx& ctx,
           const float deny_x = approve_x - 6.0F - deny_w;
           const float text_max_w = std::max(40.0F, deny_x - (ax + 18.0F) - 10.0F);
 
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          ax + 18.0F,
                                          appr_row.y,
                                          appr_row.h,
@@ -423,7 +423,7 @@ void render_tasks_view(UiCtx& ctx,
                       });
         } else {
           ctx.dl.circle(ax + 6.0F, appr_row.y + 18.0F, 3.2F, th.amber);
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          ax + 18.0F,
                                          appr_row.y + 8.0F,
                                          20.0F,
@@ -489,7 +489,7 @@ void render_tasks_view(UiCtx& ctx,
         if (!t.pr_tag.empty()) {
           const float pw = ctx.atlas.measure_text(t.pr_tag, type::meta, FontStyle::regular);
           pr_reserve = pw + 10.0F;
-          ctx.atlas.draw_text_centered_y(ctx.dl,
+          draw_text_centered_y(ctx.dl, ctx.atlas,
                                          cx + cw - pw,
                                          row.y + 8.0F,
                                          20.0F,
@@ -499,7 +499,7 @@ void render_tasks_view(UiCtx& ctx,
                                          FontStyle::regular);
         }
 
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        cx + 18.0F,
                                        row.y + 8.0F,
                                        20.0F,
@@ -519,7 +519,7 @@ void render_tasks_view(UiCtx& ctx,
         if (!short_time.empty()) {
           meta_line.append(std::format(" · {}", short_time));
         }
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        cx + 18.0F,
                                        row.y + 30.0F,
                                        17.0F,
@@ -548,7 +548,7 @@ void render_tasks_view(UiCtx& ctx,
     }
 
     if (!any_rendered && !snap.coding_threads.empty()) {
-      ctx.atlas.draw_text_ellipsis(ctx.dl,
+      draw_text_ellipsis(ctx.dl, ctx.atlas,
                                    card_x,
                                    ly + 24.0F,
                                    std::max(60.0F, card_w),
@@ -640,7 +640,7 @@ void render_tasks_view(UiCtx& ctx,
       const bool inline_actions = dw >= total_act_w + 72.0F;
 
       const std::string_view pr_eyebrow = sel.pr_tag.empty() ? std::string_view{sel.id} : std::string_view{sel.pr_tag};
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      dx,
                                      dy,
                                      kActH,
@@ -732,7 +732,7 @@ void render_tasks_view(UiCtx& ctx,
 
       // Crisp 18px Semibold Title
       const auto title_metrics =
-          ctx.atlas.draw_wrapped(ctx.dl, dx, dy, sel.title, type::heading, th.text, dw, FontStyle::semibold);
+          draw_wrapped(ctx.dl, ctx.atlas, dx, dy, sel.title, type::heading, th.text, dw, FontStyle::semibold);
       dy += title_metrics.height + 12.0F;
 
       if (!inline_actions && total_act_w > 0.0F) {
@@ -748,15 +748,14 @@ void render_tasks_view(UiCtx& ctx,
 
       auto draw_dot_sep = [&ctx, &th](float& cursor_x, float row_y) {
         const float dot_w = ctx.atlas.measure_text("·", type::label, FontStyle::regular);
-        ctx.atlas
-            .draw_text_centered_y(ctx.dl, cursor_x + 7.0F, row_y, kMetaRowH, "·", type::label, th.muted, FontStyle::regular);
+        draw_text_centered_y(ctx.dl, ctx.atlas, cursor_x + 7.0F, row_y, kMetaRowH, "·", type::label, th.muted, FontStyle::regular);
         cursor_x += dot_w + 14.0F;
       };
 
       // 18px mascot + assignee name
       draw_avatar_mascot(ctx, mx + 9.0F, my_row + kMetaRowH * 0.5F, 18.0F, assignee_app, CompanionMood::idle, false);
       mx += 24.0F;
-      const float assignee_w = ctx.atlas.draw_text_centered_y(ctx.dl,
+      const float assignee_w = draw_text_centered_y(ctx.dl, ctx.atlas,
                                                               mx,
                                                               my_row,
                                                               kMetaRowH,
@@ -790,7 +789,7 @@ void render_tasks_view(UiCtx& ctx,
         } else {
           draw_dot_sep(mx, my_row);
         }
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        mx,
                                        my_row,
                                        kMetaRowH,
@@ -813,7 +812,7 @@ void render_tasks_view(UiCtx& ctx,
       } else {
         draw_dot_sep(mx, my_row);
       }
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      mx,
                                      my_row,
                                      kMetaRowH,
@@ -848,7 +847,7 @@ void render_tasks_view(UiCtx& ctx,
 
       if (!sel.summary.empty()) {
         const auto sum_m = ctx.atlas.measure_wrapped(sel.summary, type::ui, std::max(40.0F, dw), FontStyle::regular);
-        ctx.atlas.draw_wrapped(ctx.dl, dx, my, sel.summary, type::ui, th.subtext, std::max(40.0F, dw));
+        draw_wrapped(ctx.dl, ctx.atlas, dx, my, sel.summary, type::ui, th.subtext, std::max(40.0F, dw));
         my += sum_m.height + 16.0F;
       }
 

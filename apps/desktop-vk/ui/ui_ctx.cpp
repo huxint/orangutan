@@ -7,102 +7,47 @@
 
 namespace orangutan::vkui {
 
-// ---------------------------------------------------------------------------
-// ScrollState
-// ---------------------------------------------------------------------------
-
-void ScrollState::set_bounds(float content_height, float viewport_height) noexcept {
-  const bool viewport_resized = (last_viewport_h > 0.5F && std::abs(viewport_height - last_viewport_h) > 0.5F);
-  last_viewport_h = viewport_height;
-  const float prev_max = max_y;
-  const float next_max = std::max(0.0F, content_height - viewport_height);
-  max_y = next_max;
-  if (pinned_to_bottom) {
-    target_y = max_y;
-    if ((prev_max <= 0.5F && scroll_y <= 0.5F) || max_y < scroll_y || viewport_resized) {
-      scroll_y = max_y;
-      velocity_y = 0.0F;
-    }
-  } else {
-    target_y = std::clamp(target_y, 0.0F, max_y);
-    const float clamped = std::clamp(scroll_y, 0.0F, max_y);
-    if (clamped != scroll_y) {
-      scroll_y = clamped;
-      velocity_y = 0.0F;
-    }
-  }
+void UiCtx::reset(float w, float h, float scale_dpr, float now_sec, float dt) noexcept {
+  logical_w = w;
+  logical_h = h;
+  dpr = scale_dpr;
+  time_sec = now_sec;
+  dt_sec = dt;
+  window_resizing = false;
+  wheel_consumed = false;
+  input_blocked = false;
+  desired_cursor = CursorKind::arrow;
+  frame_demand = FrameDemand::idle;
+  selection_hit_this_frame = false;
+  pending_tooltip.reset();
+  active_ime_rect.reset();
+  clip_stack.clear();
+  hits.clear();
+  context_menus.clear();
+  scroll_regions.clear();
 }
 
-void ScrollState::scroll_by(float delta_y) noexcept {
-  target_y = std::clamp(target_y + delta_y, 0.0F, max_y);
-  if (delta_y < -0.5F) {
-    pinned_to_bottom = false;
-  } else if (max_y > 0.5F && target_y >= max_y - 4.0F) {
-    pinned_to_bottom = true;
-  }
+void UiCtx::adopt_buffers(UiCtxBuffers& storage) noexcept {
+  clip_stack.swap(storage.clip_stack);
+  hits.swap(storage.hits);
+  context_menus.swap(storage.context_menus);
+  scroll_regions.swap(storage.scroll_regions);
+  clip_stack.clear();
+  hits.clear();
+  context_menus.clear();
+  scroll_regions.clear();
 }
 
-void ScrollState::scroll_to(float y, bool immediate) noexcept {
-  target_y = std::clamp(y, 0.0F, max_y);
-  if (immediate) {
-    scroll_y = target_y;
-    velocity_y = 0.0F;
-  }
-  pinned_to_bottom = (max_y > 0.5F && target_y >= max_y - 4.0F);
+void UiCtx::release_buffers(UiCtxBuffers& storage) noexcept {
+  clip_stack.clear();
+  hits.clear();
+  context_menus.clear();
+  scroll_regions.clear();
+  clip_stack.swap(storage.clip_stack);
+  hits.swap(storage.hits);
+  context_menus.swap(storage.context_menus);
+  scroll_regions.swap(storage.scroll_regions);
 }
-
-void ScrollState::scroll_to_bottom(bool immediate) noexcept {
-  pinned_to_bottom = true;
-  target_y = max_y;
-  if (immediate) {
-    scroll_y = max_y;
-    velocity_y = 0.0F;
-  }
-}
-
-void ScrollState::step(float dt_sec) noexcept {
-  if (!(dt_sec > 0.0F) || !std::isfinite(dt_sec)) {
-    return;
-  }
-  Spring1D spring{
-      .value = scroll_y,
-      .velocity = velocity_y,
-      .target = target_y,
-      .initialized = true,
-  };
-  spring.step(dt_sec, kSpringCrisp);
-  scroll_y = spring.value;
-  velocity_y = spring.velocity;
-
-  if (std::abs(target_y - scroll_y) < 0.25F && std::abs(velocity_y) < 2.0F) {
-    scroll_y = target_y;
-    velocity_y = 0.0F;
-  }
-
-  if (scroll_y <= 0.0F) {
-    scroll_y = 0.0F;
-    if (velocity_y < 0.0F) {
-      velocity_y = 0.0F;
-    }
-  } else if (scroll_y >= max_y) {
-    scroll_y = max_y;
-    if (velocity_y > 0.0F) {
-      velocity_y = 0.0F;
-    }
-  }
-}
-
-bool ScrollState::is_at_bottom(float tolerance) const noexcept {
-  return max_y <= 0.5F || scroll_y >= max_y - tolerance;
-}
-
-bool ScrollState::is_animating() const noexcept {
-  return std::abs(target_y - scroll_y) > 0.25F || std::abs(velocity_y) > 2.0F;
-}
-
-// ---------------------------------------------------------------------------
-// UiCtx
-// ---------------------------------------------------------------------------
 
 void UiCtx::push_clip(Rect r) {
   clip_stack.push_back(intersect_rect(current_clip(), r));
@@ -121,6 +66,9 @@ Rect UiCtx::current_clip() const noexcept {
 }
 
 bool UiCtx::is_hovered(Rect r) const noexcept {
+  if (input_blocked) {
+    return false;
+  }
   const Rect clipped = intersect_rect(r, current_clip());
   return clipped.w > 0.0F && clipped.h > 0.0F && clipped.contains(mouse_x, mouse_y);
 }
@@ -135,7 +83,7 @@ void UiCtx::add_hit(Rect r, std::function<void()> on_click, CursorKind cursor) {
       .on_click = std::move(on_click),
       .cursor = cursor,
   });
-  if (active_drag_id == 0ULL && clipped.contains(mouse_x, mouse_y)) {
+  if (!input_blocked && active_drag_id == 0ULL && clipped.contains(mouse_x, mouse_y)) {
     desired_cursor = cursor;
   }
 }

@@ -671,8 +671,7 @@ TEST_CASE("Showcase room-iui covers all six ui:* kinds, implicit upgrades, and l
   auto is_valid_utf8 = [](std::string_view sv) noexcept {
     std::size_t pos = 0U;
     while (pos < sv.size()) {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      const std::size_t len = decode_utf8_codepoint(sv, pos).len;
       if (len == 0U || pos + len > sv.size()) {
         return false;
       }

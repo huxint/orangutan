@@ -593,8 +593,7 @@ private:
       return {};
     }
     if (src_[pos_] != '{') {
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(src_, pos_, cp);
+      const std::size_t len = decode_utf8_codepoint(src_, pos_).len;
       const std::string out{src_.substr(pos_, len)};
       pos_ += len;
       return out;
@@ -1077,8 +1076,7 @@ private:
     }
 
     // ASCII characters & UTF-8 codepoints
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(src_, pos_, cp);
+    const auto [cp, len] = decode_utf8_codepoint(src_, pos_);
     pos_ += len;
 
     if (cp == U'-') {

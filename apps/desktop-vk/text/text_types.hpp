@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -32,6 +34,29 @@ struct FontMetrics {
   [[nodiscard]] constexpr float top_offset_for_center(float box_h) const noexcept {
     return baseline_offset_for_center(box_h) - ascent;
   }
+};
+
+/// Dimensions of a wrapped multi-line text block in logical pixels.
+struct TextBlockMetrics {
+  float width{0.0F};
+  float height{0.0F};
+  std::size_t line_count{0};
+};
+
+/// Owned visual line produced by text wrapping (shared between FontAtlas and TextEditor wrap cache).
+struct WrappedLine {
+  std::string text{};
+  std::size_t byte_start{0};
+  std::size_t byte_end{0};
+  float width{0.0F};
+};
+
+/// Non-owning visual line slice yielded during zero-allocation wrapped text traversal.
+struct WrappedLineView {
+  std::string_view text{};
+  std::size_t byte_start{0};
+  std::size_t byte_end{0};
+  float width{0.0F};
 };
 
 /// OpenType MATH table constants scaled to logical pixels at a requested font size.

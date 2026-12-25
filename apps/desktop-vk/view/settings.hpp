@@ -7,9 +7,9 @@
 #include <string_view>
 
 #include "doc/markdown_render.hpp"
-#include "gfx/vk_renderer.hpp"
 #include "model/intents.hpp"
 #include "model/prefs.hpp"
+#include "model/renderer_info.hpp"
 #include "model/settings_registry.hpp"
 #include "model/types.hpp"
 #include "ui/primitives.hpp"

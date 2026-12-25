@@ -5,54 +5,14 @@
 #include <ranges>
 #include <utility>
 
+#include "text/text_shaping.hpp"
+
 namespace orangutan::vkui {
 
 namespace {
 
 [[nodiscard]] constexpr bool is_utf8_continuation(unsigned char byte) noexcept {
   return (byte & 0xC0U) == 0x80U;
-}
-
-struct DecodedCodepoint {
-  char32_t cp{0};
-  std::size_t len{1};
-};
-
-[[nodiscard]] DecodedCodepoint decode_utf8_at(std::string_view text, std::size_t pos) noexcept {
-  if (pos >= text.size()) {
-    return DecodedCodepoint{.cp = 0, .len = 0};
-  }
-  const unsigned char b0 = static_cast<unsigned char>(text[pos]);
-  if (b0 < 0x80U) {
-    return DecodedCodepoint{.cp = static_cast<char32_t>(b0), .len = 1};
-  }
-  if ((b0 & 0xE0U) == 0xC0U && pos + 1 < text.size()) {
-    const unsigned char b1 = static_cast<unsigned char>(text[pos + 1]);
-    if (is_utf8_continuation(b1)) {
-      const char32_t cp = (static_cast<char32_t>(b0 & 0x1FU) << 6U) | static_cast<char32_t>(b1 & 0x3FU);
-      return DecodedCodepoint{.cp = cp, .len = 2};
-    }
-  }
-  if ((b0 & 0xF0U) == 0xE0U && pos + 2 < text.size()) {
-    const unsigned char b1 = static_cast<unsigned char>(text[pos + 1]);
-    const unsigned char b2 = static_cast<unsigned char>(text[pos + 2]);
-    if (is_utf8_continuation(b1) && is_utf8_continuation(b2)) {
-      const char32_t cp = (static_cast<char32_t>(b0 & 0x0FU) << 12U) | (static_cast<char32_t>(b1 & 0x3FU) << 6U) |
-                          static_cast<char32_t>(b2 & 0x3FU);
-      return DecodedCodepoint{.cp = cp, .len = 3};
-    }
-  }
-  if ((b0 & 0xF8U) == 0xF0U && pos + 3 < text.size()) {
-    const unsigned char b1 = static_cast<unsigned char>(text[pos + 1]);
-    const unsigned char b2 = static_cast<unsigned char>(text[pos + 2]);
-    const unsigned char b3 = static_cast<unsigned char>(text[pos + 3]);
-    if (is_utf8_continuation(b1) && is_utf8_continuation(b2) && is_utf8_continuation(b3)) {
-      const char32_t cp = (static_cast<char32_t>(b0 & 0x07U) << 18U) | (static_cast<char32_t>(b1 & 0x3FU) << 12U) |
-                          (static_cast<char32_t>(b2 & 0x3FU) << 6U) | static_cast<char32_t>(b3 & 0x3FU);
-      return DecodedCodepoint{.cp = cp, .len = 4};
-    }
-  }
-  return DecodedCodepoint{.cp = 0xFFFDU, .len = 1};
 }
 
 enum class CharClass : std::uint8_t {
@@ -63,16 +23,7 @@ enum class CharClass : std::uint8_t {
   punctuation,
 };
 
-[[nodiscard]] constexpr bool is_cjk_codepoint(char32_t cp) noexcept {
-  return (cp >= 0x3040U && cp <= 0x30FFU) ||  // Hiragana + Katakana
-         (cp >= 0x3400U && cp <= 0x4DBFU) ||  // CJK Extension A
-         (cp >= 0x4E00U && cp <= 0x9FFFU) ||  // CJK Unified Ideographs
-         (cp >= 0xAC00U && cp <= 0xD7AFU) ||  // Hangul Syllables
-         (cp >= 0xF900U && cp <= 0xFAFFU) ||  // CJK Compatibility Ideographs
-         (cp >= 0x20000U && cp <= 0x2FA1FU);  // CJK Extensions B-F
-}
-
-[[nodiscard]] constexpr CharClass classify_codepoint(char32_t cp) noexcept {
+[[nodiscard]] CharClass classify_codepoint(char32_t cp) noexcept {
   if (cp == U'\n') {
     return CharClass::newline;
   }
@@ -82,10 +33,9 @@ enum class CharClass : std::uint8_t {
   if ((cp >= U'a' && cp <= U'z') || (cp >= U'A' && cp <= U'Z') || (cp >= U'0' && cp <= U'9') || cp == U'_') {
     return CharClass::word;
   }
-  if (is_cjk_codepoint(cp)) {
+  if (is_cjk_script(cp)) {
     return CharClass::cjk;
   }
-  // Extended Latin / Cyrillic / Greek / Arabic / Hebrew letters.
   if ((cp >= 0x00C0U && cp <= 0x024FU) || (cp >= 0x0370U && cp <= 0x052FU) || (cp >= 0x0590U && cp <= 0x06FFU)) {
     return CharClass::word;
   }
@@ -132,21 +82,34 @@ enum class CharClass : std::uint8_t {
   return std::min(pos, line_end);
 }
 
+[[nodiscard]] std::size_t find_visual_line_index(const std::vector<WrappedLine>& lines, std::size_t byte_pos) noexcept {
+  if (lines.empty()) {
+    return 0U;
+  }
+  if (byte_pos > lines.back().byte_end) {
+    return lines.size() - 1U;
+  }
+  std::size_t cur_idx = 0U;
+  for (std::size_t i = 0U; i < lines.size(); ++i) {
+    if (byte_pos >= lines[i].byte_start && byte_pos <= lines[i].byte_end) {
+      cur_idx = i;
+    }
+  }
+  return cur_idx;
+}
+
 [[nodiscard]] std::size_t find_word_left(std::string_view text, std::size_t pos) noexcept {
   pos = utf8_clamp_boundary(text, pos);
   if (pos == 0) {
     return 0;
   }
-
-  // If immediately after a newline, cross that single newline.
   if (text[pos - 1] == '\n') {
     return pos - 1;
   }
 
-  // Skip horizontal whitespace to the left.
   while (pos > 0) {
     const std::size_t prev = utf8_prev_codepoint(text, pos);
-    const CharClass cls = classify_codepoint(decode_utf8_at(text, prev).cp);
+    const CharClass cls = classify_codepoint(decode_utf8_codepoint(text, prev).cp);
     if (cls != CharClass::space) {
       break;
     }
@@ -156,13 +119,12 @@ enum class CharClass : std::uint8_t {
     return pos;
   }
 
-  // Skip a contiguous run of the same non-space character class.
   const std::size_t first_prev = utf8_prev_codepoint(text, pos);
-  const CharClass run_class = classify_codepoint(decode_utf8_at(text, first_prev).cp);
+  const CharClass run_class = classify_codepoint(decode_utf8_codepoint(text, first_prev).cp);
   pos = first_prev;
   while (pos > 0) {
     const std::size_t prev = utf8_prev_codepoint(text, pos);
-    if (classify_codepoint(decode_utf8_at(text, prev).cp) != run_class) {
+    if (classify_codepoint(decode_utf8_codepoint(text, prev).cp) != run_class) {
       break;
     }
     pos = prev;
@@ -175,14 +137,12 @@ enum class CharClass : std::uint8_t {
   if (pos >= text.size()) {
     return text.size();
   }
-
   if (text[pos] == '\n') {
     return pos + 1;
   }
 
-  // Skip horizontal whitespace to the right first.
   while (pos < text.size()) {
-    const DecodedCodepoint dec = decode_utf8_at(text, pos);
+    const DecodedCodepoint dec = decode_utf8_codepoint(text, pos);
     if (classify_codepoint(dec.cp) != CharClass::space) {
       break;
     }
@@ -192,12 +152,11 @@ enum class CharClass : std::uint8_t {
     return pos;
   }
 
-  // Skip a contiguous run of the same non-space character class.
-  const DecodedCodepoint first = decode_utf8_at(text, pos);
+  const DecodedCodepoint first = decode_utf8_codepoint(text, pos);
   const CharClass run_class = classify_codepoint(first.cp);
   pos += first.len;
   while (pos < text.size()) {
-    const DecodedCodepoint dec = decode_utf8_at(text, pos);
+    const DecodedCodepoint dec = decode_utf8_codepoint(text, pos);
     if (classify_codepoint(dec.cp) != run_class) {
       break;
     }
@@ -210,7 +169,7 @@ enum class CharClass : std::uint8_t {
   if (utf8.empty()) {
     return false;
   }
-  const DecodedCodepoint dec = decode_utf8_at(utf8, 0);
+  const DecodedCodepoint dec = decode_utf8_codepoint(utf8, 0);
   if (dec.len != utf8.size()) {
     return false;
   }
@@ -239,7 +198,7 @@ std::size_t utf8_next_codepoint(std::string_view text, std::size_t byte_offset) 
   if (pos >= text.size()) {
     return text.size();
   }
-  const DecodedCodepoint dec = decode_utf8_at(text, pos);
+  const DecodedCodepoint dec = decode_utf8_codepoint(text, pos);
   return std::min(pos + dec.len, text.size());
 }
 
@@ -261,28 +220,33 @@ TextEditor::TextEditor(bool single_line) noexcept : single_line_(single_line) {}
 void TextEditor::set_single_line(bool single_line) {
   single_line_ = single_line;
   if (single_line_) {
-    const std::string normalized = normalize_input(text_);
-    if (normalized != text_) {
-      text_ = normalized;
+    if (needs_normalization(text_)) {
+      text_ = normalize_input(text_);
       cursor_ = utf8_clamp_boundary(text_, std::min(cursor_, text_.size()));
       anchor_ = utf8_clamp_boundary(text_, std::min(anchor_, text_.size()));
       preferred_col_.reset();
       ++text_gen_;
     }
-    if (!composition_.empty()) {
-      const std::string norm_comp = normalize_input(composition_);
-      if (norm_comp != composition_) {
-        composition_ = norm_comp;
-        ++text_gen_;
-      }
+    if (!composition_.empty() && needs_normalization(composition_)) {
+      composition_ = normalize_input(composition_);
+      ++text_gen_;
     }
+    auto sanitize_stack = [this](std::deque<Snapshot>& stack) {
+      for (Snapshot& snap : stack) {
+        if (needs_normalization(snap.text)) {
+          snap.text = normalize_input(snap.text);
+          snap.cursor = utf8_clamp_boundary(snap.text, std::min(snap.cursor, snap.text.size()));
+          snap.anchor = utf8_clamp_boundary(snap.text, std::min(snap.anchor, snap.text.size()));
+        }
+      }
+    };
+    sanitize_stack(undo_stack_);
+    sanitize_stack(redo_stack_);
   }
 }
 
-const std::vector<TextEditor::CachedWrappedLine>* TextEditor::cached_wrap(bool include_composition,
-                                                                          float max_width,
-                                                                          float font_size,
-                                                                          float dpr) const noexcept {
+const std::vector<WrappedLine>*
+TextEditor::cached_wrap(bool include_composition, float max_width, float font_size, float dpr) const noexcept {
   if (wrap_cache_.text_gen != text_gen_ || wrap_cache_.include_composition != include_composition ||
       wrap_cache_.lines.empty() || std::abs(wrap_cache_.max_width - max_width) >= 0.01F ||
       std::abs(wrap_cache_.font_size - font_size) >= 0.01F || std::abs(wrap_cache_.dpr - dpr) >= 0.005F) {
@@ -291,12 +255,11 @@ const std::vector<TextEditor::CachedWrappedLine>* TextEditor::cached_wrap(bool i
   return &wrap_cache_.lines;
 }
 
-const std::vector<TextEditor::CachedWrappedLine>& TextEditor::store_wrap_cache(
-    bool include_composition,
-    float max_width,
-    float font_size,
-    float dpr,
-    std::vector<CachedWrappedLine> lines) const {
+const std::vector<WrappedLine>& TextEditor::store_wrap_cache(bool include_composition,
+                                                             float max_width,
+                                                             float font_size,
+                                                             float dpr,
+                                                             std::vector<WrappedLine> lines) const {
   wrap_cache_.text_gen = text_gen_;
   wrap_cache_.include_composition = include_composition;
   wrap_cache_.max_width = max_width;
@@ -307,7 +270,9 @@ const std::vector<TextEditor::CachedWrappedLine>& TextEditor::store_wrap_cache(
 }
 
 void TextEditor::set_text(std::string_view utf8, bool reset_history) {
-  const std::string normalized = normalize_input(utf8);
+  std::string owned;
+  const std::string_view normalized =
+      needs_normalization(utf8) ? (owned = normalize_input(utf8), std::string_view{owned}) : utf8;
   clear_composition_internal();
   preferred_col_.reset();
   last_edit_group_ = EditGroup::none;
@@ -318,7 +283,7 @@ void TextEditor::set_text(std::string_view utf8, bool reset_history) {
     push_undo_snapshot();
   }
   if (normalized != text_) {
-    text_ = normalized;
+    text_.assign(normalized);
     ++text_gen_;
   }
   cursor_ = text_.size();
@@ -383,7 +348,9 @@ std::size_t TextEditor::line_count() const noexcept {
 
 void TextEditor::insert_text(std::string_view utf8) {
   clear_composition_internal();
-  const std::string normalized = normalize_input(utf8);
+  std::string owned;
+  const std::string_view normalized =
+      needs_normalization(utf8) ? (owned = normalize_input(utf8), std::string_view{owned}) : utf8;
   if (normalized.empty()) {
     return;
   }
@@ -411,7 +378,9 @@ void TextEditor::insert_text(std::string_view utf8) {
 
 void TextEditor::paste(std::string_view utf8) {
   clear_composition_internal();
-  const std::string normalized = normalize_input(utf8);
+  std::string owned;
+  const std::string_view normalized =
+      needs_normalization(utf8) ? (owned = normalize_input(utf8), std::string_view{owned}) : utf8;
   if (normalized.empty()) {
     return;
   }
@@ -466,10 +435,16 @@ bool TextEditor::backspace() {
     return false;
   }
   const std::size_t prev = utf8_prev_codepoint(text_, cursor_);
-  push_undo_snapshot();
+  const std::string_view removed = std::string_view{text_}.substr(prev, cursor_ - prev);
+  const bool coalesce = is_single_coalescible_char(removed);
+  if (!coalesce || last_edit_group_ != EditGroup::delete_back) {
+    push_undo_snapshot();
+  } else {
+    redo_stack_.clear();
+  }
   erase_range_internal(prev, cursor_);
   preferred_col_.reset();
-  last_edit_group_ = EditGroup::none;
+  last_edit_group_ = coalesce ? EditGroup::delete_back : EditGroup::none;
   return true;
 }
 
@@ -569,16 +544,10 @@ void TextEditor::move_up(bool extend_selection) noexcept {
   clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_start() : cursor_;
 
-  // Use cached soft-wrapped visual lines when valid and multi-line so Up moves one visual row at a time.
   if (!single_line_ && wrap_cache_.text_gen == text_gen_ && !wrap_cache_.include_composition &&
       wrap_cache_.lines.size() > 1U) {
     const auto& lines = wrap_cache_.lines;
-    std::size_t cur_idx = 0U;
-    for (std::size_t i = 0U; i < lines.size(); ++i) {
-      if (base >= lines[i].byte_start && base <= lines[i].byte_end) {
-        cur_idx = i;
-      }
-    }
+    const std::size_t cur_idx = find_visual_line_index(lines, base);
     const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, lines[cur_idx].byte_start, base));
     preferred_col_ = col;
     if (cur_idx == 0U) {
@@ -586,7 +555,12 @@ void TextEditor::move_up(bool extend_selection) noexcept {
       return;
     }
     const auto& prev = lines[cur_idx - 1U];
-    const std::size_t next = advance_codepoints_on_line(text_, prev.byte_start, prev.byte_end, col);
+    std::size_t prev_end = prev.byte_end;
+    if (prev.byte_end == lines[cur_idx].byte_start && prev.byte_end > prev.byte_start) {
+      // Non-space soft wrap shares byte_end == next.byte_start; step back one codepoint so caret stays on `prev`.
+      prev_end = utf8_prev_codepoint(text_, prev.byte_end);
+    }
+    const std::size_t next = advance_codepoints_on_line(text_, prev.byte_start, prev_end, col);
     finish_navigation(next, extend_selection, true);
     return;
   }
@@ -609,16 +583,10 @@ void TextEditor::move_down(bool extend_selection) noexcept {
   clear_composition_internal();
   const std::size_t base = (!extend_selection && has_selection()) ? selection_end() : cursor_;
 
-  // Use cached soft-wrapped visual lines when valid and multi-line so Down moves one visual row at a time.
   if (!single_line_ && wrap_cache_.text_gen == text_gen_ && !wrap_cache_.include_composition &&
       wrap_cache_.lines.size() > 1U) {
     const auto& lines = wrap_cache_.lines;
-    std::size_t cur_idx = 0U;
-    for (std::size_t i = 0U; i < lines.size(); ++i) {
-      if (base >= lines[i].byte_start && base <= lines[i].byte_end) {
-        cur_idx = i;
-      }
-    }
+    const std::size_t cur_idx = find_visual_line_index(lines, base);
     const std::size_t col = preferred_col_.value_or(count_codepoints_between(text_, lines[cur_idx].byte_start, base));
     preferred_col_ = col;
     if (cur_idx + 1U >= lines.size()) {
@@ -626,7 +594,12 @@ void TextEditor::move_down(bool extend_selection) noexcept {
       return;
     }
     const auto& nxt = lines[cur_idx + 1U];
-    const std::size_t next = advance_codepoints_on_line(text_, nxt.byte_start, nxt.byte_end, col);
+    std::size_t nxt_end = nxt.byte_end;
+    if (cur_idx + 2U < lines.size() && nxt.byte_end == lines[cur_idx + 2U].byte_start &&
+        nxt.byte_end > nxt.byte_start) {
+      nxt_end = utf8_prev_codepoint(text_, nxt.byte_end);
+    }
+    const std::size_t next = advance_codepoints_on_line(text_, nxt.byte_start, nxt_end, col);
     finish_navigation(next, extend_selection, true);
     return;
   }
@@ -665,6 +638,7 @@ void TextEditor::select_all() noexcept {
 }
 
 void TextEditor::clear_selection() noexcept {
+  clear_composition_internal();
   anchor_ = cursor_;
   last_edit_group_ = EditGroup::none;
 }
@@ -737,9 +711,11 @@ void TextEditor::commit_undo_boundary() noexcept {
 }
 
 void TextEditor::set_composition(std::string_view preedit) {
-  std::string next = normalize_input(preedit);
+  std::string owned;
+  const std::string_view next =
+      needs_normalization(preedit) ? (owned = normalize_input(preedit), std::string_view{owned}) : preedit;
   if (next != composition_) {
-    composition_ = std::move(next);
+    composition_.assign(next);
     ++text_gen_;
   }
 }
@@ -775,6 +751,13 @@ std::size_t TextEditor::display_cursor() const noexcept {
     return cursor_;
   }
   return selection_start() + composition_.size();
+}
+
+bool TextEditor::needs_normalization(std::string_view utf8) const noexcept {
+  if (utf8.contains('\r')) {
+    return true;
+  }
+  return single_line_ && utf8.contains('\n');
 }
 
 std::string TextEditor::normalize_input(std::string_view utf8) const {

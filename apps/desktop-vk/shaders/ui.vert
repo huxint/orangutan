@@ -21,13 +21,13 @@ layout(push_constant) uniform PushConstants {
 
 layout(location = 0) out vec2 vLocalPos;
 layout(location = 1) out vec2 vLocalUv;
-layout(location = 2) out vec2 vSize;
-layout(location = 3) out vec4 vClip;
-layout(location = 4) out vec4 vRadii;
-layout(location = 5) out vec4 vColor;
-layout(location = 6) out vec4 vColor2;
-layout(location = 7) out vec4 vUv;
-layout(location = 8) out vec4 vParams;
+layout(location = 2) flat out vec2 vSize;
+layout(location = 3) flat out vec4 vClip;
+layout(location = 4) flat out vec4 vRadii;
+layout(location = 5) flat out vec4 vColor;
+layout(location = 6) flat out vec4 vColor2;
+layout(location = 7) flat out vec4 vUv;
+layout(location = 8) flat out vec4 vParams;
 
 const vec2 kCorners[6] = vec2[6](
   vec2(0.0, 0.0),

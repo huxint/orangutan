@@ -9,13 +9,13 @@ layout(push_constant) uniform PushConstants {
 
 layout(location = 0) in vec2 vLocalPos;
 layout(location = 1) in vec2 vLocalUv;
-layout(location = 2) in vec2 vSize;
-layout(location = 3) in vec4 vClip;
-layout(location = 4) in vec4 vRadii;
-layout(location = 5) in vec4 vColor;
-layout(location = 6) in vec4 vColor2;
-layout(location = 7) in vec4 vUv;
-layout(location = 8) in vec4 vParams;
+layout(location = 2) flat in vec2 vSize;
+layout(location = 3) flat in vec4 vClip;
+layout(location = 4) flat in vec4 vRadii;
+layout(location = 5) flat in vec4 vColor;
+layout(location = 6) flat in vec4 vColor2;
+layout(location = 7) flat in vec4 vUv;
+layout(location = 8) flat in vec4 vParams;
 
 layout(location = 0) out vec4 outColor;
 
@@ -64,14 +64,21 @@ float sdTriangle(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
 }
 
 float sdArc(vec2 p, float radius, float startAngle, float sweepAngle, float halfThick) {
-  float ang = atan(p.y, p.x);
-  float rel = ang - startAngle;
+  if (sweepAngle < 0.0) {
+    startAngle += sweepAngle;
+    sweepAngle = -sweepAngle;
+  }
   const float TWO_PI = 6.28318530718;
+  float lenP = length(p);
+  if (sweepAngle >= TWO_PI - 1e-4) {
+    return abs(lenP - radius) - halfThick;
+  }
+  float ang = (lenP > 1e-6) ? atan(p.y, p.x) : startAngle;
   float halfSweep = sweepAngle * 0.5;
-  rel -= halfSweep;
+  float rel = ang - startAngle - halfSweep;
   rel = mod(rel + 3.14159265359, TWO_PI) - 3.14159265359;
   if (abs(rel) <= halfSweep) {
-    return abs(length(p) - radius) - halfThick;
+    return abs(lenP - radius) - halfThick;
   }
   vec2 e0 = vec2(cos(startAngle), sin(startAngle)) * radius;
   vec2 e1 = vec2(cos(startAngle + sweepAngle), sin(startAngle + sweepAngle)) * radius;
@@ -1256,11 +1263,11 @@ void main() {
     if (kind == 0 && borderW > 0.001 && vColor2.a > 0.001) {
       float innerD = d + borderW;
       float borderFactor = smoothstep(-0.5, 0.5, innerD);
-      vec4 b = vColor2;
-      float fillA = fillCol.a * (1.0 - borderFactor);
-      float bordA = b.a * borderFactor;
-      float outA = fillA + bordA;
-      vec3 rgb = (outA > 0.0001) ? (fillCol.rgb * fillA + b.rgb * bordA) / outA : b.rgb;
+      float bordA = vColor2.a * borderFactor;
+      float outA = bordA + fillCol.a * (1.0 - bordA);
+      vec3 rgb = (outA > 0.0001)
+          ? (vColor2.rgb * bordA + fillCol.rgb * fillCol.a * (1.0 - bordA)) / outA
+          : vColor2.rgb;
       col = vec4(rgb, outA * outerAlpha);
     } else {
       col = vec4(fillCol.rgb, fillCol.a * outerAlpha);
@@ -1327,7 +1334,7 @@ void main() {
   } else if (kind == 7) {
     col = shadeMascot2D();
   } else if (kind == 8) {
-    // Diagonal hatched rounded rect (for Cumora stacked bar charts & T3 Code threads)
+    // Diagonal hatched rounded rect for stacked chart series and thread status bars.
     vec2 halfSize = vSize * 0.5;
     vec2 p = vLocalPos - halfSize;
     float d = sdRoundedBox(p, halfSize, vRadii);

@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <ranges>
 #include <unordered_map>
 
 #include "ui/theme.hpp"
@@ -43,8 +42,11 @@ struct Spring1D {
   float target{0.0F};
   bool initialized{false};
 
-  /// Immediately jump to v with zero velocity.
-  constexpr void snap(float v) noexcept {
+  /// Immediately jump to `v` with zero velocity (ignores non-finite inputs).
+  void snap(float v) noexcept {
+    if (!std::isfinite(v)) {
+      return;
+    }
     value = v;
     target = v;
     velocity = 0.0F;
@@ -54,7 +56,12 @@ struct Spring1D {
   /// Advance spring state by dt_sec using unconditionally stable sub-steps (<= 1/240s).
   void step(float dt_sec, SpringPreset preset = kSpringSnappy) noexcept {
     initialized = true;
-    if (!(dt_sec > 0.0F) || !std::isfinite(dt_sec)) {
+    if (!(dt_sec > 0.0F) || !std::isfinite(dt_sec) || !std::isfinite(target)) {
+      return;
+    }
+    if (!std::isfinite(value) || !std::isfinite(velocity)) {
+      value = target;
+      velocity = 0.0F;
       return;
     }
     if (is_settled()) {
@@ -81,13 +88,16 @@ struct Spring1D {
     }
   }
 
-  /// True when position and velocity are within the rest deadzone of target.
+  /// True when position and velocity are within the rest deadzone of target (or non-finite).
   [[nodiscard]] bool is_settled() const noexcept {
+    if (!std::isfinite(target) || !std::isfinite(value) || !std::isfinite(velocity)) {
+      return true;
+    }
     return std::abs(target - value) < kRestPositionEpsilon && std::abs(velocity) < kRestVelocityEpsilon;
   }
 };
 
-/// Persistent keyed store of springs and frame-rate-independent exponential smoothers.
+/// Persistent keyed store of springs, exponential smoothers, and hover-intent dwell timers.
 class MotionStore {
 public:
   static constexpr std::uint64_t kStaleFrameWindow = 180ULL;
@@ -95,6 +105,8 @@ public:
 
   /// Advance the frame generation, cache clamped dt_sec, and periodically prune stale keys.
   void begin_frame(float dt_sec) noexcept {
+    prev_active_count_ = cur_active_count_;
+    cur_active_count_ = 0U;
     ++frame_gen_;
     dt_sec_ = (dt_sec > 0.0F && std::isfinite(dt_sec)) ? std::min(dt_sec, Spring1D::kMaxFrameDt) : 0.0F;
     if (frame_gen_ % kPruneInterval == 0ULL) {
@@ -110,58 +122,53 @@ public:
     return reduced_;
   }
 
-  /// Step or initialize a keyed 1D spring once per frame generation.
+  /// Step or initialize a keyed 1D spring once per frame generation (non-finite targets are ignored).
   [[nodiscard]] float
   spring(std::uint64_t id, float target, SpringPreset preset = kSpringSnappy, bool snap_if_new = true) {
-    auto [it, inserted] = springs_.try_emplace(id);
-    SpringEntry& entry = it->second;
-    if (reduced_) {
-      entry.spring.snap(target);
-      entry.last_gen = frame_gen_;
-      return entry.spring.value;
-    }
-    if (inserted || (!snap_if_new && frame_gen_ > entry.last_gen + 2ULL)) {
-      if (snap_if_new) {
-        entry.spring.snap(target);
-      } else {
-        entry.spring.snap(0.0F);
-        entry.spring.target = target;
-        entry.spring.step(dt_sec_, preset);
+    if (!std::isfinite(target)) {
+      if (const auto it = springs_.find(id); it != springs_.end()) {
+        return it->second.spring.value;
       }
-      entry.last_gen = frame_gen_;
-      return entry.spring.value;
+      return 0.0F;
     }
-
-    entry.spring.target = target;
-    if (entry.last_gen != frame_gen_) {
-      entry.spring.step(dt_sec_, preset);
-      entry.last_gen = frame_gen_;
-    }
+    SpringEntry& entry = step_spring_entry(id, target, preset, snap_if_new);
     return entry.spring.value;
   }
 
-  /// Step or initialize a pixel-coordinate 1D spring that settles cleanly within 0.2px (avoiding long subpixel tails).
+  /// Step or initialize a pixel-coordinate 1D spring that settles within 0.25px and velocity < 2.5px/s.
   [[nodiscard]] float
   spring_px(std::uint64_t id, float target, SpringPreset preset = kSpringResize, bool snap_if_new = true) {
-    const float val = spring(id, target, preset, snap_if_new);
-    if (const auto it = springs_.find(id); it != springs_.end()) {
-      Spring1D& s = it->second.spring;
-      if (std::abs(s.target - s.value) < 0.25F && std::abs(s.velocity) < 2.5F) {
-        s.snap(target);
-        return target;
+    if (!std::isfinite(target)) {
+      if (const auto it = springs_.find(id); it != springs_.end()) {
+        return it->second.spring.value;
       }
+      return 0.0F;
     }
-    return val;
+    SpringEntry& entry = step_spring_entry(id, target, preset, snap_if_new);
+    Spring1D& s = entry.spring;
+    if (std::abs(s.target - s.value) < 0.25F && std::abs(s.velocity) < 2.5F) {
+      s.snap(target);
+      update_active(entry.active_token, false);
+      return target;
+    }
+    return s.value;
   }
 
   /// Step or initialize a keyed frame-rate-independent exponential damper once per frame generation.
   [[nodiscard]] float smooth(std::uint64_t id, float target, float speed = 16.0F, bool snap_if_new = true) {
+    if (!std::isfinite(target)) {
+      if (const auto it = smooths_.find(id); it != smooths_.end()) {
+        return it->second.value;
+      }
+      return 0.0F;
+    }
     auto [it, inserted] = smooths_.try_emplace(id);
     SmoothEntry& entry = it->second;
     if (reduced_) {
       entry.value = target;
       entry.target = target;
       entry.last_gen = frame_gen_;
+      update_active(entry.active_token, false);
       return entry.value;
     }
     if (inserted || (!snap_if_new && frame_gen_ > entry.last_gen + 2ULL)) {
@@ -173,6 +180,7 @@ public:
         step_smooth(entry, speed);
       }
       entry.last_gen = frame_gen_;
+      update_active(entry.active_token, std::abs(entry.target - entry.value) >= Spring1D::kRestPositionEpsilon);
       return entry.value;
     }
 
@@ -181,88 +189,90 @@ public:
       step_smooth(entry, speed);
       entry.last_gen = frame_gen_;
     }
+    update_active(entry.active_token, std::abs(entry.target - entry.value) >= Spring1D::kRestPositionEpsilon);
     return entry.value;
   }
 
   /// Accumulate continuous active dwell time (in seconds) for hover-intent gating.
-  /// Resets to 0 immediately when active is false; reports active motion while ramping up to max_sec.
+  /// Resets to 0 when `active` is false or after being hidden for more than 2 frames.
   [[nodiscard]] float dwell(std::uint64_t id, bool active, float max_sec = 0.5F) {
     auto [it, inserted] = dwells_.try_emplace(id);
     DwellEntry& entry = it->second;
-    entry.max_sec = std::max(0.01F, max_sec);
+    entry.max_sec = (std::isfinite(max_sec) && max_sec > 0.01F) ? max_sec : 0.01F;
     if (!active) {
       entry.elapsed = 0.0F;
       entry.active = false;
       entry.last_gen = frame_gen_;
+      update_active(entry.active_token, false);
       return 0.0F;
     }
     if (reduced_) {
       entry.elapsed = entry.max_sec;
       entry.active = true;
       entry.last_gen = frame_gen_;
+      update_active(entry.active_token, false);
       return entry.elapsed;
     }
-    if (inserted) {
+    if (inserted || frame_gen_ > entry.last_gen + 2ULL) {
       entry.elapsed = 0.0F;
     } else if (entry.last_gen != frame_gen_) {
       entry.elapsed = std::min(entry.max_sec, entry.elapsed + dt_sec_);
     }
     entry.active = true;
     entry.last_gen = frame_gen_;
+    update_active(entry.active_token, entry.elapsed + 1e-4F < entry.max_sec);
     return entry.elapsed;
   }
 
-  /// Immediately snap a keyed spring to value with zero velocity.
+  /// Immediately snap a keyed spring to `value` with zero velocity.
   void snap_spring(std::uint64_t id, float value) {
+    if (!std::isfinite(value)) {
+      return;
+    }
     SpringEntry& entry = springs_[id];
     entry.spring.snap(value);
     entry.last_gen = frame_gen_;
+    update_active(entry.active_token, false);
   }
 
-  /// Immediately snap a keyed exponential smoother to value.
+  /// Immediately snap a keyed exponential smoother to `value`.
   void snap_smooth(std::uint64_t id, float value) {
+    if (!std::isfinite(value)) {
+      return;
+    }
     SmoothEntry& entry = smooths_[id];
     entry.value = value;
     entry.target = value;
     entry.last_gen = frame_gen_;
+    update_active(entry.active_token, false);
   }
 
-  /// Remove keys that have not been queried for more than max_idle_frames.
+  /// Remove keys that have not been queried for more than `max_idle_frames`.
   void prune_stale(std::uint64_t max_idle_frames = kStaleFrameWindow) noexcept {
-    const auto is_stale = [gen = frame_gen_, max_idle_frames](const auto& kv) noexcept {
-      return gen > kv.second.last_gen && (gen - kv.second.last_gen) > max_idle_frames;
+    const auto is_stale = [this, gen = frame_gen_, max_idle_frames](const auto& kv) noexcept {
+      if (gen > kv.second.last_gen && (gen - kv.second.last_gen) > max_idle_frames) {
+        release_active_token(kv.second.active_token);
+        return true;
+      }
+      return false;
     };
     std::erase_if(springs_, is_stale);
     std::erase_if(smooths_, is_stale);
     std::erase_if(dwells_, is_stale);
   }
 
-  /// Clear all stored springs and smoothers.
+  /// Clear all stored springs, smoothers, and hover-intent dwells.
   void clear() noexcept {
     springs_.clear();
     smooths_.clear();
     dwells_.clear();
+    cur_active_count_ = 0U;
+    prev_active_count_ = 0U;
   }
 
-  /// True when any recently touched spring, smoother, or pending hover-intent dwell has not settled.
+  /// O(1) check: true when any recently touched spring, smoother, or hover-intent dwell has not settled.
   [[nodiscard]] bool has_active_motion() const noexcept {
-    const auto is_recent = [gen = frame_gen_](std::uint64_t last_gen) noexcept {
-      return gen >= last_gen && (gen - last_gen) <= 1ULL;
-    };
-    if (std::ranges::any_of(springs_, [&is_recent](const auto& kv) noexcept {
-          return is_recent(kv.second.last_gen) && !kv.second.spring.is_settled();
-        })) {
-      return true;
-    }
-    if (std::ranges::any_of(smooths_, [&is_recent](const auto& kv) noexcept {
-          return is_recent(kv.second.last_gen) &&
-                 std::abs(kv.second.target - kv.second.value) >= Spring1D::kRestPositionEpsilon;
-        })) {
-      return true;
-    }
-    return std::ranges::any_of(dwells_, [&is_recent](const auto& kv) noexcept {
-      return is_recent(kv.second.last_gen) && kv.second.active && kv.second.elapsed + 1e-4F < kv.second.max_sec;
-    });
+    return (cur_active_count_ + prev_active_count_) > 0U;
   }
 
   [[nodiscard]] float dt_sec() const noexcept {
@@ -300,12 +310,14 @@ private:
   struct SpringEntry {
     Spring1D spring{};
     std::uint64_t last_gen{0};
+    std::uint64_t active_token{0};
   };
 
   struct SmoothEntry {
     float value{0.0F};
     float target{0.0F};
     std::uint64_t last_gen{0};
+    std::uint64_t active_token{0};
   };
 
   struct DwellEntry {
@@ -313,7 +325,59 @@ private:
     float max_sec{0.5F};
     bool active{false};
     std::uint64_t last_gen{0};
+    std::uint64_t active_token{0};
   };
+
+  void release_active_token(std::uint64_t tok) noexcept {
+    const std::uint64_t cur_tok = frame_gen_ + 1ULL;
+    const std::uint64_t prev_tok = frame_gen_;
+    if (tok == cur_tok && cur_active_count_ > 0U) {
+      --cur_active_count_;
+    } else if (prev_tok > 0ULL && tok == prev_tok && prev_active_count_ > 0U) {
+      --prev_active_count_;
+    }
+  }
+
+  void update_active(std::uint64_t& entry_token, bool is_now_active) noexcept {
+    release_active_token(entry_token);
+    if (is_now_active) {
+      entry_token = frame_gen_ + 1ULL;
+      ++cur_active_count_;
+    } else {
+      entry_token = 0ULL;
+    }
+  }
+
+  SpringEntry& step_spring_entry(std::uint64_t id, float target, SpringPreset preset, bool snap_if_new) {
+    auto [it, inserted] = springs_.try_emplace(id);
+    SpringEntry& entry = it->second;
+    if (reduced_) {
+      entry.spring.snap(target);
+      entry.last_gen = frame_gen_;
+      update_active(entry.active_token, false);
+      return entry;
+    }
+    if (inserted || (!snap_if_new && frame_gen_ > entry.last_gen + 2ULL)) {
+      if (snap_if_new) {
+        entry.spring.snap(target);
+      } else {
+        entry.spring.snap(0.0F);
+        entry.spring.target = target;
+        entry.spring.step(dt_sec_, preset);
+      }
+      entry.last_gen = frame_gen_;
+      update_active(entry.active_token, !entry.spring.is_settled());
+      return entry;
+    }
+
+    entry.spring.target = target;
+    if (entry.last_gen != frame_gen_) {
+      entry.spring.step(dt_sec_, preset);
+      entry.last_gen = frame_gen_;
+    }
+    update_active(entry.active_token, !entry.spring.is_settled());
+    return entry;
+  }
 
   void step_smooth(SmoothEntry& entry, float speed) const noexcept {
     if (dt_sec_ <= 0.0F) {
@@ -332,6 +396,8 @@ private:
   std::unordered_map<std::uint64_t, DwellEntry> dwells_{};
   float dt_sec_{0.016F};
   std::uint64_t frame_gen_{0};
+  std::size_t cur_active_count_{0U};
+  std::size_t prev_active_count_{0U};
   bool reduced_{false};
 };
 

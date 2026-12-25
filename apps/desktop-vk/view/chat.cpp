@@ -271,7 +271,7 @@ void draw_quote_card(UiCtx& ctx,
   const float inner_w = std::max(20.0F, r.w - kPadLeft - kPadRight);
   if (!sender.empty()) {
     ctx.dl.icon(IconKind::reply, r.x + kPadLeft + 5.5F, y + 8.0F, 11.0F, bar_col);
-    ctx.atlas.draw_text_centered_y(ctx.dl,
+    draw_text_centered_y(ctx.dl, ctx.atlas,
                                    r.x + kPadLeft + 16.0F,
                                    y,
                                    16.0F,
@@ -285,7 +285,7 @@ void draw_quote_card(UiCtx& ctx,
   }
   const float line_h = ctx.atlas.line_height(type::label, FontStyle::regular);
   for (std::size_t i = 0; i < layout.lines.size(); ++i) {
-    ctx.atlas.draw_text_ellipsis(ctx.dl,
+    draw_text_ellipsis(ctx.dl, ctx.atlas,
                                  r.x + kPadLeft,
                                  y,
                                  inner_w,
@@ -463,8 +463,7 @@ void draw_invocation_row(UiCtx& ctx,
 
   if (show_ts && right_x - ts_w > trigger_r.x + 80.0F) {
     const Color ts_col = lerp_color(faint_text_color(th), th.muted, expanded ? 0.85F : hov);
-    ctx.atlas.draw_text_baseline(
-        ctx.dl, right_x - ts_w, baseline, msg.timestamp_label, type::meta, ts_col, FontStyle::regular);
+    draw_text_baseline(ctx.dl, ctx.atlas, right_x - ts_w, baseline, msg.timestamp_label, type::meta, ts_col, FontStyle::regular);
     right_x -= ts_slot;
   }
 
@@ -480,8 +479,7 @@ void draw_invocation_row(UiCtx& ctx,
     draw_avatar_companion(ctx, lead_cx, row_cy, kPeerAv, msg.peer_from, CompanionMood::idle, animate_companions, 0.0F, false);
     float cx = trigger_r.x + kInvocationLeadWidth;
     if (cx < content_limit_x) {
-      ctx.atlas.draw_text_baseline(
-          ctx.dl, cx, baseline, from_p.name, type::label, name_col, FontStyle::medium, content_limit_x - cx, true);
+      draw_text_baseline(ctx.dl, ctx.atlas, cx, baseline, from_p.name, type::label, name_col, FontStyle::medium, content_limit_x - cx, true);
       cx += from_w + 7.0F;
     }
     if (cx + kArrowW < content_limit_x) {
@@ -494,8 +492,7 @@ void draw_invocation_row(UiCtx& ctx,
       cx += kPeerAv + 5.0F;
     }
     if (cx < content_limit_x) {
-      ctx.atlas.draw_text_baseline(
-          ctx.dl, cx, baseline, to_p.name, type::label, name_col, FontStyle::medium, content_limit_x - cx, true);
+      draw_text_baseline(ctx.dl, ctx.atlas, cx, baseline, to_p.name, type::label, name_col, FontStyle::medium, content_limit_x - cx, true);
     }
   } else {
     const float active_t = std::max(hov, expanded ? 1.0F : 0.0F);
@@ -510,17 +507,16 @@ void draw_invocation_row(UiCtx& ctx,
     float tx = trigger_r.x + kInvocationLeadWidth;
     const Color title_col = lerp_color(th.subtext, th.text, 0.45F + 0.55F * active_t);
     const float title_avail = std::max(32.0F, content_limit_x - tx);
-    ctx.atlas.draw_text_baseline(
-        ctx.dl, tx, baseline, primary_title, type::label, title_col, FontStyle::medium, title_avail, true);
+    draw_text_baseline(ctx.dl, ctx.atlas, tx, baseline, primary_title, type::label, title_col, FontStyle::medium, title_avail, true);
     tx += std::min(primary_w, title_avail);
 
     const auto& sp = companion_profile(msg.speaker);
     if (tx + dot_sep_w + 14.0F + 5.0F + sp_w <= content_limit_x + 1.0F) {
-      ctx.atlas.draw_text_baseline(ctx.dl, tx, baseline, kDotSep, type::label, faint_text_color(th), FontStyle::regular);
+      draw_text_baseline(ctx.dl, ctx.atlas, tx, baseline, kDotSep, type::label, faint_text_color(th), FontStyle::regular);
       tx += dot_sep_w;
       draw_avatar_companion(ctx, tx + 7.0F, row_cy, 14.0F, msg.speaker, CompanionMood::idle, animate_companions, 0.0F, false);
       tx += 19.0F;
-      ctx.atlas.draw_text_baseline(ctx.dl, tx, baseline, sp.name, type::label, th.muted, FontStyle::regular);
+      draw_text_baseline(ctx.dl, ctx.atlas, tx, baseline, sp.name, type::label, th.muted, FontStyle::regular);
     }
   }
 
@@ -573,7 +569,7 @@ void draw_invocation_row(UiCtx& ctx,
   const float tag_w = ctx.atlas.measure_text(tag_label, type::meta, FontStyle::mono) + 12.0F;
   const Rect tag_r{card.x + 14.0F, ey, tag_w, 18.0F};
   ctx.dl.rect(tag_r, 5.0F, tag_bg);
-  ctx.atlas.draw_text_centered_y(ctx.dl, tag_r.x + 6.0F, tag_r.y, tag_r.h, tag_label, type::meta, tag_fg, FontStyle::mono);
+  draw_text_centered_y(ctx.dl, ctx.atlas, tag_r.x + 6.0F, tag_r.y, tag_r.h, tag_label, type::meta, tag_fg, FontStyle::mono);
 
   float meta_x = tag_r.x + tag_r.w + 8.0F;
   if (!msg.status.empty()) {
@@ -593,7 +589,7 @@ void draw_invocation_row(UiCtx& ctx,
   if (!detail_meta.empty()) {
     const float meta_avail = std::max(0.0F, card.x + card.w - 40.0F - meta_x);
     if (meta_avail >= 32.0F) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      meta_x,
                                      ey,
                                      18.0F,
@@ -626,7 +622,7 @@ void draw_invocation_row(UiCtx& ctx,
 
   if (!msg.text.empty()) {
     const Color body_col = (msg.kind == ChatItemKind::peer_message) ? th.text : th.subtext;
-    const auto tm = ctx.atlas.draw_wrapped(ctx.dl, card.x + 14.0F, ey, msg.text, type::ui, body_col, inner_w);
+    const auto tm = draw_wrapped(ctx.dl, ctx.atlas, card.x + 14.0F, ey, msg.text, type::ui, body_col, inner_w);
     ey += tm.height + 8.0F;
   }
 
@@ -637,7 +633,7 @@ void draw_invocation_row(UiCtx& ctx,
     const Rect out_r{card.x + 14.0F, ey, inner_w, out_h};
     ctx.dl.rect(out_r, 8.0F, th.code_bg);
     ctx.push_clip(out_r.inset(8.0F, 6.0F));
-    ctx.atlas.draw_wrapped(ctx.dl,
+    draw_wrapped(ctx.dl, ctx.atlas,
                            out_r.x + 10.0F,
                            out_r.y + 8.0F,
                            code_txt,
@@ -960,8 +956,7 @@ void draw_compact_team_run_strip(UiCtx& ctx,
   const Rect insp_pill{card.right() - 12.0F - insp_w, card.center_y() - 12.0F, insp_w, 24.0F};
   ctx.dl.pill(insp_pill, lerp_color(th.surface, th.accent_soft, hov_t));
   const Color insp_fg = lerp_color(th.subtext, th.accent, hov_t);
-  ctx.atlas.draw_text_centered_y(
-      ctx.dl, insp_pill.x + 10.0F, insp_pill.y, insp_pill.h, kInspectLbl, type::meta, insp_fg, FontStyle::semibold);
+  draw_text_centered_y(ctx.dl, ctx.atlas, insp_pill.x + 10.0F, insp_pill.y, insp_pill.h, kInspectLbl, type::meta, insp_fg, FontStyle::semibold);
   ctx.dl.icon(IconKind::chevron_right, insp_pill.right() - 9.0F, insp_pill.center_y(), 9.5F, insp_fg);
 
   // Cleanly spaced combinatorial specialist mini-mascots (zero face-slicing overlaps)
@@ -1010,8 +1005,7 @@ void draw_compact_team_run_strip(UiCtx& ctx,
   const float tx = icon_box.right() + 12.0F;
   const float tw = std::max(40.0F, right_limit - tx);
   const std::string_view title = pr.title.empty() ? std::string_view{"Agent team"} : std::string_view{pr.title};
-  ctx.atlas.draw_text_centered_y(
-      ctx.dl, tx, card.y + 8.0F, 20.0F, title, type::ui, th.text, FontStyle::semibold, tw, true);
+  draw_text_centered_y(ctx.dl, ctx.atlas, tx, card.y + 8.0F, 20.0F, title, type::ui, th.text, FontStyle::semibold, tw, true);
 
   const std::size_t spec_n = !pr.members.empty() ? pr.members.size() : pr.branches.size();
   std::string sub;
@@ -1040,8 +1034,7 @@ void draw_compact_team_run_strip(UiCtx& ctx,
   if (is_done && pr.total_elapsed_sec > 0.05F) {
     sub.append(std::format(" · {:.1f}s", pr.total_elapsed_sec));
   }
-  ctx.atlas.draw_text_centered_y(
-      ctx.dl, tx, card.y + 29.0F, 18.0F, sub, type::meta, sub_col, is_waiting || is_live ? FontStyle::medium : FontStyle::regular, tw, true);
+  draw_text_centered_y(ctx.dl, ctx.atlas, tx, card.y + 29.0F, 18.0F, sub, type::meta, sub_col, is_waiting || is_live ? FontStyle::medium : FontStyle::regular, tw, true);
 
   ctx.add_hit(
       card,
@@ -1245,7 +1238,7 @@ void draw_empty_timeline_state(UiCtx& ctx,
     ctx.dl.icon(IconKind::search, cx, cy - 22.0F, 24.0F, th.muted);
     const std::string_view title = "No matches";
     const float tw = ctx.atlas.measure_text(title, type::body, FontStyle::medium);
-    ctx.atlas.draw_text(ctx.dl, cx - tw * 0.5F, cy + 2.0F, title, type::body, th.subtext, FontStyle::medium);
+    draw_text(ctx.dl, ctx.atlas, cx - tw * 0.5F, cy + 2.0F, title, type::body, th.subtext, FontStyle::medium);
     draw_button(ctx, Rect{cx - 44.0F, cy + 30.0F, 88.0F, 28.0F}, "Clear", ButtonVariant::secondary, [&state]() {
       state.search_editor.clear();
     });
@@ -1277,7 +1270,7 @@ void draw_empty_timeline_state(UiCtx& ctx,
 
   const std::string heading = std::format("Ask {} anything.", display_name);
   const float head_w = ctx.atlas.measure_text(heading, type::display, FontStyle::semibold);
-  ctx.atlas.draw_text(ctx.dl,
+  draw_text(ctx.dl, ctx.atlas,
                       cx - std::min(head_w, max_pill_row_w) * 0.5F,
                       top_y + 72.0F,
                       heading,
@@ -1287,7 +1280,7 @@ void draw_empty_timeline_state(UiCtx& ctx,
 
   const float max_greet_w = std::min(460.0F, max_pill_row_w);
   const auto gm = ctx.atlas.measure_wrapped(prof.greeting, type::ui, max_greet_w, FontStyle::regular);
-  ctx.atlas.draw_wrapped(ctx.dl,
+  draw_wrapped(ctx.dl, ctx.atlas,
                          cx - std::min(gm.width, max_greet_w) * 0.5F,
                          top_y + 106.0F,
                          prof.greeting,
@@ -1336,7 +1329,7 @@ void draw_empty_timeline_state(UiCtx& ctx,
       const Color border = lerp_color(th.line, th.line_strong, hov_t);
       ctx.dl.pill(r, bg, border, 1.0F);
       ctx.dl.icon(qp.icon, r.x + 19.0F, r.center_y(), 13.0F, lerp_color(th.muted, th.text, hov_t));
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      r.x + 33.0F,
                                      r.y,
                                      r.h,
@@ -1691,7 +1684,7 @@ void render_chat_view(UiCtx& ctx,
             kPillH,
         };
         ctx.dl.pill(date_pill, th.fill(0.85F));
-        ctx.atlas.draw_text_centered_y(ctx.dl,
+        draw_text_centered_y(ctx.dl, ctx.atlas,
                                        date_pill.x + 9.0F,
                                        date_pill.y,
                                        date_pill.h,
@@ -1731,7 +1724,7 @@ void render_chat_view(UiCtx& ctx,
             const Rect pill{ax, body_y, std::min(pw, max_ax - ax), 20.0F};
             ctx.dl.pill(pill, att_bg);
             ctx.dl.icon(IconKind::file_code, pill.x + 10.0F, pill.center_y(), 10.5F, th.accent);
-            ctx.atlas.draw_text_centered_y(ctx.dl,
+            draw_text_centered_y(ctx.dl, ctx.atlas,
                                            pill.x + 19.0F,
                                            pill.y,
                                            pill.h,
@@ -1816,7 +1809,7 @@ void render_chat_view(UiCtx& ctx,
               const Color ts_col = lerp_color(faint_text_color(th), th.muted, copy_alpha);
               const float prev_op = ctx.dl.opacity();
               ctx.dl.set_opacity(prev_op * ts_alpha);
-              ctx.atlas.draw_text_centered_y(ctx.dl,
+              draw_text_centered_y(ctx.dl, ctx.atlas,
                                              ts_x,
                                              bubble.y + bubble.h - 21.0F,
                                              16.0F,
@@ -1864,8 +1857,7 @@ void render_chat_view(UiCtx& ctx,
               ctx.smooth(widget_id("chat.user.reply", user_msg_hash), ctx.is_hovered(reply_r) ? 1.0F : 0.0F, 18.0F);
           const Color rep_col = lerp_color(th.muted, th.accent, rep_hov);
           ctx.dl.icon(IconKind::thread, reply_r.x + 6.0F, reply_r.center_y(), 11.0F, rep_col);
-          ctx.atlas.draw_text_centered_y(
-              ctx.dl, reply_r.x + 16.0F, reply_r.y, reply_r.h, label, type::meta, rep_col, FontStyle::medium);
+          draw_text_centered_y(ctx.dl, ctx.atlas, reply_r.x + 16.0F, reply_r.y, reply_r.h, label, type::meta, rep_col, FontStyle::medium);
         }
         continue;
       }
@@ -1898,19 +1890,17 @@ void render_chat_view(UiCtx& ctx,
         const FontMetrics name_fm = ctx.atlas.metrics(type::ui, FontStyle::semibold);
         const float hdr_baseline = screen_y + name_fm.baseline_offset_for_center(18.0F);
         const float name_w = ctx.atlas.measure_text(sp_name, type::ui, FontStyle::semibold);
-        ctx.atlas.draw_text_baseline(ctx.dl, msg_x, hdr_baseline, sp_name, type::ui, th.text, FontStyle::semibold);
+        draw_text_baseline(ctx.dl, ctx.atlas, msg_x, hdr_baseline, sp_name, type::ui, th.text, FontStyle::semibold);
         float hx = msg_x + name_w + 8.0F;
         const std::string agent_ts = format_relative_time_ms(msg.created_at_ms, now_ms, msg.timestamp_label);
         if (!agent_ts.empty()) {
-          ctx.atlas
-              .draw_text_baseline(ctx.dl, hx, hdr_baseline, agent_ts, type::meta, th.muted, FontStyle::regular);
+          draw_text_baseline(ctx.dl, ctx.atlas, hx, hdr_baseline, agent_ts, type::meta, th.muted, FontStyle::regular);
           hx += ctx.atlas.measure_text(agent_ts, type::meta, FontStyle::regular) + 8.0F;
         }
         if (msg.streaming) {
           const float pulse = 0.45F + 0.55F * std::abs(std::sin(ctx.time_sec * 3.8F));
           ctx.dl.circle(hx + 4.0F, screen_y + 9.0F, 3.0F, th.blue.with_alpha(pulse));
-          ctx.atlas
-              .draw_text_baseline(ctx.dl, hx + 11.0F, hdr_baseline, "responding…", type::meta, th.blue, FontStyle::medium);
+          draw_text_baseline(ctx.dl, ctx.atlas, hx + 11.0F, hdr_baseline, "responding…", type::meta, th.blue, FontStyle::medium);
         } else if (msg.stopped) {
           draw_badge(ctx, hx, screen_y + 0.5F, "Stopped", th.panel, th.muted, type::meta, th.line_soft);
         }
@@ -2078,7 +2068,7 @@ void render_chat_view(UiCtx& ctx,
           if (meta_alpha > 0.01F) {
             const float prev_op = ctx.dl.opacity();
             ctx.dl.set_opacity(prev_op * meta_alpha);
-            ctx.atlas.draw_text_centered_y(ctx.dl,
+            draw_text_centered_y(ctx.dl, ctx.atlas,
                                            msg_x + 2.0F,
                                            foot_y,
                                            14.0F,
@@ -2119,8 +2109,7 @@ void render_chat_view(UiCtx& ctx,
             const Color cnt_col = rx.user_reacted ? rv.active_text : lerp_color(th.subtext, th.text, chip_hov);
             ctx.dl.pill(chip, bg);
             ctx.dl.icon(rv.icon, chip.x + 10.0F + kRxIcon * 0.5F, chip.center_y(), kRxIcon, icon_col, 0.0F, rx.user_reacted);
-            ctx.atlas.draw_text_centered_y(
-                ctx.dl, chip.x + 10.0F + kRxIcon + 5.5F, chip.y, chip.h, cnt, type::meta, cnt_col, FontStyle::medium);
+            draw_text_centered_y(ctx.dl, ctx.atlas, chip.x + 10.0F + kRxIcon + 5.5F, chip.y, chip.h, cnt, type::meta, cnt_col, FontStyle::medium);
             ctx.add_hit(
                 chip,
                 [&intents, id = msg.id, k = rx.key]() {
@@ -2134,7 +2123,7 @@ void render_chat_view(UiCtx& ctx,
             if (rem_w >= 48.0F) {
               const float prev_op = ctx.dl.opacity();
               ctx.dl.set_opacity(prev_op * bar_alpha);
-              ctx.atlas.draw_text_centered_y(ctx.dl,
+              draw_text_centered_y(ctx.dl, ctx.atlas,
                                              rx_x + 6.0F,
                                              foot_y,
                                              kRxH,
@@ -2235,7 +2224,7 @@ void render_chat_view(UiCtx& ctx,
   const float hdr_baseline = header_rect.y + title_fm.baseline_offset_for_center(header_rect.h);
   const float title_avail = std::max(40.0F, max_left_x - title_x);
   const float natural_title_w = ctx.atlas.measure_text(active_title, type::body, FontStyle::semibold);
-  ctx.atlas.draw_text_baseline(ctx.dl,
+  draw_text_baseline(ctx.dl, ctx.atlas,
                                title_x,
                                hdr_baseline,
                                active_title,
@@ -2254,12 +2243,11 @@ void render_chat_view(UiCtx& ctx,
       const Rect ws_pill{meta_x, header_rect.center_y() - 10.5F, pill_w, 21.0F};
       ctx.dl.rect(ws_pill, 6.0F, th.fill(0.95F));
       ctx.dl.icon(IconKind::folder, ws_pill.x + 11.0F, ws_pill.center_y(), 10.5F, th.muted);
-      ctx.atlas.draw_text_centered_y(
-          ctx.dl, ws_pill.x + 21.0F, ws_pill.y, ws_pill.h, ws, type::meta, th.subtext, FontStyle::mono);
+      draw_text_centered_y(ctx.dl, ctx.atlas, ws_pill.x + 21.0F, ws_pill.y, ws_pill.h, ws, type::meta, th.subtext, FontStyle::mono);
       meta_x = ws_pill.right() + 10.0F;
     }
   } else if (!active_subtitle.empty() && meta_x + 40.0F < max_left_x) {
-    ctx.atlas.draw_text_baseline(ctx.dl,
+    draw_text_baseline(ctx.dl, ctx.atlas,
                                  meta_x,
                                  hdr_baseline,
                                  active_subtitle,
@@ -2377,7 +2365,7 @@ void render_chat_view(UiCtx& ctx,
                         }
                       });
     if (!count_str.empty()) {
-      ctx.atlas.draw_text_centered_y(ctx.dl,
+      draw_text_centered_y(ctx.dl, ctx.atlas,
                                      input_r.x + input_r.w + 8.0F,
                                      strip.y,
                                      strip.h,

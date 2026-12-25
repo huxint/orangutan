@@ -1,24 +1,42 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "gfx/ui_instance.hpp"
 #include "gfx/vk_abi.hpp"
-#include "text/font_atlas.hpp"
-#include "ui/primitives.hpp"
-#include "ui/theme.hpp"
-
-struct SDL_Window;
+#include "model/renderer_info.hpp"
 
 namespace orangutan::vkui {
 
-struct RendererInfo {
-  std::string device_name{};
-  std::string driver_version{};
-  std::string api_version{};
-  std::string present_mode{"FIFO"};
-  bool validation{false};
+/// Narrow POD frame payload submitted to `VkRenderer` without depending on `DrawList` or `Theme`.
+struct FrameView {
+  std::span<const UiInstance> instances{};
+  float dpr{1.0F};
+  float window_corner_radius_px{0.0F};
+  std::array<float, 4> clear_rgba{0.0F, 0.0F, 0.0F, 1.0F};
+};
+
+/// Narrow POD view of the CPU R8 glyph atlas for incremental GPU staging upload.
+struct AtlasUploadView {
+  std::uint32_t width{0U};
+  std::uint32_t height{0U};
+  std::span<const std::uint8_t> pixels{};
+  bool dirty{false};
+  std::uint32_t dirty_row_start{0U};
+  std::uint32_t dirty_row_end{0U};
+};
+
+/// Window-system callbacks injected by the host (e.g. SDL3) so `desktop-vk-ui` stays free of window-toolkit headers.
+struct WindowSurfaceHooks {
+  PFN_vkGetInstanceProcAddr get_instance_proc_addr{nullptr};
+  std::vector<const char*> instance_extensions{};
+  std::function<bool(VkInstance instance, VkSurfaceKHR& surface_out, std::string& err_out)> create_surface{};
+  std::function<VkExtent2D()> query_pixel_extent{};
 };
 
 class VkRenderer {
@@ -29,7 +47,7 @@ public:
   VkRenderer(const VkRenderer&) = delete;
   VkRenderer& operator=(const VkRenderer&) = delete;
 
-  bool init_window(SDL_Window* window,
+  bool init_window(WindowSurfaceHooks hooks,
                    bool enable_validation,
                    std::string& error_out,
                    bool enable_transparency = true);
@@ -43,14 +61,16 @@ public:
     error,
   };
 
-  /// Synchronize swapchain extent before UI layout so DrawList coordinates match Vulkan viewport 1:1.
+  /// Synchronize swapchain extent before UI layout so instance coordinates match Vulkan viewport 1:1.
   bool sync_swapchain(std::uint32_t width, std::uint32_t height);
-  PresentStatus render_frame(const DrawList& dl, FontAtlas& atlas, Color clear_color);
-  bool render_offscreen_png(const DrawList& dl,
-                            FontAtlas& atlas,
-                            Color clear_color,
+  /// Submit one window frame. Sets `*atlas_uploaded_out = true` only after the GPU submit succeeds.
+  PresentStatus render_frame(const FrameView& frame, const AtlasUploadView& atlas, bool* atlas_uploaded_out = nullptr);
+  /// Render one headless offscreen frame and write RGBA PNG to `png_path`.
+  bool render_offscreen_png(const FrameView& frame,
+                            const AtlasUploadView& atlas,
                             const std::string& png_path,
-                            std::string& error_out);
+                            std::string& error_out,
+                            bool* atlas_uploaded_out = nullptr);
 
   void on_resize(std::uint32_t width, std::uint32_t height);
   void shutdown();
@@ -91,7 +111,9 @@ private:
   };
 
   static constexpr std::uint32_t kFramesInFlight = 2U;
-  static constexpr std::uint32_t kInitialInstances = 65536U;
+  static constexpr std::uint32_t kInitialInstances = 8192U;
+  static constexpr std::uint32_t kDefaultAtlasWidth = 4096U;
+  static constexpr std::uint32_t kDefaultAtlasHeight = 2048U;
 
   struct FrameSync {
     VkCommandBuffer cmd{VK_NULL_HANDLE};
@@ -105,7 +127,13 @@ private:
     VkDeviceMemory atlas_staging_mem{VK_NULL_HANDLE};
     void* atlas_staging_mapped{nullptr};
     VkDescriptorSet desc_set{VK_NULL_HANDLE};
+    bool acquire_sem_pending{false};
   };
+
+  [[nodiscard]] std::uint32_t active_frame_count() const noexcept {
+    return offscreen_ ? 1U : kFramesInFlight;
+  }
+  [[nodiscard]] VkExtent2D query_window_pixel_extent() const noexcept;
 
   bool load_global_api(PFN_vkGetInstanceProcAddr gipa, std::string& err);
   bool load_instance_api(std::string& err);
@@ -123,25 +151,35 @@ private:
   [[nodiscard]] std::vector<DeviceCandidate> rank_physical_devices(bool require_present) const;
   bool create_device_for_candidate(const DeviceCandidate& cand, bool require_present, std::string& err);
   void destroy_device_resources();
+  bool create_render_pass_and_pipelines(VkFormat target_format, VkImageLayout final_layout, std::string& err);
+  void destroy_render_pass_and_pipelines();
   bool create_core_resources(VkFormat target_format, VkImageLayout final_layout, std::string& err);
   bool create_atlas_resources(std::uint32_t w, std::uint32_t h, std::string& err);
   void destroy_atlas_resources();
   void update_atlas_descriptors();
-  bool ensure_atlas_resources(const FontAtlas& atlas);
+  bool ensure_atlas_resources(const AtlasUploadView& atlas);
   bool ensure_instance_capacity(FrameSync& f, std::uint32_t needed);
+  bool recreate_signaled_fence(FrameSync& f);
+  bool recreate_pending_semaphores();
   bool create_swapchain(std::uint32_t w, std::uint32_t h, std::string& err);
   bool recreate_swapchain(std::uint32_t w, std::uint32_t h);
   void destroy_swapchain_attachments();
   void destroy_swapchain();
   bool create_offscreen_target(std::uint32_t w, std::uint32_t h, std::string& err);
-  bool upload_atlas_if_dirty(FrameSync& f, FontAtlas& atlas);
+  bool upload_atlas_if_dirty(FrameSync& f, const AtlasUploadView& atlas, bool& did_upload);
+  void record_ui_pass(const FrameSync& f,
+                      VkFramebuffer framebuffer,
+                      const FrameView& frame,
+                      std::uint32_t count,
+                      bool apply_srgb_clear);
   std::uint32_t find_memory_type(std::uint32_t type_bits, VkFlags required_props) const;
   bool create_buffer(VkDeviceSize size, VkFlags usage, VkFlags mem_props, VkBuffer& buf, VkDeviceMemory& mem);
 
   VkApi vk_{};
   void* dl_vulkan_{nullptr};
-  SDL_Window* window_{nullptr};
+  WindowSurfaceHooks surface_hooks_{};
   bool offscreen_{false};
+  bool device_lost_{false};
   bool validation_active_{false};
   bool target_is_srgb_{false};
   bool swapchain_dirty_{false};
@@ -187,7 +225,7 @@ private:
   VkDescriptorPool desc_pool_{VK_NULL_HANDLE};
   VkCommandPool cmd_pool_{VK_NULL_HANDLE};
 
-  // Glyph atlas GPU resources (dynamically sized to match FontAtlas; per-FrameSync staging buffers)
+  // Glyph atlas GPU resources (dynamically sized to match CPU atlas; per-FrameSync staging buffers)
   VkImage atlas_image_{VK_NULL_HANDLE};
   VkDeviceMemory atlas_mem_{VK_NULL_HANDLE};
   VkImageView atlas_view_{VK_NULL_HANDLE};
@@ -197,7 +235,7 @@ private:
   VkDeviceSize atlas_staging_bytes_{0U};
   bool atlas_initialized_{false};
 
-  FrameSync frames_[kFramesInFlight]{};
+  std::array<FrameSync, kFramesInFlight> frames_{};
   std::uint32_t frame_index_{0U};
 };
 

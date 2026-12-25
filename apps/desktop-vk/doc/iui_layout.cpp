@@ -115,8 +115,7 @@ struct ToneColors {
   std::size_t pos = 0U;
   std::size_t best = 0U;
   while (pos < text.size()) {
-    char32_t cp = 0;
-    const std::size_t len = decode_utf8_codepoint(text, pos, cp);
+    const std::size_t len = decode_utf8_codepoint(text, pos).len;
     if (len == 0U) {
       break;
     }
@@ -337,8 +336,7 @@ struct RichLine {
         prev_was_non_ws = false;
         continue;
       }
-      char32_t cp = 0;
-      const std::size_t len = decode_utf8_codepoint(sv, pos, cp);
+      const auto [cp, len] = decode_utf8_codepoint(sv, pos);
       if (len == 0U) {
         break;
       }
@@ -352,8 +350,7 @@ struct RichLine {
       const std::size_t s = pos;
       pos += len;
       while (pos < sv.size() && sv[pos] != ' ' && sv[pos] != '\t' && sv[pos] != '\n') {
-        char32_t ncp = 0;
-        const std::size_t nlen = decode_utf8_codepoint(sv, pos, ncp);
+        const auto [ncp, nlen] = decode_utf8_codepoint(sv, pos);
         if (nlen == 0U || is_cjk_or_wide(ncp)) {
           break;
         }
@@ -450,8 +447,7 @@ struct RichLine {
         while (p < ca.text.size()) {
           std::size_t end = p;
           while (end < ca.text.size()) {
-            char32_t cp = 0;
-            const std::size_t clen = decode_utf8_codepoint(ca.text, end, cp);
+            const std::size_t clen = decode_utf8_codepoint(ca.text, end).len;
             if (clen == 0U) {
               break;
             }
@@ -461,8 +457,7 @@ struct RichLine {
             end += clen;
           }
           if (end == p) {
-            char32_t cp = 0;
-            end = p + std::max<std::size_t>(1U, decode_utf8_codepoint(ca.text, p, cp));
+            end = p + std::max<std::size_t>(1U, decode_utf8_codepoint(ca.text, p).len);
           }
           append_piece(ca.style, ca.text.substr(p, end - p));
           if (end < ca.text.size()) {
