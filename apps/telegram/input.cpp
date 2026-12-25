@@ -1,11 +1,14 @@
 #include "input.hpp"
-#include "../shared/image.hpp"
-#include "host.hpp"
 
 #include <algorithm>
+#include <array>
+
 #include <asio/this_coro.hpp>
+
 #include <oran/hook/bus.hpp>
-#include <sodium/utils.h>
+
+#include "../shared/image.hpp"
+#include "host.hpp"
 
 namespace orangutan::telegram_host {
 namespace {

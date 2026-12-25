@@ -71,6 +71,8 @@ struct ResolvedPath {
   std::optional<std::size_t> override_root_index{};
 };
 
+/// Resolves model-supplied paths against pinned directory authorities for
+/// the primary workspace root and configured extra read/write roots.
 class Workspace {
 public:
   [[nodiscard]] static core::Result<Workspace> create(std::string_view root, WorkspaceOptions options = {});

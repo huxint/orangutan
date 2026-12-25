@@ -27,6 +27,8 @@ struct PoolOptions {
 
 class Pool;
 
+/// Exclusive RAII lease to a pool's single writer connection and statement
+/// cache. Releases the writer slot on destruction or `release()`.
 class WriterLease {
 public:
   WriterLease() noexcept = default;
@@ -53,6 +55,8 @@ private:
   friend class Pool;
 };
 
+/// RAII lease to one pooled read-only connection and its statement cache.
+/// Releases the reader slot back to the pool on destruction or `release()`.
 class ReaderLease {
 public:
   ReaderLease() noexcept = default;
@@ -81,6 +85,8 @@ private:
   friend class Pool;
 };
 
+/// Async SQLite connection pool managing one writer and a fixed set of
+/// readers, each with its own statement cache and cancel-aware leases.
 class Pool {
 public:
   Pool() noexcept;

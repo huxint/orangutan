@@ -65,6 +65,8 @@ struct SessionRepositoryOptions {
   std::string migrations_directory;
 };
 
+/// Persists session metadata, ordered message rows, and checkpoints.
+/// Borrows the `Pool`, which must outlive all repository operations.
 class SessionRepository {
 public:
   explicit SessionRepository(Pool& pool, SessionRepositoryOptions options = {}) noexcept;

@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <optional>
-#include <oran/core/working_context.hpp>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,6 +9,7 @@
 #include <oran/async/awaitable_fwd.hpp>
 #include <oran/core/message.hpp>
 #include <oran/core/result.hpp>
+#include <oran/core/working_context.hpp>
 
 namespace orangutan::storage {
 class SessionRepository;
@@ -34,6 +34,8 @@ struct ContextSnapshot {
   std::int64_t message_count{};
 };
 
+/// Session transcript and working-context checkpoint store backed by a
+/// borrowed `storage::SessionRepository`, which must outlive all operations.
 class Store {
 public:
   explicit Store(storage::SessionRepository& repository) noexcept;

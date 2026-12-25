@@ -1,12 +1,15 @@
 #include "chat.hpp"
-#include "../shared/image.hpp"
 
 #include <algorithm>
 #include <array>
+
 #include <asio/this_coro.hpp>
 #include <nlohmann/json.hpp>
+
 #include <oran/core/str.hpp>
 #include <oran/hook/bus.hpp>
+
+#include "../shared/image.hpp"
 
 namespace orangutan::qq_chat {
 namespace {
@@ -89,11 +92,11 @@ channel::Message resolve_reference(channel::Message message, const Json& deliver
   if (!message.reply_to)
     return message;
   auto& reply = *message.reply_to;
-  auto matches = [&](const Json& item) {
+  auto matches = [&reply](const Json& item) {
     return (!reply.reference_key.empty() && item.value("reference_key", std::string{}) == reply.reference_key) ||
            (!reply.message_id.empty() && item.value("id", std::string{}) == reply.message_id);
   };
-  auto restore = [&](const Json& item) {
+  auto restore = [&reply](const Json& item) {
     reply.message_id = item.value("id", std::string{});
     reply.sender = item.value("sender", std::string{});
     reply.text = item.value("text", std::string{});
@@ -164,7 +167,8 @@ Result<std::vector<std::string>> split_markdown(std::string_view text, std::size
   std::vector<std::string> parts;
   std::string part, fence;
   const auto capacity = limit - 80;
-  auto flush = [&] {
+  const auto max_fence_len = std::min<std::size_t>(64, capacity / 2);
+  auto flush = [&part, &fence, &parts] {
     if (!fence.empty())
       part += "\n" + fence.substr(0, 3);
     parts.push_back(std::move(part));
@@ -174,11 +178,13 @@ Result<std::vector<std::string>> split_markdown(std::string_view text, std::size
     const auto newline = text.find('\n');
     auto line = text.substr(0, newline == std::string_view::npos ? text.size() : newline + 1);
     text.remove_prefix(line.size());
-    const bool marker = line.size() <= 64 && (line.starts_with("```") || line.starts_with("~~~"));
+    const bool marker = line.size() <= max_fence_len && (line.starts_with("```") || line.starts_with("~~~"));
     if (marker && part.size() + line.size() > capacity)
       flush();
     const auto original = line;
     while (!line.empty()) {
+      if (part.size() >= capacity)
+        flush();
       const auto fragment = core::str::truncate_to_code_point(line, capacity - part.size());
       if (fragment.empty()) {
         flush();

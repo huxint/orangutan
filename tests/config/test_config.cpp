@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -1300,4 +1301,41 @@ TEST_CASE("Config::parse bounds integers before narrowing", "[unit][config]") {
 })json");
   REQUIRE_FALSE(result.has_value());
   CHECK(result.error().kind() == core::ErrorKind::config);
+
+  auto replay_overflow = config::Config::parse(R"json({
+  "permissions": {
+    "ask": [
+      {"tool_pattern": "FileWrite", "replay_max": 4294967296}
+    ]
+  }
+})json");
+  REQUIRE_FALSE(replay_overflow.has_value());
+  CHECK(replay_overflow.error().kind() == core::ErrorKind::config);
+}
+
+TEST_CASE("Config::load_file enforces max_bytes with bounded reads", "[unit][config]") {
+  const auto temp_path =
+      std::filesystem::temp_directory_path() / "oran-config-bounded-read-test.json";
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+    }
+  } cleanup{temp_path};
+
+  const std::string payload = R"json({"runtime":{"workers":3}})json";
+  {
+    std::ofstream out{temp_path, std::ios::binary | std::ios::trunc};
+    REQUIRE(out.good());
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+  }
+
+  auto exact = config::Config::load_file(temp_path.string(), config::LoadOptions{.max_bytes = payload.size()});
+  REQUIRE(exact.has_value());
+  CHECK(exact->runtime().workers == 3);
+
+  auto too_small = config::Config::load_file(temp_path.string(), config::LoadOptions{.max_bytes = payload.size() - 1});
+  REQUIRE_FALSE(too_small.has_value());
+  CHECK(too_small.error().kind() == core::ErrorKind::invalid_argument);
 }

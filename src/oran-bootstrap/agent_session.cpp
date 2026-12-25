@@ -4,7 +4,6 @@
 #include <chrono>
 #include <format>
 #include <limits>
-#include <nlohmann/json.hpp>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -12,6 +11,7 @@
 #include <asio/co_spawn.hpp>
 #include <asio/error.hpp>
 #include <asio/use_awaitable.hpp>
+#include <nlohmann/json.hpp>
 
 #include <oran/agent.hpp>
 #include <oran/bootstrap/background_tasks.hpp>
@@ -428,16 +428,19 @@ public:
       auto next = tasks->next_completion(owner);
       if (!next)
         break;
-      claim.ids.push_back(*next);
       auto additional = tasks->claim_completion(owner, *next);
       if (!additional)
         co_return std::unexpected(std::move(additional).error());
+      if (!*additional)
+        break;
+      claim.ids.push_back(std::move(*next));
     }
     auto result = co_await run_prompt({.prompt = {}}, claim.ids);
     if (!result)
       co_return std::unexpected(std::move(result).error());
     for (const auto& id : claim.ids)
       tasks->finish_completion(owner, id, true);
+    claim.ids.clear();
     co_return std::optional<agent::PromptResult>{std::move(*result)};
   }
 

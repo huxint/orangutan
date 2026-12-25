@@ -26,10 +26,8 @@ struct ApprovalRequest {
   std::chrono::seconds ttl{3600};
 };
 
-/// Signed approval token. Move-only data carrier; not constructible
-/// outside `ApprovalAuthority::issue` in normal use, but the fields are
-/// public so deserializers (a future audit-log replay flow) can rebuild
-/// it from on-disk bytes.
+/// Signed approval token issued by `ApprovalAuthority::issue`. Fields remain
+/// public so deserializers can rebuild a token from on-disk bytes.
 struct ApprovalToken {
   std::string tool_name;
   std::string identity;
@@ -60,7 +58,7 @@ struct ApprovalToken {
 ///                                          `reason=mac_mismatch`.
 ///
 /// Failures attach the rejection `reason` as an `Error::with` context
-/// entry so the audit-log slice can record *why* a token failed without
+/// entry so audit sinks can record *why* a token failed without
 /// re-running verification.
 class ApprovalAuthority {
 public:

@@ -7,4 +7,5 @@
 #include <oran/tool/output.hpp>
 #include <oran/tool/path-locks.hpp>
 #include <oran/tool/registry.hpp>
+#include <oran/tool/team.hpp>
 #include <oran/tool/workspace.hpp>

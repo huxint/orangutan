@@ -136,6 +136,8 @@ struct RunTurnResult {
   core::WorkingContext checkpoint;
 };
 
+/// Orchestrates multi-iteration provider and tool turns over a borrowed
+/// `provider::System` and `provider::Route`, which must outlive the loop.
 class Loop {
 public:
   Loop(provider::System& provider, provider::Route route, LoopOptions options = {});

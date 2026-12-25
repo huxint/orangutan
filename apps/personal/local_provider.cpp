@@ -16,6 +16,7 @@
 #include <oran/core/message.hpp>
 #include <oran/core/role.hpp>
 #include <oran/core/stop_reason.hpp>
+#include <oran/core/str.hpp>
 #include <oran/tool/builtins.hpp>
 
 namespace orangutan::personal {
@@ -144,7 +145,7 @@ LocalDemoProvider::send(provider::Request request, provider::ModelTarget target,
       const nlohmann::json args{
           {"id", std::format("pref-{}", call_seq_.load())},
           {"kind", "user"},
-          {"title", prompt.substr(0, std::min<std::size_t>(prompt.size(), 48))},
+          {"title", std::string{core::str::truncate_to_code_point(prompt, 48)}},
           {"body", prompt},
           {"importance", 0.8},
           {"tags", nlohmann::json::array({"personal", "preference"})},

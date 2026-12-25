@@ -70,7 +70,7 @@ inline constexpr std::size_t kDefaultMaxOutputTextBytes = 256U * 1024U;
 inline constexpr std::size_t kDefaultMaxOutputDataBytes = 1024U * 1024U;
 
 /// Byte caps applied at the dispatch/scheduler boundary. A cap value of 0
-/// disables that channel's cap; the defaults match spec 0014.
+/// disables that channel's cap.
 struct OutputCapOptions {
   std::size_t max_text_bytes{kDefaultMaxOutputTextBytes};
   std::size_t max_data_bytes{kDefaultMaxOutputDataBytes};

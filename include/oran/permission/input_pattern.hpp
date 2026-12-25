@@ -12,6 +12,8 @@ class RE2;
 
 namespace orangutan::permission {
 
+/// Move-only compiled RE2 regular expression for matching serialized tool
+/// input in permission rules. Equality compares the source pattern string.
 class InputPattern {
 public:
   /// Compile `pattern` into a `re2::RE2`. On success returns the wrapped
@@ -39,8 +41,7 @@ public:
   InputPattern& operator=(InputPattern&&) noexcept;
   ~InputPattern();
 
-  /// Equality on the source pattern string. See the file-level comment for
-  /// the rationale (never call into re2 for equality).
+  /// Equality compares the source pattern string rather than inspecting RE2 state.
   friend bool operator==(const InputPattern& lhs, const InputPattern& rhs) noexcept {
     return lhs.pattern_ == rhs.pattern_;
   }

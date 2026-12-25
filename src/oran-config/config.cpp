@@ -12,7 +12,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
@@ -128,6 +127,17 @@ struct IntegerOf<std::optional<T>> {
   using type = T;
 };
 
+template <class T>
+[[nodiscard]] constexpr std::int64_t max_integer_for() noexcept {
+  using Value = typename IntegerOf<T>::type;
+  static_assert(std::integral<Value>);
+  if constexpr (std::cmp_less(std::numeric_limits<Value>::max(), kMaxInteger)) {
+    return static_cast<std::int64_t>(std::numeric_limits<Value>::max());
+  } else {
+    return kMaxInteger;
+  }
+}
+
 struct ParseState {
   bool strict{false};
   std::vector<ConfigWarning> warnings{};
@@ -203,9 +213,10 @@ public:
   }
 
   template <class T>
-  void integer(std::string_view key, T& out, std::int64_t min = 1, std::int64_t max = kMaxInteger) {
-    field(key, [&](const json& value, const std::string& path) -> Result<void> {
-      auto parsed = integer_value(value, path, min, max);
+  void integer(std::string_view key, T& out, std::int64_t min = 1, std::int64_t max = max_integer_for<T>()) {
+    const auto bounded_max = std::min(max, max_integer_for<T>());
+    field(key, [&out, min, bounded_max](const json& value, const std::string& path) -> Result<void> {
+      auto parsed = integer_value(value, path, min, bounded_max);
       if (!parsed) {
         return std::unexpected(std::move(parsed).error());
       }
@@ -231,7 +242,7 @@ public:
   /// Strings expand `${NAME}` and `${NAME:-default}` environment references.
   template <class T>
   void string(std::string_view key, T& out, bool non_empty = false) {
-    field(key, [&](const json& value, const std::string& path) -> Result<void> {
+    field(key, [&out, non_empty](const json& value, const std::string& path) -> Result<void> {
       auto parsed = string_value(value, path, non_empty);
       if (!parsed) {
         return std::unexpected(std::move(parsed).error());
@@ -247,7 +258,7 @@ public:
   }
 
   void strings(std::string_view key, std::vector<std::string>& out, bool non_empty = false) {
-    field(key, [&](const json& value, const std::string& path) -> Result<void> {
+    field(key, [&out, non_empty](const json& value, const std::string& path) -> Result<void> {
       auto parsed = string_array(value, path, non_empty);
       if (!parsed) {
         return std::unexpected(std::move(parsed).error());
@@ -451,7 +462,7 @@ void parse_profile(Fields& f, ProfileConfig& out) {
   f.required_string("base_url", out.base_url);
   f.required_string("api_key_env", out.api_key_env);
   f.object("pricing", out.pricing, parse_pricing);
-  f.integer("thinking_budget", out.thinking_budget, 1, std::numeric_limits<std::uint32_t>::max());
+  f.integer("thinking_budget", out.thinking_budget, 1);
   f.object("cache", out.cache, parse_cache);
 }
 
@@ -486,7 +497,7 @@ void parse_rule(Fields& f, PermissionRuleConfig& out) {
                  .with("regex_error", compiled.error()));
     }
   }
-  f.integer("replay_max", out.replay_max, 0, std::numeric_limits<std::uint32_t>::max());
+  f.integer("replay_max", out.replay_max, 0);
   f.integer("approval_ttl_seconds", out.approval_ttl_seconds, 0);
 }
 
@@ -568,10 +579,8 @@ core::Result<Config> Config::load_file(std::string_view path, LoadOptions option
       return std::unexpected(Error::not_found("config file not found").with("path", path_text));
     }
 
-    // Cap the file size before reading to bound memory under a malformed or
-    // hostile config file. 16 MiB is far above any plausible hand-authored
-    // config; the loader is single-shot at startup so a tighter bound is
-    // appropriate.
+    // Fast-path size reject before opening, plus a bounded streaming read below
+    // so a file that grows after stat cannot bypass max_bytes.
     const auto file_size = std::filesystem::file_size(fs_path, ec);
     if (ec) {
       return std::unexpected(
@@ -590,8 +599,26 @@ core::Result<Config> Config::load_file(std::string_view path, LoadOptions option
     }
 
     auto contents = std::string{};
-    contents.reserve(static_cast<std::size_t>(file_size));
-    contents.assign(std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{});
+    const auto max_bytes = static_cast<std::size_t>(
+        std::min<std::uint64_t>(options.max_bytes, std::numeric_limits<std::size_t>::max()));
+    contents.reserve(std::min<std::size_t>(static_cast<std::size_t>(file_size), max_bytes));
+
+    std::array<char, 8192> chunk{};
+    while (input) {
+      const auto remaining = max_bytes - contents.size();
+      const auto to_read = remaining < chunk.size() ? remaining + 1 : chunk.size();
+      input.read(chunk.data(), static_cast<std::streamsize>(to_read));
+      const auto got = static_cast<std::size_t>(input.gcount());
+      if (got == 0) {
+        break;
+      }
+      if (got > remaining) {
+        return std::unexpected(Error::invalid_argument("config file exceeds max_bytes")
+                                   .with("path", path_text)
+                                   .with("max_bytes", std::to_string(options.max_bytes)));
+      }
+      contents.append(chunk.data(), got);
+    }
     if (input.bad()) {
       return std::unexpected(Error::io("failed to read config file").with("path", path_text));
     }

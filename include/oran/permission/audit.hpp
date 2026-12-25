@@ -36,7 +36,7 @@ struct AuditEvent {
   /// `permission_decision` for dispatch, `cancellation_lag` for a tool that
   /// outlived batch cancellation.
   std::string event_kind{"permission_decision"};
-  /// Required by `StorageAuditSink`; see secrets-and-state "Identity And Scope".
+  /// Required by `StorageAuditSink`; identifies the session/agent scope boundary.
   std::string scope_key;
   std::string agent_key;
   std::string tool_name;
@@ -53,6 +53,8 @@ struct AuditEvent {
   std::string metadata_json{"{}"};
 };
 
+/// Durable sink interface for permission decisions and tool-cancellation
+/// audit events. Implementations own persistence or in-memory recording.
 class AuditSink {
 public:
   AuditSink() = default;

@@ -123,7 +123,7 @@ consumes dynamic message values.
 
 ```text
 <oran/agent.hpp> <oran/async.hpp> <oran/bootstrap.hpp> <oran/channel.hpp> <oran/config.hpp>
-<oran/hook.hpp> <oran/http.hpp> <oran/io.hpp> <oran/memory.hpp>
+<oran/core.hpp> <oran/hook.hpp> <oran/http.hpp> <oran/io.hpp> <oran/memory.hpp>
 <oran/permission.hpp> <oran/prompt.hpp> <oran/provider.hpp>
 <oran/storage.hpp> <oran/tool.hpp>
 ```

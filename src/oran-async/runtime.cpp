@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <asio/executor_work_guard.hpp>
 #include <asio/io_context.hpp>
@@ -48,7 +49,7 @@ struct Runtime::Impl {
   asio::thread_pool io_workers;
   asio::thread_pool cpu_workers;
   std::atomic<RunState> state{RunState::idle};
-  bool joined{false};
+  std::once_flag join_once;
   std::mutex run_error_mutex;
   std::optional<core::Error> run_error;
 
@@ -104,12 +105,11 @@ private:
   }
 
   [[nodiscard]] core::Result<void> join_workers() {
-    if (!joined) {
+    std::call_once(join_once, [this] {
       io_workers.join();
       cpu_workers.stop();
       cpu_workers.join();
-      joined = true;
-    }
+    });
     if (auto error = take_run_error(); error) {
       return std::unexpected(std::move(*error));
     }
@@ -137,7 +137,7 @@ private:
 
   [[nodiscard]] std::optional<core::Error> take_run_error() {
     const std::scoped_lock lock{run_error_mutex};
-    return std::move(run_error);
+    return std::exchange(run_error, std::nullopt);
   }
 };
 

@@ -24,6 +24,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <oran/async.hpp>
+#include <oran/core.hpp>
 
 #include "../test-helpers/run_async.hpp"
 
@@ -120,6 +121,40 @@ TEST_CASE("Runtime::stop_and_join reports start-mode worker exceptions", "[unit]
   REQUIRE(std::ranges::any_of(stopped.error().context(), [](const auto& entry) {
     return entry.first == "reason" && entry.second == "start boom";
   }));
+
+  // Subsequent join must see no stale moved-from error.
+  REQUIRE(runtime.stop_and_join().has_value());
+}
+
+TEST_CASE("Runtime::join synchronizes concurrent joiners", "[unit][async][runtime]") {
+  async::Runtime runtime{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
+  std::atomic_bool worker_done{false};
+  std::promise<void> started;
+  auto started_future = started.get_future();
+
+  REQUIRE(runtime.start().has_value());
+  asio::post(runtime.executor(), [&] {
+    started.set_value();
+    std::this_thread::sleep_for(15ms);
+    worker_done.store(true, std::memory_order_release);
+    runtime.stop();
+  });
+  REQUIRE(started_future.wait_for(1s) == std::future_status::ready);
+
+  core::Result<void> join_a{};
+  core::Result<void> join_b{};
+  std::thread t1([&] {
+    join_a = runtime.join();
+    CHECK(worker_done.load(std::memory_order_acquire));
+  });
+  std::thread t2([&] {
+    join_b = runtime.join();
+    CHECK(worker_done.load(std::memory_order_acquire));
+  });
+  t1.join();
+  t2.join();
+  REQUIRE(join_a.has_value());
+  REQUIRE(join_b.has_value());
 }
 
 TEST_CASE("Runtime rejects a second run after stop", "[unit][async][runtime]") {

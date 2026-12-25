@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <array>
-#include <asio/this_coro.hpp>
 #include <format>
+
+#include <asio/this_coro.hpp>
 #include <nlohmann/json.hpp>
+#include <sodium.h>
+
 #include <oran/async/sleep.hpp>
 #include <oran/hook/bus.hpp>
-#include <sodium.h>
 
 namespace orangutan::bootstrap {
 namespace {
@@ -172,8 +174,10 @@ async::Awaitable<Result<QQCredentials>> connect_impl(QQConnectOptions& options) 
         credentials.app_secret = std::move(*secret);
         co_return credentials;
       }
-      const auto delay = std::min(options.poll_interval,
-                                  std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+      if (remaining <= std::chrono::milliseconds::zero())
+        co_return std::unexpected(Error::timeout(options.timeout));
+      const auto delay = std::min(options.poll_interval, remaining);
       auto slept = co_await async::sleep_for(executor, delay);
       if (!slept)
         co_return std::unexpected(slept.error());

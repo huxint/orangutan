@@ -18,6 +18,7 @@
 #include <oran/core/time.hpp>
 #include <oran/core/turn_id.hpp>
 #include <oran/hook.hpp>
+#include <oran/io/blocking.hpp>
 #include <oran/memory.hpp>
 #include <oran/storage/pool.hpp>
 
@@ -87,20 +88,31 @@ void print_usage() {
   return opts;
 }
 
-[[nodiscard]] std::string read_stdin_line() {
-  std::string line;
-  char ch = 0;
-  while (true) {
-    const int c = std::fgetc(stdin);
-    if (c == EOF || c == '\n') {
-      break;
-    }
-    ch = static_cast<char>(c);
-    if (ch != '\r') {
-      line.push_back(ch);
-    }
-  }
-  return line;
+[[nodiscard]] async::Awaitable<core::Result<std::optional<std::string>>>
+read_stdin_line_async(asio::any_io_executor blocking_executor) {
+  co_return co_await io::run_blocking(std::move(blocking_executor),
+                                      [](std::stop_token) -> core::Result<std::optional<std::string>> {
+                                        std::string line;
+                                        bool saw_any = false;
+                                        while (true) {
+                                          const int c = std::fgetc(stdin);
+                                          if (c == EOF) {
+                                            if (!saw_any) {
+                                              return std::optional<std::string>{std::nullopt};
+                                            }
+                                            break;
+                                          }
+                                          saw_any = true;
+                                          if (c == '\n') {
+                                            break;
+                                          }
+                                          const auto ch = static_cast<char>(c);
+                                          if (ch != '\r') {
+                                            line.push_back(ch);
+                                          }
+                                        }
+                                        return std::optional<std::string>{std::move(line)};
+                                      });
 }
 
 struct TerminalSink final : provider::EventSink {
@@ -174,6 +186,13 @@ int main(int argc, char** argv) {
       runtime.cpu_executor(),
       bootstrap::RuntimeAssemblyOptions{
           .audit_db_path = (state_dir / "audit.db").string(),
+          .workspace_options =
+              tool::WorkspaceOptions{
+                  .extra_read_roots = cfg.permissions().workspace.extra_read_roots,
+                  .extra_write_roots = cfg.permissions().workspace.extra_write_roots,
+              },
+          .trace_enabled = cfg.trace().enabled,
+          .hook_blocking_timeout = std::chrono::milliseconds{cfg.hooks().timeout_ms},
           .sessions_db_path = (state_dir / "sessions.db").string(),
           .longterm_memory_db_path = (state_dir / "memory.db").string(),
       });
@@ -226,7 +245,8 @@ int main(int argc, char** argv) {
       hook::Sink{
           .id = "terminal-approval",
           .observe = {},
-          .decide = [](hook::Event, hook::PayloadPtr payload) -> async::Awaitable<core::Result<hook::HookDecision>> {
+          .decide = [blocking = runtime.cpu_executor()](hook::Event, hook::PayloadPtr payload)
+              -> async::Awaitable<core::Result<hook::HookDecision>> {
             const auto* ask = std::get_if<hook::PermissionAskRenderedPayload>(payload.get());
             if (ask == nullptr) {
               co_return hook::HookDecision{.kind = hook::HookDecisionKind::proceed};
@@ -235,9 +255,12 @@ int main(int argc, char** argv) {
             std::println("  参数: {}", ask->input_json);
             std::print("  允许这次操作吗？[y/N]: ");
             std::fflush(stdout);
-            const auto answer = read_stdin_line();
-            if (answer == "y" || answer == "Y" || answer == "yes") {
-              co_return hook::HookDecision{.kind = hook::HookDecisionKind::proceed};
+            const auto answer = co_await read_stdin_line_async(blocking);
+            if (!answer) {
+              co_return std::unexpected(answer.error());
+            }
+            if (*answer && (**answer == "y" || **answer == "Y" || **answer == "yes")) {
+              co_return hook::HookDecision{.kind = hook::HookDecisionKind::proceed, .reason = "approved_in_terminal"};
             }
             co_return hook::HookDecision{.kind = hook::HookDecisionKind::veto, .reason = "declined_in_terminal"};
           },
@@ -248,7 +271,8 @@ int main(int argc, char** argv) {
   TerminalSink terminal_sink;
   asio::co_spawn(
       strand,
-      [&]() -> async::Awaitable<void> {
+      [&runtime, &strand, &assembly, &cfg, &reminders, &opts, provider_ptr, &route, &terminal_sink, &exit_code]()
+          -> async::Awaitable<void> {
         auto migrated = co_await asio::co_spawn(runtime.cpu_executor(), reminders.migrate(), asio::use_awaitable);
         if (!migrated) {
           std::println(stderr, "Error migrating personal.db: {}", migrated.error().message());
@@ -257,7 +281,7 @@ int main(int argc, char** argv) {
           co_return;
         }
 
-        auto make_session = [&]() {
+        auto make_session = [&strand, &runtime, &assembly, &cfg, provider_ptr, &route, &terminal_sink]() {
           return bootstrap::AgentSession::create(bootstrap::AgentSessionOptions{
               .executor = strand,
               .blocking_executor = runtime.cpu_executor(),
@@ -298,10 +322,11 @@ int main(int argc, char** argv) {
         while (true) {
           std::print("\n你 > ");
           std::fflush(stdout);
-          if (std::feof(stdin)) {
+          const auto read = co_await read_stdin_line_async(runtime.cpu_executor());
+          if (!read || !*read) {
             break;
           }
-          const auto line = read_stdin_line();
+          const auto& line = **read;
           if (line.empty()) {
             continue;
           }

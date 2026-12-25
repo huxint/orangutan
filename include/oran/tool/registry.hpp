@@ -222,8 +222,8 @@ struct DispatchContext {
   /// Agent making the call. Defaults to empty so unit tests that don't care
   /// about the agent identifier can stay terse.
   std::string agent_key;
-  /// Operator / agent identity bound to the call. Carried into the audit row
-  /// and (eventually) into the approval broker.
+  /// Operator / agent identity bound to the call. Carried into audit rows
+  /// and approval-broker checks.
   std::string identity;
 };
 
@@ -264,6 +264,8 @@ enum class DispatchPolicy {
   runtime
 };
 
+/// Owns registered tool definitions and handlers, dispatching calls through
+/// hooks, path admission, permission/approval checks, audit, and output caps.
 class Registry {
 public:
   Registry() = default;

@@ -457,3 +457,31 @@ TEST_CASE("QQ empty status acknowledgments cannot confirm message delivery") {
     CHECK(pending->next_part == 0);
   });
 }
+
+TEST_CASE("Channel builds each reply request once before sending") {
+  orangutan::tests::run_async([](asio::io_context&) -> async::Awaitable<void> {
+    hook::Bus bus;
+    int render_calls = 0, sends = 0;
+    auto opts = options(bus);
+    opts.render_reply = [&](const channel::Message& msg, std::string_view text, std::size_t part)
+        -> core::Result<channel::Request> {
+      ++render_calls;
+      return channel::telegram().reply(msg, text, part);
+    };
+    auto dispatcher = channel::Dispatcher::create(
+        channel::telegram(),
+        [&](channel::Conversation, channel::Request request) -> async::Awaitable<core::Result<channel::Response>> {
+          if (request.path == "/sendMessage")
+            ++sends;
+          co_return telegram_success();
+        },
+        [](channel::Message) -> async::Awaitable<core::Result<std::string>> { co_return std::string(8001, 'a'); },
+        std::move(opts));
+    REQUIRE(dispatcher);
+    auto delivered = co_await (*dispatcher)->handle(message());
+    REQUIRE(delivered);
+    CHECK(delivered->parts_sent == 3);
+    CHECK(sends == 3);
+    CHECK(render_calls == 3);
+  });
+}

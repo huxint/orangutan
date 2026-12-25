@@ -220,6 +220,8 @@ struct LoadOptions {
   std::uint64_t max_bytes{16ULL * 1024 * 1024};
 };
 
+/// Validated, immutable runtime configuration parsed from JSON with
+/// environment substitution and optional strict unknown-field checking.
 class Config {
 public:
   Config() = default;

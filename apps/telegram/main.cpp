@@ -218,8 +218,8 @@ int main(int argc, char** argv) try {
     tasks = std::move(*created);
   }
   auto& hooks = assembly ? assembly->hook_bus() : probe_hooks;
-  telegram_host::Api api = [&](telegram_host::PollMethod method,
-                               std::string payload) -> async::Awaitable<core::Result<channel::Response>> {
+  telegram_host::Api api = [&http, &token](telegram_host::PollMethod method,
+                                           std::string payload) -> async::Awaitable<core::Result<channel::Response>> {
     http::BodyRequest body;
     body.method = "POST";
     body.url = "https://api.telegram.org/bot" + token + "/" + std::string{core::enum_name(method)};
@@ -234,8 +234,8 @@ int main(int argc, char** argv) try {
   };
   auto outbound = bootstrap::channel_http_transport(
       http,
-      [&](channel::Conversation) -> async::Awaitable<core::Result<std::string>> { co_return token; });
-  telegram_host::DownloadImage download = [&](std::string path) -> async::Awaitable<core::Result<std::string>> {
+      [&token](channel::Conversation) -> async::Awaitable<core::Result<std::string>> { co_return token; });
+  telegram_host::DownloadImage download = [&http, &token](std::string path) -> async::Awaitable<core::Result<std::string>> {
     http::BodyRequest request;
     request.url = "https://api.telegram.org/file/bot" + token + "/" + path;
     request.timeout = std::chrono::seconds{20};
@@ -270,7 +270,7 @@ int main(int argc, char** argv) try {
                      co_return;
                    }},
                   {hook::Event::provider_request, hook::Event::tool_before, hook::Event::tool_after});
-  auto owner = [&](core::TurnId id) {
+  auto owner = [&state, &options](core::TurnId id) {
     channel::Conversation conversation{channel::Platform::telegram,
                                        state->bot,
                                        channel::ChatKind::direct,
@@ -278,7 +278,17 @@ int main(int argc, char** argv) try {
                                        {}};
     return bootstrap::TaskOwner{id, channel::conversation_key(conversation), "telegram", options.user};
   };
-  auto ensure_session = [&](core::TurnId id) -> core::Result<bootstrap::AgentSession*> {
+  auto ensure_session = [&active_session,
+                         &session,
+                         &strand,
+                         &runtime,
+                         &assembly,
+                         &config,
+                         &provider,
+                         &presentation,
+                         &owner,
+                         &options,
+                         &tasks](core::TurnId id) -> core::Result<bootstrap::AgentSession*> {
     if (active_session != id) {
       session.reset();
       active_session = id;
@@ -308,7 +318,8 @@ int main(int argc, char** argv) try {
     return session.get();
   };
   channel::RunTurn turn =
-      [&, image_transport = outbound](channel::Message message) -> async::Awaitable<core::Result<std::string>> {
+      [image_transport = outbound, &download, &hooks, &image_rules, &ensure_session, &state](
+          channel::Message message) -> async::Awaitable<core::Result<std::string>> {
     auto prompt = co_await telegram_host::prepare_prompt(message, image_transport, download, hooks, image_rules);
     if (!prompt) {
       if (prompt.error().kind() == core::ErrorKind::cancelled)
@@ -325,16 +336,16 @@ int main(int argc, char** argv) try {
   };
   telegram_host::BackgroundPort background;
   if (tasks) {
-    background.active = [&](core::TurnId id) {
+    background.active = [&tasks, &owner](core::TurnId id) {
       return std::ranges::any_of(tasks->list(owner(id)), [](const auto& task) {
         return task.state == bootstrap::TaskState::queued || task.state == bootstrap::TaskState::running ||
                task.state == bootstrap::TaskState::cancelling || !task.acknowledged;
       });
     };
-    background.next = [&](core::TurnId id) {
+    background.next = [&tasks, &owner](core::TurnId id) {
       return tasks->next_completion(owner(id));
     };
-    background.complete = [&](core::TurnId id, std::string task) -> async::Awaitable<core::Result<std::string>> {
+    background.complete = [&ensure_session](core::TurnId id, std::string task) -> async::Awaitable<core::Result<std::string>> {
       auto current = ensure_session(id);
       if (!current)
         co_return std::unexpected(current.error());
@@ -345,7 +356,7 @@ int main(int argc, char** argv) try {
         co_return std::unexpected(core::Error::internal("completion was already handled"));
       co_return std::move((**result).text);
     };
-    background.control = [&](core::TurnId id, telegram_host::TaskCommand command) -> core::Result<std::string> {
+    background.control = [&tasks, &owner](core::TurnId id, telegram_host::TaskCommand command) -> core::Result<std::string> {
       const auto key = owner(id);
       if (command == telegram_host::TaskCommand::stop) {
         tasks->cancel_owner(key);
@@ -394,7 +405,7 @@ int main(int argc, char** argv) try {
   asio::cancellation_signal cancellation;
   asio::signal_set signals{strand, SIGINT, SIGTERM};
   bool stopping = false;
-  signals.async_wait([&](const asio::error_code& error, int) {
+  signals.async_wait([&stopping, &cancellation](const asio::error_code& error, int) {
     if (!error) {
       stopping = true;
       cancellation.emit(asio::cancellation_type::all);
@@ -403,7 +414,19 @@ int main(int argc, char** argv) try {
   int exit_code = 1;
   asio::co_spawn(
       strand,
-      [&]() -> async::Awaitable<core::Result<void>> {
+      [&options,
+       &api,
+       &outbound,
+       &turn,
+       &hooks,
+       &directory,
+       &state,
+       &runtime,
+       &presentation,
+       &assembly,
+       &provider,
+       &background,
+       &tasks]() -> async::Awaitable<core::Result<void>> {
         core::Result<void> result = std::unexpected(core::Error::internal("Telegram host failed"));
         bool threw = false;
         try {
@@ -417,7 +440,7 @@ int main(int argc, char** argv) try {
               *state,
               runtime.cpu_executor(),
               presentation.get(),
-              [&](core::TurnId id) -> async::Awaitable<core::Result<std::string>> {
+              [&assembly, &runtime, &provider](core::TurnId id) -> async::Awaitable<core::Result<std::string>> {
                 auto status = co_await bootstrap::inspect_session(*assembly, id, "telegram", runtime.cpu_executor());
                 if (!status)
                   co_return std::unexpected(status.error());
@@ -442,7 +465,9 @@ int main(int argc, char** argv) try {
         }
         co_return result;
       },
-      asio::bind_cancellation_slot(cancellation.slot(), [&](std::exception_ptr exception, core::Result<void> result) {
+      asio::bind_cancellation_slot(
+          cancellation.slot(),
+          [&exit_code, &stopping, &signals, &runtime](std::exception_ptr exception, core::Result<void> result) {
         exit_code = !exception && (result || (stopping && result.error().kind() == core::ErrorKind::cancelled)) ? 0 : 1;
         if (exception || !result)
           std::println(stderr,

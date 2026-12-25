@@ -26,6 +26,8 @@ struct HttpProviderBackendOptions {
   provider::SecretLookup secrets{};
 };
 
+/// Owns the configured HTTP client, provider adapters, and resolved route
+/// assembled from `config::Config`. Must outlive sessions using `system()`.
 class HttpProviderBackend {
 public:
   [[nodiscard]] static core::Result<HttpProviderBackend> build(const config::Config& config,

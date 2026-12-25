@@ -2,18 +2,21 @@
 
 #include <algorithm>
 #include <array>
-#include <asio/this_coro.hpp>
+#include <atomic>
 #include <charconv>
+
+#include <asio/this_coro.hpp>
 #include <nlohmann/json.hpp>
+#include <sodium/utils.h>
+
 #include <oran/async/channel.hpp>
 #include <oran/hook/bus.hpp>
-#include <sodium/utils.h>
 
 namespace orangutan::bootstrap {
 struct QQTokenSource::Impl {
   QQTokenOptions options;
   async::Channel<bool> gate;
-  std::size_t callers{};
+  std::atomic<std::size_t> callers{0};
   std::string token;
   std::chrono::steady_clock::time_point valid_until{};
   explicit Impl(QQTokenOptions value) : options(std::move(value)), gate(options.executor, 1) {}
@@ -25,15 +28,15 @@ struct QQTokenSource::Impl {
     using core::Error;
     if (conversation.platform != channel::Platform::qq || conversation.account != options.app_id)
       co_return std::unexpected(Error{core::ErrorKind::auth, "QQ credential account mismatch"});
-    if (callers >= 32)
-      co_return std::unexpected(Error{core::ErrorKind::mailbox_overflowed, "QQ credential admission is full"});
-    ++callers;
+    const auto previous = callers.fetch_add(1, std::memory_order_acq_rel);
     struct Admission {
-      std::size_t& count;
+      std::atomic<std::size_t>& count;
       ~Admission() {
-        --count;
+        count.fetch_sub(1, std::memory_order_acq_rel);
       }
     } admission{callers};
+    if (previous >= 32)
+      co_return std::unexpected(Error{core::ErrorKind::mailbox_overflowed, "QQ credential admission is full"});
     auto locked = co_await gate.receive();
     if (!locked)
       co_return std::unexpected(locked.error());

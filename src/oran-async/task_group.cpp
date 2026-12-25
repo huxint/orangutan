@@ -55,7 +55,7 @@ struct CompletedRecord {
   const auto executor = co_await asio::this_coro::executor;
   const auto now = std::chrono::steady_clock::now();
   const auto remaining = deadline > now ? deadline - now : std::chrono::steady_clock::duration::zero();
-  co_return co_await async::sleep_for(executor, std::chrono::duration_cast<std::chrono::milliseconds>(remaining));
+  co_return co_await async::sleep_for(executor, remaining);
 }
 
 }  // namespace
@@ -196,9 +196,8 @@ struct TaskGroup::Impl : std::enable_shared_from_this<TaskGroup::Impl> {
 
   /// Full spawn-ordered report after a bounded join: completed outcomes merged
   /// with `lagging` rows for children still active at the deadline. Drains the
-  /// completed queue like `drain_completed`; active children are NOT removed —
-  /// an abandoned child records its outcome later through `finish`, which is
-  /// safe because every spawned child retains the group state.
+  /// completed queue like `drain_completed`; active children stay registered so
+  /// late completions record into the retained group state via `finish`.
   [[nodiscard]] TaskGroupReport timed_join_report() {
     const std::scoped_lock lock{mutex};
     auto report = TaskGroupReport{};

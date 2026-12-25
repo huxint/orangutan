@@ -319,6 +319,7 @@ TEST_CASE("Telegram final reply waits for the in-flight draft and never revives 
                    [&](std::exception_ptr exception, Result<channel::Delivery> result) {
                      CHECK_FALSE(exception);
                      REQUIRE(result);
+                     CHECK(result->activity_failures == 0);
                      REQUIRE(completed.try_send(true));
                    });
     auto closing = co_await draining.receive();

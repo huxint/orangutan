@@ -292,11 +292,7 @@ Result<TaskSnapshot> BackgroundTasks::start(const AgentSessionOptions& parent,
       request.label.size() > 120 || !core::str::is_valid_utf8(request.label) ||
       std::ranges::any_of(request.label, [](unsigned char c) { return c < 0x20 || c == 0x7f; }))
     return std::unexpected(Error::invalid_argument("invalid background task prompt or label"));
-  impl_->prune();
-  const auto unfinished =
-      std::ranges::count_if(impl_->jobs, [](const auto& job) { return !task_terminal(job->snapshot.state); });
-  if (impl_->closed || impl_->jobs.size() >= impl_->options.max_records ||
-      static_cast<std::size_t>(unfinished) >= impl_->options.max_running + impl_->options.max_queued)
+  if (!impl_->has_capacity())
     return std::unexpected(Error{core::ErrorKind::mailbox_overflowed, "background task capacity reached"});
   auto id = core::generate_turn_id();
   if (!id)

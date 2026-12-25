@@ -57,6 +57,8 @@ struct SseEvent {
 /// transport thread.
 using SseEventCallback = std::function<void(const SseEvent&)>;
 
+/// Cancel-aware asynchronous HTTP and SSE client backed by libcurl.
+/// Blocking transport work runs on the caller-supplied executor.
 class Client {
 public:
   /// The caller-owned executor is where libcurl's blocking transport work

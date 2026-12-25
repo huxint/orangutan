@@ -1,15 +1,17 @@
 #include "login.hpp"
 
+#include <csignal>
+#include <filesystem>
+#include <print>
+
 #include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/signal_set.hpp>
-#include <csignal>
-#include <filesystem>
+#include <qrencode.h>
+
 #include <oran/async/runtime.hpp>
 #include <oran/hook/bus.hpp>
-#include <print>
-#include <qrencode.h>
 
 namespace {
 using namespace orangutan;
@@ -105,7 +107,7 @@ int main(int argc, char** argv) try {
     options.rules.push_back({.verdict = permission::Verdict::allow, .tool_pattern = operation});
   asio::cancellation_signal cancellation;
   asio::signal_set signals{strand, SIGINT, SIGTERM};
-  signals.async_wait([&](const asio::error_code& error, int) {
+  signals.async_wait([&cancellation](const asio::error_code& error, int) {
     if (!error)
       cancellation.emit(asio::cancellation_type::all);
   });
@@ -115,7 +117,7 @@ int main(int argc, char** argv) try {
       qq_login::run(probe, std::move(options), *directory, runtime.cpu_executor()),
       asio::bind_cancellation_slot(
           cancellation.slot(),
-          [&](std::exception_ptr exception, core::Result<std::string> result) {
+          [probe, &exit_code, &signals, &runtime](std::exception_ptr exception, core::Result<std::string> result) {
             if (!exception && result) {
               std::println("QQ bot {}: {}", *result, probe ? "credentials verified" : "binding saved");
               exit_code = 0;

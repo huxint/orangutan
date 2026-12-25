@@ -1,18 +1,22 @@
-#include "protocol.hpp"
 #include <oran/channel/dispatcher.hpp>
 
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include <asio/awaitable.hpp>
 #include <asio/redirect_error.hpp>
 #include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+
 #include <oran/async/task_group.hpp>
+#include <oran/core/str.hpp>
 #include <oran/hook/bus.hpp>
+
+#include "protocol.hpp"
 
 namespace orangutan::channel {
 namespace {
@@ -169,18 +173,19 @@ struct Dispatcher::Impl {
   }
 
   async::Awaitable<Result<Delivery>> deliver(Entry& entry) {
-    // Preflight every part before any send (including QQ's passive-reply limit).
-    for (std::size_t i = entry.reply.next_part; i < entry.reply.parts.size(); ++i) {
+    // Build and validate every remaining part before any send (including QQ's passive-reply limit).
+    const auto start = entry.reply.next_part;
+    std::vector<Request> requests;
+    requests.reserve(entry.reply.parts.size() - start);
+    for (std::size_t i = start; i < entry.reply.parts.size(); ++i) {
       auto request = reply(entry.message, entry.reply.parts[i], i);
       if (!request)
         co_return std::unexpected(request.error());
+      requests.push_back(std::move(*request));
     }
-    for (; entry.reply.next_part < entry.reply.parts.size(); ++entry.reply.next_part) {
+    for (std::size_t i = 0; i < requests.size(); ++i, ++entry.reply.next_part) {
       const auto part = entry.reply.next_part;
-      auto request = reply(entry.message, entry.reply.parts[part], part);
-      if (!request)
-        co_return std::unexpected(request.error());
-      auto receipt = co_await send(entry.message, std::move(*request), "ChannelSend");
+      auto receipt = co_await send(entry.message, std::move(requests[i]), "ChannelSend");
       if (!receipt)
         co_return std::unexpected(receipt.error().with("confirmed_parts", std::to_string(part)));
       ++entry.delivery.parts_sent;
@@ -236,8 +241,7 @@ struct Dispatcher::Impl {
     if ((!answer->empty() && parts->empty()) || parts->size() > options.max_reply_bytes)
       co_return std::unexpected(Error::invalid_argument("invalid channel reply parts"));
     for (const auto& part : *parts) {
-      auto valid = split_text(part, limit);
-      if (part.empty() || !valid || valid->size() != 1)
+      if (part.empty() || limit < 4 || part.size() > limit || !core::str::is_valid_utf8(part))
         co_return std::unexpected(Error::invalid_argument("invalid channel reply part"));
     }
     entry.reply.parts = std::move(*parts);

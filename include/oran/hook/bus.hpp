@@ -28,6 +28,8 @@ struct BusOptions {
   friend bool operator==(const BusOptions&, const BusOptions&) = default;
 };
 
+/// Process-local hook event dispatcher supporting bounded advisory fan-out
+/// and sequential blocking gate decisions.
 class Bus {
 public:
   explicit Bus(BusOptions options = {});

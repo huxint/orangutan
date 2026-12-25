@@ -77,42 +77,35 @@ inline constexpr std::string_view TASK_CANCEL_NAME{"TaskCancel"};
 /// rather than adding separate narrow wrapper tools.
 [[nodiscard]] core::Result<void> register_shell_exec(Registry& registry);
 
-/// Register the `MemoryRecall` tool. Searches long-term memory through the
-/// runtime supplied on `DispatchContext::memory_recall`. Input shape: `{"query": <string>,
+/// Register the `MemoryRecall` tool. Searches long-term memory through
+/// `DispatchContext::memory_recall`. Input shape: `{"query": <string>,
 /// "limit"?: positive integer <= 20 (default 5), "kinds"?: [<RecordKind wire
-/// spelling>]}`. The concrete memory runtime lives outside `oran-tool`, so
-/// this built-in uses audited runtime dispatch with host-bound scope
-/// without making the tool library depend on `oran-memory`. Successful calls
-/// return deterministic recall text plus structured `data_json` with recalled
-/// record metadata.
+/// spelling>]}`. Successful calls return deterministic recall text plus
+/// structured `data_json` with recalled record metadata.
 [[nodiscard]] core::Result<void> register_memory_recall(Registry& registry);
 
 /// Register the `MemoryRemember` tool. Upserts one long-term memory record
-/// through the runtime supplied on `DispatchContext::memory_remember`;
-/// scope and write policy belong to that service. Input shape:
-/// `{"id": <string>, "kind": <RecordKind wire spelling>, "title": <string>,
-/// "body": <string>, "importance"?: number in [0,1] (default 0.5),
-/// "tags"?: [<string>], "linked_record_ids"?: [<string>]}`.
-/// The concrete memory backend lives outside `oran-tool`, so this built-in
-/// uses audited runtime dispatch without making
-/// the tool library depend on `oran-memory`. Successful calls return a short
-/// confirmation text plus structured `data_json` with saved record metadata.
+/// through `DispatchContext::memory_remember`; scope and write policy belong
+/// to that service. Input shape: `{"id": <string>, "kind": <RecordKind wire
+/// spelling>, "title": <string>, "body": <string>, "importance"?: number in
+/// [0,1] (default 0.5), "tags"?: [<string>], "linked_record_ids"?: [<string>]}`.
+/// Successful calls return short confirmation text plus structured `data_json`
+/// with saved record metadata.
 [[nodiscard]] core::Result<void> register_memory_remember(Registry& registry);
 
 /// Register the `MemoryForget` tool. Removes one long-term memory record in
-/// the current agent scope through the runtime supplied on
-/// `DispatchContext::memory_forget`.
-/// Input shape: `{"id": <string>}`. The concrete memory backend lives outside
-/// `oran-tool`, so this built-in uses audited runtime
-/// registry dispatch without making the tool library depend on `oran-memory`.
-/// Successful calls are idempotent and return a short confirmation text plus
-/// structured `data_json` with the scoped removed key.
+/// the current agent scope through `DispatchContext::memory_forget`. Input
+/// shape: `{"id": <string>}`. Successful calls are idempotent and return short
+/// confirmation text plus structured `data_json` with the scoped removed key.
 [[nodiscard]] core::Result<void> register_memory_forget(Registry& registry);
 
 /// Register the built-in workspace filesystem and shell tools.
 [[nodiscard]] core::Result<void> register_builtins(Registry& registry);
 
-/// Register the memory tools after the host has supplied memory services.
+/// Register the memory tools (`MemoryRecall`, `MemoryRemember`, `MemoryForget`).
+/// Concrete memory backends live outside `oran-tool` and are injected via
+/// `DispatchContext` callbacks using audited runtime dispatch with host-bound
+/// scope, avoiding a dependency from `oran-tool` on `oran-memory`.
 [[nodiscard]] core::Result<void> register_memory_tools(Registry& registry);
 
 }  // namespace orangutan::tool

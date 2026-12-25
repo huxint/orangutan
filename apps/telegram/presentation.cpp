@@ -1,13 +1,16 @@
 #include "presentation.hpp"
-#include "format.hpp"
+
 #include <charconv>
 
 #include <asio/redirect_error.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+
 #include <oran/async/task_group.hpp>
 #include <oran/core/str.hpp>
 #include <oran/hook/bus.hpp>
+
+#include "format.hpp"
 
 namespace orangutan::telegram_host {
 using core::Error;
@@ -41,9 +44,15 @@ void Presentation::accepted() {
 async::Awaitable<Result<void>> Presentation::prepare_final() {
   closing_ = true;
   timer_.cancel();
+  if (!tasks_)
+    co_return Result<void>{};
   auto joined = co_await tasks_->join();
-  if (!joined)
+  tasks_.reset();
+  if (!joined) {
+    ++draft_failures_;
     co_return std::unexpected(joined.error());
+  }
+  draft_failures_ += static_cast<unsigned>(joined->failed());
   co_return Result<void>{};
 }
 void Presentation::on_text_delta(std::string_view delta) {
@@ -211,8 +220,12 @@ async::Awaitable<Result<channel::Delivery>> Presentation::deliver(channel::Dispa
   co_await asio::this_coro::throw_if_cancelled(false);
   closing_ = true;
   timer_.cancel();
-  auto joined = co_await tasks_->join();
-  tasks_.reset();
+  std::size_t task_failures = 0;
+  if (tasks_) {
+    auto joined = co_await tasks_->join();
+    tasks_.reset();
+    task_failures = joined ? joined->failed() : 1;
+  }
   if (admitted_)
     co_await react(delivered && *delivered ? Phase::done : Phase::failed);
   message_.reset();
@@ -223,7 +236,7 @@ async::Awaitable<Result<channel::Delivery>> Presentation::deliver(channel::Dispa
     co_return std::unexpected(delivered->error());
   if (cancelled)
     co_return std::unexpected(Error::cancelled());
-  (*delivered)->activity_failures += reaction_failures_ + draft_failures_ + (joined ? joined->failed() : 1);
+  (*delivered)->activity_failures += reaction_failures_ + draft_failures_ + task_failures;
   co_return std::move(**delivered);
 }
 }  // namespace orangutan::telegram_host

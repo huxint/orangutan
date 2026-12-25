@@ -2,6 +2,7 @@
 #include "../test-helpers/run_async.hpp"
 
 #include <nlohmann/json.hpp>
+#include <oran/core/str.hpp>
 #include <oran/hook/bus.hpp>
 
 namespace {
@@ -152,4 +153,24 @@ TEST_CASE("QQ Markdown splitting closes and reopens fenced code within passive l
   REQUIRE(parts);
   REQUIRE(parts->size() == 1);
   CHECK(parts->front() == "中文🙂\n**bold**");
+
+  // Minimum limit (128 => capacity 48): oversized fence headers must not underflow capacity - part.size().
+  const auto oversized_fence = "```" + std::string(52, 'a') + "\n" + std::string(60, 'x') + "\n```";
+  parts = qq_chat::split_markdown(oversized_fence, 128);
+  REQUIRE(parts);
+  CHECK(parts->size() >= 2);
+  for (const auto& part : *parts) {
+    CHECK(part.size() <= 128);
+    CHECK(core::str::is_valid_utf8(part));
+  }
+
+  const auto bounded_fence = "```cpp\n" + std::string(90, 'y') + "\n```";
+  parts = qq_chat::split_markdown(bounded_fence, 128);
+  REQUIRE(parts);
+  CHECK(parts->size() >= 2);
+  for (const auto& part : *parts) {
+    CHECK(part.size() <= 128);
+    CHECK(part.starts_with("```cpp\n"));
+    CHECK(part.ends_with("```"));
+  }
 }

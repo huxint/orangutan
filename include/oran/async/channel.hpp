@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,8 @@
 
 namespace orangutan::async {
 
+/// Bounded, cancel-aware FIFO coroutine channel. Thread-safe across executors;
+/// completions resume on each awaiting handler's associated executor.
 template <typename T>
 class Channel {
 public:
@@ -300,11 +303,6 @@ private:
             auto sender = pop_front(senders_);
             completions.push_back(complete_send(std::move(sender.complete), std::unexpected(channel_closed_error())));
           }
-          while (!receivers_.empty() && !values_.empty()) {
-            auto receiver = pop_front(receivers_);
-            auto value = pop_front(values_);
-            completions.push_back(complete_receive(std::move(receiver.complete), std::move(value)));
-          }
           while (!receivers_.empty()) {
             auto receiver = pop_front(receivers_);
             completions.push_back(
@@ -340,13 +338,10 @@ private:
       std::vector<Deferred> completions;
       {
         const std::scoped_lock lock{mutex_};
-        for (auto it = senders_.begin(); it != senders_.end(); ++it) {
-          if (it->id == id) {
-            auto sender = std::move(*it);
-            senders_.erase(it);
-            completions.push_back(complete_send(std::move(sender.complete), std::unexpected(core::Error::cancelled())));
-            break;
-          }
+        if (const auto it = std::ranges::find(senders_, id, &PendingSend::id); it != senders_.end()) {
+          auto sender = std::move(*it);
+          senders_.erase(it);
+          completions.push_back(complete_send(std::move(sender.complete), std::unexpected(core::Error::cancelled())));
         }
       }
       run_deferred(completions);
@@ -356,14 +351,11 @@ private:
       std::vector<Deferred> completions;
       {
         const std::scoped_lock lock{mutex_};
-        for (auto it = receivers_.begin(); it != receivers_.end(); ++it) {
-          if (it->id == id) {
-            auto receiver = std::move(*it);
-            receivers_.erase(it);
-            completions.push_back(
-                complete_receive(std::move(receiver.complete), std::unexpected(core::Error::cancelled())));
-            break;
-          }
+        if (const auto it = std::ranges::find(receivers_, id, &PendingReceive::id); it != receivers_.end()) {
+          auto receiver = std::move(*it);
+          receivers_.erase(it);
+          completions.push_back(
+              complete_receive(std::move(receiver.complete), std::unexpected(core::Error::cancelled())));
         }
       }
       run_deferred(completions);

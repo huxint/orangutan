@@ -15,6 +15,8 @@ struct RuntimeConfig {
   std::size_t cpu_workers{1};
 };
 
+/// Owns the Asio IO context and worker thread pools for coroutines and
+/// blocking work. Callers drive it with `run()` or `start()`/`stop_and_join()`.
 class Runtime {
 public:
   explicit Runtime(RuntimeConfig config = RuntimeConfig{});
@@ -33,9 +35,9 @@ public:
 
   /// Spawn the io workers and return immediately, leaving the runtime running
   /// on its own threads. Use this when another event loop owns the calling
-  /// thread (e.g. the Slint desktop UI): `start()` then drive the UI, and pair
-  /// teardown with `stop_and_join()`. Returns a `conflict` error if already
-  /// running or stopped.
+  /// thread (e.g. the SDL3/Vulkan desktop loop): `start()` then drive the UI,
+  /// and pair teardown with `stop_and_join()`. Returns a `conflict` error if
+  /// already running or stopped.
   [[nodiscard]] core::Result<void> start();
   /// Wait for a started runtime to be stopped by its work owner. Unlike
   /// stop_and_join(), this preserves pending coroutine cleanup.

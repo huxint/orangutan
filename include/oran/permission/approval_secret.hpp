@@ -8,6 +8,8 @@
 
 namespace orangutan::permission {
 
+/// Move-only 32-byte HMAC-SHA-256 signing key. Zeroes key material on
+/// destruction and provides constant-time MAC verification.
 class ApprovalSecret {
 public:
   /// HMAC-SHA-256 key length in bytes. libsodium's

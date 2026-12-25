@@ -90,58 +90,25 @@ resolve_database_path(std::string_view workspace, std::string_view override_path
   return {};
 }
 
-[[nodiscard]] Result<storage::MigrationReport> run_audit_migration_inline(const std::string& audit_path,
-                                                                          std::size_t reader_count,
-                                                                          std::size_t statement_cache_capacity) {
-  asio::io_context io;
-  auto temp_pool_result = storage::Pool::open(io.get_executor(),
-                                              storage::PoolOptions{
-                                                  .path = audit_path,
-                                                  .reader_count = reader_count,
-                                                  .statement_cache_capacity = statement_cache_capacity,
-                                              });
-  if (!temp_pool_result) {
-    return std::unexpected(std::move(temp_pool_result).error());
-  }
-  auto temp_pool = std::move(*temp_pool_result);
-  storage::AuditRepository repo{temp_pool};
-
-  return run_result_inline(io, repo.migrate(), "audit migration");
-}
-
-/// Drive the session repository migration to completion before the long-lived
-/// sessions pool is opened on the caller-supplied executor.
-[[nodiscard]] Result<storage::MigrationReport> run_session_migration_inline(const std::string& sessions_path,
-                                                                            std::size_t reader_count,
-                                                                            std::size_t statement_cache_capacity) {
-  asio::io_context io;
-  auto temp_pool_result = storage::Pool::open(io.get_executor(),
-                                              storage::PoolOptions{
-                                                  .path = sessions_path,
-                                                  .reader_count = reader_count,
-                                                  .statement_cache_capacity = statement_cache_capacity,
-                                              });
-  if (!temp_pool_result) {
-    return std::unexpected(std::move(temp_pool_result).error());
-  }
-  auto temp_pool = std::move(*temp_pool_result);
-  storage::SessionRepository repo{temp_pool};
-
-  return run_result_inline(io, repo.migrate(), "session migration");
-}
-
-/// Drive the long-term memory migration to completion before the long-lived
-/// memory pool is opened on the caller-supplied executor.
 [[nodiscard]] Result<storage::MigrationReport>
-run_longterm_memory_migration_inline(const std::string& memory_path,
-                                     std::size_t reader_count,
-                                     std::size_t statement_cache_capacity) {
+migrate_database_inline(const std::string& path, std::span<const storage::Migration> migrations) {
+  auto connection = storage::Connection::open(storage::ConnectionOptions{.path = path});
+  if (!connection) {
+    return std::unexpected(std::move(connection).error());
+  }
+  return storage::run_migrations(*connection, migrations);
+}
+
+/// Drive the long-term memory migration through `Fts5Backend` (which owns its
+/// embedded schema) using a minimal temporary pool before opening the long-lived
+/// pool on the caller-supplied executor.
+[[nodiscard]] Result<storage::MigrationReport> run_longterm_memory_migration_inline(const std::string& memory_path) {
   asio::io_context io;
   auto temp_pool_result = storage::Pool::open(io.get_executor(),
                                               storage::PoolOptions{
                                                   .path = memory_path,
-                                                  .reader_count = reader_count,
-                                                  .statement_cache_capacity = statement_cache_capacity,
+                                                  .reader_count = 1,
+                                                  .statement_cache_capacity = 1,
                                               });
   if (!temp_pool_result) {
     return std::unexpected(std::move(temp_pool_result).error());
@@ -289,9 +256,7 @@ Result<RuntimeAssembly> RuntimeAssembly::build(std::string_view workspace,
       return std::unexpected(std::move(parent_ok).error());
     }
 
-    auto session_migration = run_session_migration_inline(impl->sessions_path,
-                                                          options.session_reader_count,
-                                                          options.session_statement_cache_capacity);
+    auto session_migration = migrate_database_inline(impl->sessions_path, storage::built_in_session_migrations());
     if (!session_migration) {
       return std::unexpected(std::move(session_migration).error());
     }
@@ -318,9 +283,7 @@ Result<RuntimeAssembly> RuntimeAssembly::build(std::string_view workspace,
       return std::unexpected(std::move(parent_ok).error());
     }
 
-    auto longterm_migration = run_longterm_memory_migration_inline(impl->longterm_memory_path,
-                                                                   options.longterm_memory_reader_count,
-                                                                   options.longterm_memory_statement_cache_capacity);
+    auto longterm_migration = run_longterm_memory_migration_inline(impl->longterm_memory_path);
     if (!longterm_migration) {
       return std::unexpected(std::move(longterm_migration).error());
     }
@@ -349,8 +312,7 @@ Result<RuntimeAssembly> RuntimeAssembly::build(std::string_view workspace,
     return std::unexpected(std::move(parent_ok).error());
   }
 
-  auto migration =
-      run_audit_migration_inline(impl->audit_path, options.audit_reader_count, options.audit_statement_cache_capacity);
+  auto migration = migrate_database_inline(impl->audit_path, storage::built_in_audit_migrations());
   if (!migration) {
     return std::unexpected(std::move(migration).error());
   }

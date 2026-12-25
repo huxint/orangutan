@@ -77,6 +77,8 @@ struct TraceRepositoryOptions {
   std::string migrations_directory;
 };
 
+/// Persists and queries per-turn trace telemetry rows.
+/// Borrows the `Pool`, which must outlive all repository operations.
 class TraceRepository {
 public:
   explicit TraceRepository(Pool& pool, TraceRepositoryOptions options = {}) noexcept;

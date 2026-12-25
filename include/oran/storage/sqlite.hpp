@@ -50,6 +50,8 @@ struct QueryResult {
   std::vector<Row> rows;
 };
 
+/// Move-only RAII wrapper over a prepared SQLite statement. The owning
+/// `Connection` must outlive every prepared `Statement`.
 class Statement {
 public:
   Statement();
@@ -126,6 +128,8 @@ private:
   friend class Connection;
 };
 
+/// Move-only RAII wrapper over a SQLite database connection exposing
+/// `core::Result`-only operations (no exceptions across the boundary).
 class Connection {
 public:
   Connection();
