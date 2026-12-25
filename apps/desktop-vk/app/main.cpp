@@ -8,13 +8,16 @@
 #include <string>
 #include <string_view>
 
+#include <oran/core/enum_names.hpp>
+
 #include "app/host_sdl.hpp"
 #include "model/agent_bridge.hpp"
 #include "model/settings_registry.hpp"
 
 namespace {
 
-using namespace orangutan::vkui;
+namespace core = orangutan::core;
+namespace vkui = orangutan::vkui;
 
 void print_help() {
   std::println("Orangutan Native Desktop (Pure C++26 + Vulkan)\n"
@@ -63,78 +66,74 @@ template <typename T>
   return value;
 }
 
-[[nodiscard]] std::optional<NavView> parse_view(std::string_view v) noexcept {
-  if (v == "chat" || v == "chats") {
-    return NavView::chat;
+[[nodiscard]] std::optional<vkui::NavView> parse_view(std::string_view v) noexcept {
+  if (const auto exact = core::parse_enum<vkui::NavView>(v)) {
+    return exact;
   }
-  if (v == "agents" || v == "companions") {
-    return NavView::agents;
+  // CLI aliases that differ from canonical NavView enumerators.
+  if (v == "chats") {
+    return vkui::NavView::chat;
   }
-  if (v == "usage") {
-    return NavView::usage;
+  if (v == "companions") {
+    return vkui::NavView::agents;
   }
-  if (v == "tasks" || v == "threads") {
-    return NavView::tasks;
+  if (v == "threads") {
+    return vkui::NavView::tasks;
   }
-  if (v == "memory" || v == "handbook") {
-    return NavView::memory;
+  if (v == "handbook") {
+    return vkui::NavView::memory;
   }
-  if (v == "routines" || v == "reminders") {
-    return NavView::routines;
+  if (v == "reminders") {
+    return vkui::NavView::routines;
   }
-  if (v == "files" || v == "workspace") {
-    return NavView::files;
+  if (v == "workspace") {
+    return vkui::NavView::files;
   }
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
+// CLI wire names ("activity", "context") differ from InspectorTab enumerator names.
+[[nodiscard]] std::optional<vkui::InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
   if (v == "activity") {
-    return InspectorTab::coding;
+    return vkui::InspectorTab::coding;
   }
   if (v == "context") {
-    return InspectorTab::handbook;
+    return vkui::InspectorTab::handbook;
   }
   if (v == "members") {
-    return InspectorTab::members;
+    return vkui::InspectorTab::members;
   }
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<UsageRange> parse_usage_range(std::string_view v) noexcept {
+// CLI wire names ("24h", "7d", "30d") cannot be C++ identifiers.
+[[nodiscard]] std::optional<vkui::UsageRange> parse_usage_range(std::string_view v) noexcept {
   if (v == "24h") {
-    return UsageRange::h24;
+    return vkui::UsageRange::h24;
   }
   if (v == "7d") {
-    return UsageRange::d7;
+    return vkui::UsageRange::d7;
   }
   if (v == "30d") {
-    return UsageRange::d30;
+    return vkui::UsageRange::d30;
   }
   return std::nullopt;
 }
 
-[[nodiscard]] std::optional<UsageMetric> parse_usage_metric(std::string_view v) noexcept {
-  if (v == "tokens") {
-    return UsageMetric::tokens;
+[[nodiscard]] std::optional<vkui::StreamRevealStyle> parse_stream_reveal(std::string_view v) noexcept {
+  if (const auto exact = core::parse_enum<vkui::StreamRevealStyle>(v)) {
+    return exact;
   }
-  if (v == "cost") {
-    return UsageMetric::cost;
+  if (v == "blur-in" || v == "blur") {
+    return vkui::StreamRevealStyle::blur_in;
   }
-  return std::nullopt;
-}
-
-[[nodiscard]] std::optional<StreamRevealStyle> parse_stream_reveal(std::string_view v) noexcept {
-  if (v == "blur_in" || v == "blur-in" || v == "blur") {
-    return StreamRevealStyle::blur_in;
-  }
-  if (v == "pixel_trail" || v == "pixel-trail" || v == "pixel") {
-    return StreamRevealStyle::pixel_trail;
+  if (v == "pixel-trail" || v == "pixel") {
+    return vkui::StreamRevealStyle::pixel_trail;
   }
   return std::nullopt;
 }
 
-[[nodiscard]] bool parse_args(int argc, char** argv, LaunchOptions& opts) {
+[[nodiscard]] bool parse_args(int argc, char** argv, vkui::LaunchOptions& opts) {
   for (int i = 1; i < argc; ++i) {
     const std::string_view a = argv[i];
     if (a == "-h" || a == "--help") {
@@ -185,7 +184,7 @@ template <typename T>
       opts.conversation_id = argv[++i];
     } else if (a == "--settings" && i + 1 < argc) {
       const std::string_view val = argv[++i];
-      const auto parsed = parse_settings_page(val);
+      const auto parsed = core::parse_enum<vkui::SettingsPage>(val);
       if (!parsed) {
         std::println(stderr,
                      "Invalid --settings '{}': expected "
@@ -198,9 +197,7 @@ template <typename T>
       const std::string_view val = argv[++i];
       const auto parsed = parse_inspector_tab(val);
       if (!parsed) {
-        std::println(stderr,
-                     "Invalid --inspector-tab '{}': expected activity|context|members",
-                     val);
+        std::println(stderr, "Invalid --inspector-tab '{}': expected activity|context|members", val);
         return false;
       }
       opts.inspector_tab = *parsed;
@@ -215,7 +212,7 @@ template <typename T>
       opts.usage_range = *parsed;
     } else if (a == "--usage-metric" && i + 1 < argc) {
       const std::string_view val = argv[++i];
-      const auto parsed = parse_usage_metric(val);
+      const auto parsed = core::parse_enum<vkui::UsageMetric>(val);
       if (!parsed) {
         std::println(stderr, "Invalid --usage-metric '{}': expected tokens|cost", val);
         return false;
@@ -272,7 +269,9 @@ template <typename T>
 }  // namespace
 
 int main(int argc, char** argv) {
-  LaunchOptions opts;
+  namespace vkui = orangutan::vkui;
+
+  vkui::LaunchOptions opts;
   if (!parse_args(argc, argv, opts)) {
     return 1;
   }
@@ -281,10 +280,10 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  AgentBridge bridge;
+  vkui::AgentBridge bridge;
   std::string err;
   if (!bridge.start(
-          AgentBridgeOptions{
+          vkui::AgentBridgeOptions{
               .workspace_path = opts.workspace_path,
               .state_dir = opts.state_dir,
               .config_path = opts.config_path,
@@ -299,9 +298,8 @@ int main(int argc, char** argv) {
   }
   if (!opts.conversation_id.empty()) {
     const auto snap = bridge.snapshot();
-    const bool found = snap && std::ranges::any_of(snap->conversations, [&](const ConversationSummary& c) {
-                         return c.id == opts.conversation_id;
-                       });
+    const bool found =
+        snap && std::ranges::contains(snap->conversations, opts.conversation_id, &vkui::ConversationSummary::id);
     if (!found) {
       std::println(stderr, "Unknown --conversation '{}'", opts.conversation_id);
       bridge.stop();
@@ -313,7 +311,8 @@ int main(int argc, char** argv) {
     bridge.apply_showcase_stream_cut(opts.stream_cut);
   }
 
-  const int rc = !opts.screenshot_path.empty() ? run_offscreen_capture(bridge, opts) : run_sdl_window(bridge, opts);
+  const int rc =
+      !opts.screenshot_path.empty() ? vkui::run_offscreen_capture(bridge, opts) : vkui::run_sdl_window(bridge, opts);
   bridge.stop();
   return rc;
 }

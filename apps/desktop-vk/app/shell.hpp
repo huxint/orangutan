@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -173,7 +174,7 @@ public:
   [[nodiscard]] bool consume_attention_request() noexcept;
 
   void tick(float dt_sec);
-  void render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr);
+  void render(DrawList& dl, FontAtlas& atlas, float logical_w, float logical_h, float dpr, bool step_time = true);
 
   /// Event-driven wait timeout in milliseconds based on active animations, scrolls, streaming, and bridge revision.
   [[nodiscard]] int next_wait_timeout_ms(const FontAtlas& atlas) const noexcept;
@@ -185,6 +186,21 @@ public:
   [[nodiscard]] std::vector<float> recent_frame_times_ms() const;
 
 private:
+  using SteadyClock = std::chrono::steady_clock;
+
+  static constexpr std::uint64_t kInspectorOpenId = widget_id("shell.inspector_open");
+  static constexpr std::uint64_t kHubBodyEnterId = widget_id("shell.hub_body_enter");
+  static constexpr float kMinChatWidth = 360.0F;
+
+  static constexpr std::uint64_t kMemoryNewTitleFocusId = widget_id("view.memory.new_title");
+  static constexpr std::uint64_t kMemoryNewBodyFocusId = widget_id("view.memory.new_body");
+  static constexpr std::uint64_t kMemorySearchFocusId = widget_id("view.memory.search");
+  static constexpr std::uint64_t kFilesFilterFocusId = widget_id("view.files.filter");
+  static constexpr std::uint64_t kTasksNewTitleFocusId = widget_id("view.tasks.new_title");
+  static constexpr std::uint64_t kRoutineNewTitleFocusId = widget_id("view.routines.new_title");
+  static constexpr std::uint64_t kRoutineNewTriggerFocusId = widget_id("view.routines.new_trigger");
+  static constexpr std::uint64_t kReminderTitleFocusId = widget_id("view.routines.reminder_title");
+
   enum class OverlayDrawer : std::uint8_t {
     none = 0,
     sidebar,
@@ -210,18 +226,20 @@ private:
   void toggle_sidebar() noexcept;
   void toggle_inspector() noexcept;
   [[nodiscard]] TextEditor* active_editor_ptr() noexcept;
-  [[nodiscard]] const TextEditor* active_editor_ptr() const noexcept;
   bool close_active_table_filter() noexcept;
   void open_workspace_file(const std::string& rel_path);
   void prefill_chat_composer(std::string_view prompt);
   [[nodiscard]] bool is_window_maximized() const noexcept;
   [[nodiscard]] CommandPaletteCallbacks make_palette_callbacks();
   void set_focus(std::uint64_t focus_id) noexcept;
+  void clear_toast() noexcept;
   void show_toast(std::string text, float duration_sec = 2.6F);
   void show_action_toast(std::string text,
                          std::string action_label,
                          std::function<void()> on_action,
                          float duration_sec = 6.0F);
+  void invoke_toast_action();
+  [[nodiscard]] float toast_remaining_sec(SteadyClock::time_point now) const noexcept;
   void inspect_team_run(const std::string& run_id);
   void run_slash_command(std::string_view command);
   void open_command_palette();
@@ -259,7 +277,7 @@ private:
   DesktopPreferences prefs_{};
   bool persist_preferences_{false};
   bool prefs_dirty_{false};
-  float prefs_save_timer_{0.0F};
+  std::optional<SteadyClock::time_point> prefs_save_deadline_{};
   bool system_dark_{false};
   bool dark_mode_{false};
   bool animate_companions_{true};
@@ -338,6 +356,7 @@ private:
   float drag_initial_scroll_{0.0F};
   CursorKind desired_cursor_{CursorKind::arrow};
   FrameDemand last_frame_demand_{FrameDemand::active};
+  bool has_active_editor_{false};
   std::uint64_t last_rendered_revision_{0U};
   std::uint64_t last_due_reminder_seq_{0U};
   std::uint64_t last_storage_error_seq_{0U};
@@ -350,7 +369,7 @@ private:
   TextSelection text_selection_{};
 
   std::string toast_text_{};
-  float toast_timer_{0.0F};
+  std::optional<SteadyClock::time_point> toast_deadline_{};
   std::string toast_action_label_{};
   std::function<void()> toast_action_cb_{};
 

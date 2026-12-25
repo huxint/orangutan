@@ -9,6 +9,9 @@
 #include <utility>
 #include <variant>
 
+#include <oran/core/enum_names.hpp>
+#include <oran/core/error.hpp>
+
 #include "model/companion.hpp"
 #include "view/chat.hpp"
 #include "view/draw.hpp"
@@ -133,8 +136,9 @@ void open_chat_composer(const DispatchContext& ctx) {
 void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
   std::visit(
       Overloaded{
-          [&](const NewConversationIntent&) {
-            const std::string prev_id = ctx.bridge.snapshot()->active_conversation_id;
+          [&ctx](const NewConversationIntent&) {
+            const auto snap = ctx.bridge.snapshot();
+            const std::string prev_id = snap ? snap->active_conversation_id : std::string{};
             const std::string created = ctx.bridge.new_conversation();
             if (created.empty()) {
               return;
@@ -144,23 +148,20 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "New chat");
             }
           },
-          [&](const SelectConversationIntent& i) {
+          [&ctx](const SelectConversationIntent& i) {
             if (i.conversation_id.empty()) {
               return;
             }
             ctx.bridge.select_conversation(i.conversation_id);
-            if (i.mark_read) {
-              ctx.bridge.mark_conversation_read(i.conversation_id);
-            }
           },
-          [&](const RenameConversationIntent& i) {
+          [&ctx](const RenameConversationIntent& i) {
             if (i.conversation_id.empty() || i.title.empty()) {
               return;
             }
             ctx.bridge.rename_conversation(i.conversation_id, i.title);
             emit_toast(ctx, "Renamed chat");
           },
-          [&](const TogglePinConversationIntent& i) {
+          [&ctx](const TogglePinConversationIntent& i) {
             if (i.conversation_id.empty()) {
               return;
             }
@@ -174,7 +175,7 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
             ctx.bridge.toggle_pin_conversation(i.conversation_id);
             emit_toast(ctx, was_pinned ? "Unpinned chat" : "Pinned chat");
           },
-          [&](const DeleteConversationIntent& i) {
+          [&ctx](const DeleteConversationIntent& i) {
             if (i.conversation_id.empty()) {
               return;
             }
@@ -183,56 +184,55 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Stop the active turn in this chat before deleting it");
               return;
             }
-            const std::string msg =
-                i.title.empty() ? std::string{"Deleted chat"} : std::format("Deleted {}", i.title);
+            const std::string msg = i.title.empty() ? std::string{"Deleted chat"} : std::format("Deleted {}", i.title);
             emit_undo_toast(ctx, msg, [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
               bridge.restore_conversation(std::move(saved.summary), std::move(saved.messages));
             });
           },
-          [&](const CreateChannelIntent& i) {
+          [&ctx](const CreateChannelIntent& i) {
             if (i.title.empty()) {
               return;
             }
             const std::string created_id = ctx.bridge.create_channel(i.title, i.members);
-            if (!created_id.empty()) {
-              ctx.bridge.select_conversation(created_id);
-              ctx.bridge.mark_conversation_read(created_id);
+            if (created_id.empty()) {
+              return;
             }
             if (ctx.set_focus) {
               ctx.set_focus(kChatComposerFocusId);
             }
             emit_toast(ctx, std::format("Created channel {}", i.title));
           },
-          [&](const SelectAgentDmIntent& i) {
+          [&ctx](const SelectAgentDmIntent& i) {
             ctx.bridge.select_agent_dm(i.companion);
             if (i.open_chat) {
               open_chat_composer(ctx);
             }
           },
-          [&](const SendMessageIntent& i) {
-            const bool was_busy = ctx.bridge.snapshot()->busy;
+          [&ctx](const SendMessageIntent& i) {
+            const auto snap = ctx.bridge.snapshot();
+            const bool was_busy = snap && snap->busy;
             if (!ctx.bridge.send_message_with_context(i.text, i.quoted_sender, i.quoted_text, i.attached_files)) {
               emit_toast(ctx, "Could not send message");
             } else if (was_busy) {
               emit_toast(ctx, "Queued follow-up message");
             }
           },
-          [&](const RegenerateResponseIntent&) {
+          [&ctx](const RegenerateResponseIntent&) {
             if (ctx.bridge.regenerate_last_response()) {
               emit_toast(ctx, "Regenerating response…");
             }
           },
-          [&](const ToggleReactionIntent& i) { ctx.bridge.toggle_reaction(i.message_id, i.reaction_key); },
-          [&](const StopActiveTurnIntent&) {
+          [&ctx](const ToggleReactionIntent& i) { ctx.bridge.toggle_reaction(i.message_id, i.reaction_key); },
+          [&ctx](const StopActiveTurnIntent&) {
             if (ctx.converge_chat_reveals) {
               ctx.converge_chat_reveals();
             }
             ctx.bridge.stop_active_turn();
             emit_toast(ctx, "Stopping active turn…");
           },
-          [&](const CancelQueuedPromptIntent& i) { ctx.bridge.cancel_queued_prompt(i.index); },
-          [&](const ClearQueuedPromptsIntent&) { ctx.bridge.clear_queued_prompts(); },
-          [&](const ResolveApprovalIntent& i) {
+          [&ctx](const CancelQueuedPromptIntent& i) { ctx.bridge.cancel_queued_prompt(i.index); },
+          [&ctx](const ClearQueuedPromptsIntent&) { ctx.bridge.clear_queued_prompts(); },
+          [&ctx](const ResolveApprovalIntent& i) {
             ctx.bridge.resolve_approval(i.approval_id, i.approve);
             if (i.target.empty()) {
               emit_toast(ctx, i.approve ? "Action approved" : "Action denied");
@@ -240,44 +240,44 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, std::format("{} {}", i.approve ? "Approved" : "Denied", i.target));
             }
           },
-          [&](const SetLeadCompanionIntent& i) {
+          [&ctx](const SetLeadCompanionIntent& i) {
             ctx.bridge.set_lead_companion(i.companion);
             if (i.announce) {
               emit_toast(ctx, std::format("{} is now lead", companion_profile(i.companion).name));
             }
           },
-          [&](const UpdateAgentConfigIntent& i) {
+          [&ctx](const UpdateAgentConfigIntent& i) {
             ctx.bridge.update_agent_config(i.companion, i.model, i.effort, i.handbook, i.display_name, i.appearance);
             emit_toast(ctx, i.toast_message);
           },
-          [&](const SetModelAndEffortIntent& i) {
+          [&ctx](const SetModelAndEffortIntent& i) {
             ctx.bridge.set_model_and_effort(i.model, i.effort);
             if (!i.model.empty()) {
               ctx.prefs.default_model = i.model;
             }
-            ctx.prefs.reasoning_effort = effort_to_string(i.effort);
+            ctx.prefs.reasoning_effort = std::string{core::enum_name(i.effort)};
             if (ctx.mark_prefs_dirty) {
               ctx.mark_prefs_dirty();
             }
             emit_toast(ctx, i.toast_message);
           },
-          [&](const SetContextBudgetIntent& i) {
+          [&ctx](const SetContextBudgetIntent& i) {
             ctx.bridge.set_context_budget(i.tokens);
             ctx.prefs.context_budget = i.tokens;
             if (ctx.mark_prefs_dirty) {
               ctx.mark_prefs_dirty();
             }
           },
-          [&](const SetPermissionPolicyIntent& i) { ctx.bridge.set_permission_policy(i.policy); },
-          [&](const AddMemoryNoteIntent& i) {
+          [&ctx](const SetPermissionPolicyIntent& i) { ctx.bridge.set_permission_policy(i.policy); },
+          [&ctx](const AddMemoryNoteIntent& i) {
             ctx.bridge.add_memory_note(i.title, i.body, i.scope);
             emit_toast(ctx, i.toast_message);
           },
-          [&](const UpdateMemoryNoteIntent& i) {
+          [&ctx](const UpdateMemoryNoteIntent& i) {
             ctx.bridge.update_memory_note(i.id, i.title, i.body, i.scope, i.old_scope);
             emit_toast(ctx, "Note saved");
           },
-          [&](const DeleteMemoryNoteIntent& i) {
+          [&ctx](const DeleteMemoryNoteIntent& i) {
             auto deleted = ctx.bridge.delete_memory_note(i.id, i.scope);
             if (deleted.has_value()) {
               emit_undo_toast(ctx, "Note deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
@@ -287,32 +287,36 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Note deleted");
             }
           },
-          [&](const BackupMemoryIntent&) { ctx.bridge.backup_memory(); },
-          [&](const AddCodingThreadIntent& i) {
+          [&ctx](const BackupMemoryIntent&) { ctx.bridge.backup_memory(); },
+          [&ctx](const AddCodingThreadIntent& i) {
             ctx.bridge.add_coding_thread(i.title, i.assignee, i.summary, i.pr_tag);
             emit_toast(ctx, "Thread created");
           },
-          [&](const RunCodingThreadIntent& i) {
+          [&ctx](const RunCodingThreadIntent& i) {
             if (ctx.bridge.run_coding_thread(i.thread_id)) {
               emit_toast(ctx, "Running coding thread…");
-              if (!i.conversation_id.empty()) {
-                ctx.bridge.select_conversation(i.conversation_id);
-                ctx.bridge.mark_conversation_read(i.conversation_id);
+              // `run_coding_thread` already selected the thread's room or fell back to the active room.
+              if (const auto snap = ctx.bridge.snapshot(); snap && !snap->active_conversation_id.empty()) {
+                const auto it =
+                    std::ranges::find(snap->conversations, snap->active_conversation_id, &ConversationSummary::id);
+                if (it != snap->conversations.end() && it->unread_count > 0U) {
+                  ctx.bridge.mark_conversation_read(snap->active_conversation_id);
+                }
               }
               open_chat_composer(ctx);
             } else {
               emit_toast(ctx, "Wait for the active turn to finish");
             }
           },
-          [&](const SettleCodingThreadIntent& i) {
+          [&ctx](const SettleCodingThreadIntent& i) {
             ctx.bridge.settle_coding_thread(i.thread_id);
             emit_toast(ctx, i.toast_message);
           },
-          [&](const ReopenCodingThreadIntent& i) {
+          [&ctx](const ReopenCodingThreadIntent& i) {
             ctx.bridge.reopen_coding_thread(i.thread_id);
             emit_toast(ctx, "Thread reopened");
           },
-          [&](const DeleteCodingThreadIntent& i) {
+          [&ctx](const DeleteCodingThreadIntent& i) {
             auto deleted = ctx.bridge.delete_coding_thread(i.thread_id);
             if (deleted.has_value()) {
               emit_undo_toast(ctx, "Thread deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
@@ -322,11 +326,11 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Thread deleted");
             }
           },
-          [&](const AddRoutineIntent& i) {
+          [&ctx](const AddRoutineIntent& i) {
             ctx.bridge.add_routine(i.title, i.trigger_desc, i.schedule_label, i.icon_kind);
             emit_toast(ctx, "Trigger added");
           },
-          [&](const RunRoutineNowIntent& i) {
+          [&ctx](const RunRoutineNowIntent& i) {
             if (ctx.bridge.run_routine_now(i.routine_id)) {
               emit_toast(ctx, i.title.empty() ? std::string{"Running trigger…"} : std::format("Running {}", i.title));
               open_chat_composer(ctx);
@@ -334,8 +338,8 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Wait for the active turn to finish");
             }
           },
-          [&](const ToggleRoutineIntent& i) { ctx.bridge.toggle_routine(i.routine_id, i.enabled); },
-          [&](const DeleteRoutineIntent& i) {
+          [&ctx](const ToggleRoutineIntent& i) { ctx.bridge.toggle_routine(i.routine_id, i.enabled); },
+          [&ctx](const DeleteRoutineIntent& i) {
             auto deleted = ctx.bridge.delete_routine(i.routine_id);
             if (deleted.has_value()) {
               emit_undo_toast(ctx, "Trigger deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
@@ -345,12 +349,12 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Trigger deleted");
             }
           },
-          [&](const AddReminderIntent& i) {
+          [&ctx](const AddReminderIntent& i) {
             ctx.bridge.add_reminder(i.title, i.due_at_ms);
             emit_toast(ctx, "Reminder added");
           },
-          [&](const ToggleReminderIntent& i) { ctx.bridge.toggle_reminder(i.reminder_id, i.completed); },
-          [&](const DeleteReminderIntent& i) {
+          [&ctx](const ToggleReminderIntent& i) { ctx.bridge.toggle_reminder(i.reminder_id, i.completed); },
+          [&ctx](const DeleteReminderIntent& i) {
             auto deleted = ctx.bridge.delete_reminder(i.reminder_id);
             if (deleted.has_value()) {
               emit_undo_toast(ctx, "Reminder deleted", [&bridge = ctx.bridge, saved = std::move(*deleted)]() mutable {
@@ -360,53 +364,64 @@ void dispatch_intent(const DesktopIntent& intent, DispatchContext& ctx) {
               emit_toast(ctx, "Reminder deleted");
             }
           },
-          [&](const RefreshUsageIntent& i) {
+          [&ctx](const RefreshUsageIntent& i) {
             ctx.bridge.refresh_usage();
             if (i.announce) {
               emit_toast(ctx, "Usage refreshed");
             }
           },
-          [&](const RefreshWorkspaceFilesIntent& i) {
+          [&ctx](const RefreshWorkspaceFilesIntent& i) {
             ctx.bridge.refresh_workspace_files();
             emit_toast(ctx, i.toast_message);
           },
-          [&](const OpenWorkspaceFileIntent& i) {
+          [&ctx](const OpenWorkspaceFileIntent& i) {
             const auto normalized = normalize_workspace_rel_path(i.rel_path);
             if (!normalized) {
               emit_toast(ctx, "Invalid workspace path");
               return;
             }
+            std::string target_path;
             const auto snap = ctx.bridge.snapshot();
-            if (!snap) {
-              emit_toast(ctx, std::format("File not found: {}", *normalized));
-              return;
-            }
-            const auto exact_it = std::ranges::find_if(snap->workspace_files, [&](const WorkspaceFileEntry& e) {
-              return !e.is_dir && e.rel_path == *normalized;
-            });
-            const WorkspaceFileEntry* matched = (exact_it != snap->workspace_files.end()) ? &(*exact_it) : nullptr;
-            if (matched == nullptr) {
-              const auto suffix_it = std::ranges::find_if(snap->workspace_files, [&](const WorkspaceFileEntry& e) {
-                if (e.is_dir || e.rel_path.size() <= normalized->size() || !e.rel_path.ends_with(*normalized)) {
-                  return false;
-                }
-                return e.rel_path[e.rel_path.size() - normalized->size() - 1U] == '/';
-              });
-              if (suffix_it != snap->workspace_files.end()) {
-                matched = &(*suffix_it);
+            if (snap) {
+              const auto exact_it =
+                  std::ranges::find_if(snap->workspace_files, [&normalized](const WorkspaceFileEntry& e) {
+                    return !e.is_dir && e.rel_path == *normalized;
+                  });
+              if (exact_it != snap->workspace_files.end()) {
+                target_path = exact_it->rel_path;
               }
             }
-            if (matched == nullptr) {
+            if (target_path.empty()) {
+              // Validate directly so files deeper than the bounded workspace index still open.
+              if (const auto read_res = ctx.bridge.read_workspace_file(*normalized); read_res.has_value()) {
+                target_path = *normalized;
+              } else if (read_res.error().kind() == core::ErrorKind::permission_denied) {
+                emit_toast(ctx, "Invalid workspace path");
+                return;
+              } else if (snap) {
+                const auto suffix_it =
+                    std::ranges::find_if(snap->workspace_files, [&normalized](const WorkspaceFileEntry& e) {
+                      if (e.is_dir || e.rel_path.size() <= normalized->size() || !e.rel_path.ends_with(*normalized)) {
+                        return false;
+                      }
+                      return e.rel_path[e.rel_path.size() - normalized->size() - 1U] == '/';
+                    });
+                if (suffix_it != snap->workspace_files.end()) {
+                  target_path = suffix_it->rel_path;
+                }
+              }
+            }
+            if (target_path.empty()) {
               emit_toast(ctx, std::format("File not found: {}", *normalized));
               return;
             }
             if (ctx.open_workspace_file) {
-              ctx.open_workspace_file(matched->rel_path);
+              ctx.open_workspace_file(target_path);
             } else if (ctx.set_view) {
               ctx.set_view(NavView::files);
             }
           },
-          [&](const ShowToastIntent& i) { emit_toast(ctx, i.text); },
+          [&ctx](const ShowToastIntent& i) { emit_toast(ctx, i.text); },
       },
       intent);
 }

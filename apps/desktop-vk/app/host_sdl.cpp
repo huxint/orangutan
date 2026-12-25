@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <mutex>
 #include <print>
 #include <string>
 #include <string_view>
@@ -344,6 +347,45 @@ private:
   return hooks;
 }
 
+/// Thread-safe, coalescing bridge from Asio wake notifications to the SDL event queue.
+/// Held via `shared_ptr` so a callback copied before `set_wake_callback(nullptr)` cannot touch
+/// destroyed stack state or call `SDL_PushEvent` concurrently with / after `SDL_Quit()`.
+struct SdlWakeGate {
+  std::atomic<bool> sdl_alive{true};
+  std::atomic<bool> wake_pending{false};
+  std::mutex push_mu{};
+  std::uint32_t event_type{0U};
+
+  explicit SdlWakeGate(std::uint32_t type) noexcept : event_type{type} {}
+
+  void push() noexcept {
+    if (!sdl_alive.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (wake_pending.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    std::lock_guard lock{push_mu};
+    if (!sdl_alive.load(std::memory_order_acquire)) {
+      return;
+    }
+    SDL_Event ev{};
+    ev.type = event_type;
+    if (!SDL_PushEvent(&ev)) {
+      wake_pending.store(false, std::memory_order_release);
+    }
+  }
+
+  void consume() noexcept {
+    wake_pending.store(false, std::memory_order_release);
+  }
+
+  void shutdown() noexcept {
+    std::lock_guard lock{push_mu};
+    sdl_alive.store(false, std::memory_order_release);
+  }
+};
+
 }  // namespace
 
 int run_offscreen_capture(AgentBridge& bridge, const LaunchOptions& opts) {
@@ -421,28 +463,23 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
   const bool persist_prefs = !opts.showcase;
   const DesktopPreferences loaded_prefs = persist_prefs ? bridge.load_preferences() : DesktopPreferences{};
 
-  const int init_w = (!opts.explicit_size && persist_prefs && loaded_prefs.window_width >= 720 &&
-                      loaded_prefs.window_width <= 7680)
-                         ? loaded_prefs.window_width
-                         : static_cast<int>(opts.width);
-  const int init_h = (!opts.explicit_size && persist_prefs && loaded_prefs.window_height >= 520 &&
-                      loaded_prefs.window_height <= 4320)
-                         ? loaded_prefs.window_height
-                         : static_cast<int>(opts.height);
+  const int init_w =
+      (!opts.explicit_size && persist_prefs && PrefBounds::kWindowWidth.contains(loaded_prefs.window_width))
+          ? static_cast<int>(loaded_prefs.window_width)
+          : static_cast<int>(opts.width);
+  const int init_h =
+      (!opts.explicit_size && persist_prefs && PrefBounds::kWindowHeight.contains(loaded_prefs.window_height))
+          ? static_cast<int>(loaded_prefs.window_height)
+          : static_cast<int>(opts.height);
 
   const SDL_WindowFlags base_flags =
       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
   bool window_transparent = true;
-  SDL_Window* window = SDL_CreateWindow("Orangutan — Agent Desktop",
-                                        init_w,
-                                        init_h,
-                                        base_flags | SDL_WINDOW_TRANSPARENT);
+  SDL_Window* window =
+      SDL_CreateWindow("Orangutan — Agent Desktop", init_w, init_h, base_flags | SDL_WINDOW_TRANSPARENT);
   if (window == nullptr) {
     window_transparent = false;
-    window = SDL_CreateWindow("Orangutan — Agent Desktop",
-                              init_w,
-                              init_h,
-                              base_flags);
+    window = SDL_CreateWindow("Orangutan — Agent Desktop", init_w, init_h, base_flags);
   }
   if (window == nullptr) {
     std::println(stderr, "SDL_CreateWindow failed: {}", SDL_GetError());
@@ -450,7 +487,9 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     return 1;
   }
   apply_window_icon(window);
-  SDL_SetWindowMinimumSize(window, 720, 520);
+  SDL_SetWindowMinimumSize(window,
+                           static_cast<int>(PrefBounds::kWindowWidth.min),
+                           static_cast<int>(PrefBounds::kWindowHeight.min));
   if (!opts.explicit_size && persist_prefs && loaded_prefs.window_maximized) {
     static_cast<void>(SDL_MaximizeWindow(window));
   }
@@ -524,13 +563,10 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     static_cast<void>(SDL_SetWindowFullscreen(window, !is_fs));
   });
 
-  const std::uint32_t wake_event_type = SDL_RegisterEvents(1U);
-  if (wake_event_type != static_cast<std::uint32_t>(-1)) {
-    bridge.set_wake_callback([wake_event_type]() {
-      SDL_Event ev{};
-      ev.type = wake_event_type;
-      static_cast<void>(SDL_PushEvent(&ev));
-    });
+  std::shared_ptr<SdlWakeGate> wake_gate;
+  if (const std::uint32_t wake_event_type = SDL_RegisterEvents(1U); wake_event_type != static_cast<std::uint32_t>(-1)) {
+    wake_gate = std::make_shared<SdlWakeGate>(wake_event_type);
+    bridge.set_wake_callback([wake_gate]() { wake_gate->push(); });
   }
 
   {
@@ -540,7 +576,11 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
     SDL_Rect last_ime_area{0, 0, 0, 0};
 
     while (running) {
-      auto handle_event = [&](const SDL_Event& ev) {
+      auto handle_event = [window, &renderer, &app, &running, &wake_gate](const SDL_Event& ev) {
+        if (wake_gate && ev.type == wake_gate->event_type) {
+          wake_gate->consume();
+          return;
+        }
         switch (ev.type) {
           case SDL_EVENT_QUIT:
           case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -683,11 +723,20 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
       const float eff_dpr = query_window_dpr(window) * zoom;
       atlas.set_dpr(eff_dpr);
 
+      std::uint32_t rendered_w = 0U;
+      std::uint32_t rendered_h = 0U;
       for (int attempt = 0; attempt < 2; ++attempt) {
-        const float logical_w = static_cast<float>(renderer.width()) / eff_dpr;
-        const float logical_h = static_cast<float>(renderer.height()) / eff_dpr;
-        app.render(dl, atlas, logical_w, logical_h, eff_dpr);
-        cursors.apply(app.desired_cursor());
+        const std::uint32_t cur_w = renderer.width();
+        const std::uint32_t cur_h = renderer.height();
+        if (attempt == 0 || cur_w != rendered_w || cur_h != rendered_h) {
+          const float logical_w = static_cast<float>(cur_w) / eff_dpr;
+          const float logical_h = static_cast<float>(cur_h) / eff_dpr;
+          // On a same-frame resize retry, re-layout without advancing motion springs a second time.
+          app.render(dl, atlas, logical_w, logical_h, eff_dpr, attempt == 0);
+          rendered_w = cur_w;
+          rendered_h = cur_h;
+          cursors.apply(app.desired_cursor());
+        }
         bool atlas_uploaded = false;
         const auto status =
             renderer.render_frame(make_frame_view(dl, app.theme().bg), make_atlas_upload_view(atlas), &atlas_uploaded);
@@ -721,6 +770,10 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
   }
 
   app.flush_preferences();
+  // Drain any in-flight Asio wake push and forbid new SDL_PushEvent calls before SDL_Quit().
+  if (wake_gate) {
+    wake_gate->shutdown();
+  }
   bridge.set_wake_callback(nullptr);
   static_cast<void>(SDL_SetWindowHitTest(window, nullptr, nullptr));
   SDL_StopTextInput(window);
@@ -729,5 +782,44 @@ int run_sdl_window(AgentBridge& bridge, const LaunchOptions& opts) {
   SDL_Quit();
   return 0;
 }
+
+/// Thread-safe, coalescing bridge from Asio wake notifications to the SDL event queue.
+/// Held via `shared_ptr` so a callback copied before `set_wake_callback(nullptr)` cannot touch
+/// destroyed stack state or call `SDL_PushEvent` concurrently with / after `SDL_Quit()`.
+struct SdlWakeGate {
+  std::atomic<bool> sdl_alive{true};
+  std::atomic<bool> wake_pending{false};
+  std::mutex push_mu{};
+  std::uint32_t event_type{0U};
+
+  explicit SdlWakeGate(std::uint32_t type) noexcept : event_type{type} {}
+
+  void push() noexcept {
+    if (!sdl_alive.load(std::memory_order_acquire)) {
+      return;
+    }
+    if (wake_pending.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    std::lock_guard lock{push_mu};
+    if (!sdl_alive.load(std::memory_order_acquire)) {
+      return;
+    }
+    SDL_Event ev{};
+    ev.type = event_type;
+    if (!SDL_PushEvent(&ev)) {
+      wake_pending.store(false, std::memory_order_release);
+    }
+  }
+
+  void consume() noexcept {
+    wake_pending.store(false, std::memory_order_release);
+  }
+
+  void shutdown() noexcept {
+    std::lock_guard lock{push_mu};
+    sdl_alive.store(false, std::memory_order_release);
+  }
+};
 
 }  // namespace orangutan::vkui
