@@ -6,9 +6,9 @@
 #include <vector>
 
 #include "doc/iui_ast.hpp"
+#include "doc/scene_primitives.hpp"
 #include "text/text_types.hpp"
 #include "ui/geometry.hpp"
-#include "ui/icons.hpp"
 #include "ui/theme.hpp"
 
 namespace orangutan::vkui::iui {
@@ -41,54 +41,14 @@ struct IuiPalette {
   [[nodiscard]] static IuiPalette from_theme(const Theme& theme) noexcept;
 };
 
-/// Single GPU-ready 2D analytical SDF primitive in scene-local coordinates.
-/// `rect` is always a positive axis-aligned bounding box for uniform culling and translation.
-struct IuiPrimitive {
-  enum class Kind : std::uint8_t {
-    rect = 0,
-    rect_gradient,
-    rect_hatched,
-    divider,
-    circle,
-    ring,
-    line,
-    dashed_line,
-    triangle,
-    arc,
-    icon,
-  };
-
-  Kind kind{Kind::rect};
-  Rect rect{};
-  std::array<float, 6> aux{};
-  float radius{0.0F};
-  Color fill{};
-  Color border{};
-  float border_w{0.0F};
-  IconKind icon{IconKind::check};
-};
-
-/// Positioned text label inside an Intelligent UI scene.
-struct IuiLabel {
-  Rect box{};
-  float baseline{0.0F};
-  float pt{type::body};
-  FontStyle font{FontStyle::regular};
-  Color color{};
-  std::string text{};
-  bool selectable{true};
-  std::uint32_t plain_begin{0U};
-  std::uint32_t plain_end{0U};
-};
-
-/// Paint-time hover zone triggering an elevated tooltip and optional subtle highlight fill.
+/// Paint-time hover zone in scene-local coordinates triggering an elevated tooltip and optional subtle highlight fill.
 struct IuiTooltipZone {
   Rect rect{};
   std::string text{};
   Color hover_fill{};
 };
 
-/// Interactive action pill button emitted by `ui:actions` blocks.
+/// Interactive action pill button in scene-local coordinates emitted by `ui:actions` blocks.
 struct IuiActionButton {
   Rect rect{};
   ActionKind kind{ActionKind::send};
@@ -97,12 +57,20 @@ struct IuiActionButton {
   bool primary{false};
 };
 
-/// Complete pure layout output for `metrics`, `chart`, `steps`, `cards`, or `actions`.
+/// Complete pure layout output for `metrics`, `chart`, `steps`, `cards`, or `actions` in scene-local coordinates
+/// with origin `(0, 0)`.
+///
+/// - `primitives` use the shared `ScenePrimitive` / `aux` payload contract defined in `doc/scene_primitives.hpp`.
+/// - `labels` and `plain` obey one of two selection modes so downstream adapters stay synchronized:
+///   1. Label-selectable scenes (`metrics`, `steps`, `cards`, `donut`, `hbar`): every non-whitespace piece of `plain`
+///      is covered by a `SceneLabel` with `selectable == true` and valid `[plain_begin, plain_end)` byte offsets.
+///   2. Anchor-selectable scenes (vertical `bar`/`line`/`area` charts, `actions`): no `SceneLabel` has
+///      `selectable == true`, and `plain` holds the full text summary for block-level `diagram_anchor` selection.
 struct IuiScene {
   float width{0.0F};
   float height{0.0F};
-  std::vector<IuiPrimitive> primitives{};
-  std::vector<IuiLabel> labels{};
+  std::vector<ScenePrimitive> primitives{};
+  std::vector<SceneLabel> labels{};
   std::vector<IuiTooltipZone> tooltips{};
   std::vector<IuiActionButton> action_buttons{};
   std::string plain{};
@@ -110,9 +78,14 @@ struct IuiScene {
 
 /// Pure layout engine: converts a parsed `IuiBlock` (`metrics`/`chart`/`steps`/`cards`/`actions`)
 /// into exact SDF vector primitives, positioned labels, tooltip hit zones, and action buttons.
-[[nodiscard]] IuiScene layout_iui(const IuiBlock& block,
-                                  const IuiPalette& palette,
-                                  TextMeasurer& measurer,
-                                  float max_width);
+/// Returns an empty `IuiScene` (`width == 0`, `height == 0`) for invalid, unsupported (`tabs`), or empty blocks.
+[[nodiscard]] IuiScene
+layout_iui(const IuiBlock& block, const IuiPalette& palette, TextMeasurer& measurer, float max_width);
+
+namespace detail {
+
+[[nodiscard]] IuiScene layout_chart(const ChartBlock& blk, const IuiPalette& pal, TextMeasurer& measurer, float eff_w);
+
+}  // namespace detail
 
 }  // namespace orangutan::vkui::iui

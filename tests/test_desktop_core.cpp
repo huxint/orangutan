@@ -19,6 +19,7 @@
 #include "doc/doc_text_util.hpp"
 #include "doc/iui_ast.hpp"
 #include "doc/iui_layout.hpp"
+#include "doc/iui_rich_text.hpp"
 #include "doc/markdown_ast.hpp"
 #include "doc/markdown_layout.hpp"
 #include "doc/math_ast.hpp"
@@ -4508,13 +4509,13 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
     REQUIRE(scene.width > 0.0F);
     REQUIRE(scene.width <= expected_max_w + 1.0F);
     REQUIRE(scene.height > 0.0F);
-    for (const iui::IuiPrimitive& p : scene.primitives) {
+    for (const ScenePrimitive& p : scene.primitives) {
       REQUIRE(std::isfinite(p.rect.x));
       REQUIRE(std::isfinite(p.rect.y));
       REQUIRE(p.rect.w >= 0.0F);
       REQUIRE(p.rect.h >= 0.0F);
     }
-    for (const iui::IuiLabel& lbl : scene.labels) {
+    for (const SceneLabel& lbl : scene.labels) {
       REQUIRE_FALSE(lbl.text.empty());
       REQUIRE(lbl.box.w >= 0.0F);
       REQUIRE(lbl.box.h > 0.0F);
@@ -4543,10 +4544,9 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
       return z.text.contains("Frame p95") && z.text.contains("latest 1.4");
     }));
     REQUIRE(std::ranges::any_of(wide.primitives,
-                                [](const iui::IuiPrimitive& p) { return p.kind == iui::IuiPrimitive::Kind::line; }));
-    REQUIRE(std::ranges::any_of(wide.primitives, [](const iui::IuiPrimitive& p) {
-      return p.kind == iui::IuiPrimitive::Kind::triangle;
-    }));
+                                [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::line; }));
+    REQUIRE(std::ranges::any_of(wide.primitives,
+                                [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::triangle; }));
     // 4 tiles -> 1 row at 760px, 2 rows at 380px.
     REQUIRE(compact.height > wide.height * 1.45F);
   }
@@ -4576,7 +4576,7 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
     const iui::IuiScene donut_compact = iui::layout_iui(donut_blk, pal, measurer, 380.0F);
     check_scene_invariants(donut_compact, 380.0F);
     REQUIRE(std::ranges::any_of(donut_wide.primitives,
-                                [](const iui::IuiPrimitive& p) { return p.kind == iui::IuiPrimitive::Kind::arc; }));
+                                [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::arc; }));
     REQUIRE(donut_compact.height > donut_wide.height + 40.0F);
 
     // Donut legend uses uniform 1-decimal precision when any slice is fractional (<100), and stays integer otherwise.
@@ -4589,10 +4589,10 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
         ]})");
     const iui::IuiScene mixed_donut = iui::layout_iui(mixed_donut_blk, pal, measurer, 760.0F);
     check_scene_invariants(mixed_donut, 760.0F);
-    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "18.4 MB"; }));
-    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "16.2 MB"; }));
-    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "11.0 MB"; }));
-    REQUIRE(std::ranges::none_of(mixed_donut.labels, [](const iui::IuiLabel& l) { return l.text == "11 MB"; }));
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const SceneLabel& l) { return l.text == "18.4 MB"; }));
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const SceneLabel& l) { return l.text == "16.2 MB"; }));
+    REQUIRE(std::ranges::any_of(mixed_donut.labels, [](const SceneLabel& l) { return l.text == "11.0 MB"; }));
+    REQUIRE(std::ranges::none_of(mixed_donut.labels, [](const SceneLabel& l) { return l.text == "11 MB"; }));
 
     const iui::IuiBlock int_donut_blk = iui::parse_iui(
         "ui:chart",
@@ -4602,8 +4602,8 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
         ]})");
     const iui::IuiScene int_donut = iui::layout_iui(int_donut_blk, pal, measurer, 760.0F);
     check_scene_invariants(int_donut, 760.0F);
-    REQUIRE(std::ranges::any_of(int_donut.labels, [](const iui::IuiLabel& l) { return l.text == "12 MB"; }));
-    REQUIRE(std::ranges::any_of(int_donut.labels, [](const iui::IuiLabel& l) { return l.text == "24 MB"; }));
+    REQUIRE(std::ranges::any_of(int_donut.labels, [](const SceneLabel& l) { return l.text == "12 MB"; }));
+    REQUIRE(std::ranges::any_of(int_donut.labels, [](const SceneLabel& l) { return l.text == "24 MB"; }));
   }
 
   SECTION("ui:steps details and ui:cards bullets render inline Markdown bold, code, and italic with stripped delimiters") {
@@ -4621,18 +4621,18 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
     check_scene_invariants(steps_light, 760.0F);
     check_scene_invariants(steps_dark, 760.0F);
 
-    REQUIRE(std::ranges::any_of(steps_light.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(steps_light.labels, [light_code_ink](const SceneLabel& l) {
       return l.text == "test-desktop-core" && l.font == FontStyle::mono &&
              l.color.r == Catch::Approx(light_code_ink.r) && l.color.g == Catch::Approx(light_code_ink.g);
     }));
-    REQUIRE(std::ranges::any_of(steps_dark.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(steps_dark.labels, [dark_code_ink](const SceneLabel& l) {
       return l.text == "test-desktop-core" && l.font == FontStyle::mono &&
              l.color.r == Catch::Approx(dark_code_ink.r) && l.color.g == Catch::Approx(dark_code_ink.g);
     }));
-    REQUIRE(std::ranges::any_of(steps_light.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(steps_light.labels, [pal](const SceneLabel& l) {
       return l.text == "0 warnings" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
     }));
-    REQUIRE(std::ranges::any_of(steps_light.labels, [](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(steps_light.labels, [](const SceneLabel& l) {
       return l.text == "strict" && l.font == FontStyle::italic;
     }));
     REQUIRE(steps_light.plain.contains("test-desktop-core passed with 0 warnings and strict 2 * 3 math."));
@@ -4650,19 +4650,19 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
         ]})");
     const iui::IuiScene cards_scene = iui::layout_iui(cards_md, pal, measurer, 760.0F);
     check_scene_invariants(cards_scene, 760.0F);
-    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [pal](const SceneLabel& l) {
       return l.text == "GLSL 450" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
     }));
-    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [light_code_ink](const SceneLabel& l) {
       return l.text == "HarfBuzz" && l.font == FontStyle::mono && l.color.r == Catch::Approx(light_code_ink.r);
     }));
-    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [pal](const SceneLabel& l) {
       return l.text == "1.4 ms" && l.font == FontStyle::semibold && l.color.r == Catch::Approx(pal.text.r);
     }));
-    REQUIRE(std::ranges::any_of(cards_scene.labels, [&](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [light_code_ink](const SceneLabel& l) {
       return l.text == "parse_appended" && l.font == FontStyle::mono && l.color.r == Catch::Approx(light_code_ink.r);
     }));
-    REQUIRE(std::ranges::any_of(cards_scene.labels, [](const iui::IuiLabel& l) {
+    REQUIRE(std::ranges::any_of(cards_scene.labels, [](const SceneLabel& l) {
       return l.text == "zero" && l.font == FontStyle::italic;
     }));
     REQUIRE_FALSE(cards_scene.plain.contains("**"));
@@ -4682,11 +4682,11 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
     const iui::IuiScene steps_compact = iui::layout_iui(steps_blk, pal, measurer, 380.0F);
     check_scene_invariants(steps_wide, 760.0F);
     check_scene_invariants(steps_compact, 380.0F);
-    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const iui::IuiPrimitive& p) {
-      return p.kind == iui::IuiPrimitive::Kind::icon && p.icon == IconKind::check;
+    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const ScenePrimitive& p) {
+      return p.kind == ScenePrimitiveKind::icon && p.icon == IconKind::check;
     }));
-    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const iui::IuiPrimitive& p) {
-      return p.kind == iui::IuiPrimitive::Kind::icon && p.icon == IconKind::close;
+    REQUIRE(std::ranges::any_of(steps_wide.primitives, [](const ScenePrimitive& p) {
+      return p.kind == ScenePrimitiveKind::icon && p.icon == IconKind::close;
     }));
     REQUIRE(steps_compact.height > steps_wide.height);
 
@@ -5772,4 +5772,321 @@ TEST_CASE("doc_text_util and scene_primitives contracts", "[desktop][foundation]
   REQUIRE(arc.rect.center_y() == Catch::Approx(60.0F));
   REQUIRE(arc.aux[0] == Catch::Approx(0.25F));
   REQUIRE(arc.aux[1] == Catch::Approx(1.5F));
+}
+
+TEST_CASE(
+    "iui_ast handles uint64 > INT64_MAX, extreme floats, wide columns, UTF-8 hints, stacked_area, and record labels",
+    "[unit][desktop-core][iui][ast]") {
+  using namespace orangutan::vkui;
+
+  SECTION("unsigned uint64 > INT64_MAX formats as unsigned and 1e300 floats stay bounded") {
+    const iui::IuiBlock blk = iui::parse_iui("ui:metrics",
+                                             R"({"items":[
+          {"label":"MaxU64","value":18446744073709551615},
+          {"label":"HugeFloat","value":1e300}
+        ]})");
+    REQUIRE(blk.valid());
+    const auto* m = std::get_if<iui::MetricsBlock>(&blk.data);
+    REQUIRE(m != nullptr);
+    REQUIRE(m->items.size() == 2U);
+    REQUIRE(m->items[0].value == "18446744073709551615");
+    REQUIRE(m->items[1].value.size() <= 16U);
+    REQUIRE(m->items[1].value.contains("e+300"));
+    REQUIRE(iui::format_compact_number(1e300).size() <= 16U);
+    REQUIRE(iui::format_compact_number(-50.0, "$") == "-$50");
+  }
+
+  SECTION("columns clamps huge unsigned and signed values without narrowing wraparound") {
+    const iui::IuiBlock hi_u64 =
+        iui::parse_iui("ui:cards", R"({"columns":18446744073709551615,"items":[{"title":"A"}]})");
+    const iui::IuiBlock hi_wrap = iui::parse_iui("ui:cards", R"({"columns":4294967297,"items":[{"title":"A"}]})");
+    const iui::IuiBlock lo_neg = iui::parse_iui("ui:cards", R"({"columns":-5000000000,"items":[{"title":"A"}]})");
+    REQUIRE(std::get<iui::CardsBlock>(hi_u64.data).columns == 3);
+    REQUIRE(std::get<iui::CardsBlock>(hi_wrap.data).columns == 3);
+    REQUIRE(std::get<iui::CardsBlock>(lo_neg.data).columns == 1);
+  }
+
+  SECTION("extract_streaming_hints truncates CJK and emoji strictly on valid UTF-8 boundaries") {
+    const std::string src =
+        R"({"items":[{"label":"中文性能优化与渲染管线压力测试超长标题截断检查"},{"title":"🚀🔥✨🎯🚀🔥✨🎯🚀🔥✨🎯🚀🔥✨🎯"}]})";
+    const auto hints = iui::extract_streaming_hints(src, 4U);
+    REQUIRE(hints.size() == 2U);
+    for (const std::string& h : hints) {
+      REQUIRE_FALSE(h.empty());
+      REQUIRE(h.size() <= 42U);
+      std::size_t pos = 0U;
+      while (pos < h.size()) {
+        const auto [cp, len] = decode_utf8_codepoint(h, pos);
+        REQUIRE(len > 0U);
+        REQUIRE(cp != U'\uFFFD');
+        pos += len;
+      }
+      REQUIRE(pos == h.size());
+    }
+  }
+
+  SECTION("record-array shorthand replaces pre-existing labels and falls back cleanly when inline labels are omitted") {
+    const iui::IuiBlock replaced = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"bar","labels":["StaleA","StaleB"],"data":[{"label":"RealA","value":10},{"label":"RealB","value":20}]})");
+    const auto& cb_rep = std::get<iui::ChartBlock>(replaced.data);
+    REQUIRE(cb_rep.labels == std::vector<std::string>{"RealA", "RealB"});
+    REQUIRE(cb_rep.series.size() == 1U);
+    REQUIRE(cb_rep.series[0].values == std::vector<double>{10.0, 20.0});
+
+    const iui::IuiBlock fallback =
+        iui::parse_iui("ui:chart", R"({"chart":"bar","labels":["TopA","TopB"],"data":[{"value":5},{"value":15}]})");
+    const auto& cb_fb = std::get<iui::ChartBlock>(fallback.data);
+    REQUIRE(cb_fb.labels == std::vector<std::string>{"TopA", "TopB"});
+    REQUIRE(cb_fb.series[0].values == std::vector<double>{5.0, 15.0});
+  }
+
+  SECTION("stacked_area sets stacked=true by default and honors explicit stacked=false override") {
+    const iui::IuiBlock sa = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"stacked_area","labels":["T0","T1"],"series":[{"name":"A","values":[10,20]},{"name":"B","values":[15,25]}]})");
+    const auto& cb_sa = std::get<iui::ChartBlock>(sa.data);
+    REQUIRE(cb_sa.chart_kind == iui::ChartKind::area);
+    REQUIRE(cb_sa.stacked);
+
+    const iui::IuiBlock sa_off = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"stacked_area","stacked":false,"labels":["T0","T1"],"series":[{"name":"A","values":[10,20]}]})");
+    REQUIRE_FALSE(std::get<iui::ChartBlock>(sa_off.data).stacked);
+  }
+}
+
+TEST_CASE("iui_layout guards empty blocks, all-zero donuts, stacked_area, negative charts, multi-series hbar, narrow "
+          "widths, and anchor sync",
+          "[unit][desktop-core][iui][layout]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  const iui::IuiPalette pal = iui::IuiPalette::from_theme(light_theme());
+
+  SECTION("empty IuiBlock payloads early-return empty IuiScene without div-by-zero or SIZE_MAX underflow") {
+    const std::array<iui::IuiBlock, 6> empty_blocks{
+        iui::IuiBlock{.kind = iui::IuiKind::metrics, .data = iui::MetricsBlock{.title = "Empty"}},
+        iui::IuiBlock{.kind = iui::IuiKind::cards, .data = iui::CardsBlock{.title = "Empty"}},
+        iui::IuiBlock{.kind = iui::IuiKind::chart, .data = iui::ChartBlock{.title = "NoSeries"}},
+        iui::IuiBlock{.kind = iui::IuiKind::chart,
+                      .data = iui::ChartBlock{.labels = {"A"}, .series = {iui::ChartSeries{.name = "S"}}}},
+        iui::IuiBlock{.kind = iui::IuiKind::steps, .data = iui::StepsBlock{.title = "Empty"}},
+        iui::IuiBlock{.kind = iui::IuiKind::actions, .data = iui::ActionsBlock{.prompt = "Empty"}},
+    };
+    for (const iui::IuiBlock& blk : empty_blocks) {
+      const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 640.0F);
+      REQUIRE(scene.width == 0.0F);
+      REQUIRE(scene.height == 0.0F);
+      REQUIRE(scene.primitives.empty());
+      REQUIRE(scene.labels.empty());
+    }
+  }
+
+  SECTION("all-zero donut displays 0 instead of 1 and emits zero arcs") {
+    const iui::IuiBlock blk = iui::parse_iui(
+        "ui:chart",
+        R"({"chart":"donut","title":"Zero","unit":"MB","data":[{"label":"A","value":0},{"label":"B","value":0}]})");
+    const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 640.0F);
+    REQUIRE(std::ranges::none_of(scene.primitives,
+                                 [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::arc; }));
+    REQUIRE(std::ranges::any_of(scene.labels, [](const SceneLabel& l) { return l.text == "0 MB"; }));
+    REQUIRE(std::ranges::none_of(scene.labels, [](const SceneLabel& l) { return l.text == "1 MB"; }));
+    REQUIRE(std::ranges::any_of(scene.labels, [](const SceneLabel& l) { return l.text == "0.0%"; }));
+  }
+
+  SECTION("stacked_area stacks series vertically and scales to cumulative totals") {
+    const iui::IuiBlock blk =
+        iui::parse_iui("ui:chart",
+                       R"({"chart":"stacked_area","title":"Stacked","labels":["T0","T1"],"series":[
+          {"name":"Base","values":[40,50]},
+          {"name":"Top","values":[30,60]}
+        ]})");
+    const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 640.0F);
+    std::vector<ScenePrimitive> dots;
+    for (const ScenePrimitive& p : scene.primitives) {
+      if (p.kind == ScenePrimitiveKind::circle) {
+        dots.push_back(p);
+      }
+    }
+    REQUIRE(dots.size() == 4U);
+    // Series 1 dots (indices 2, 3) are stacked strictly above Series 0 dots (indices 0, 1) -> smaller Y.
+    REQUIRE(dots[2].rect.center_y() < dots[0].rect.center_y() - 10.0F);
+    REQUIRE(dots[3].rect.center_y() < dots[1].rect.center_y() - 20.0F);
+    // Max cumulative sum is 110 -> top tick must be >= 110 (e.g. 200), not 80.
+    REQUIRE(std::ranges::any_of(scene.labels, [](const SceneLabel& l) { return l.text == "200"; }));
+  }
+
+  SECTION("negative chart values are preserved in tooltips, plain text, and signed scales") {
+    const std::array<std::string_view, 5> neg_charts{
+        R"({"chart":"bar","title":"Delta","labels":["Q1","Q2"],"values":[-25,40]})",
+        R"({"chart":"hbar","title":"Delta","labels":["Q1","Q2"],"values":[-25,40]})",
+        R"({"chart":"line","title":"Delta","labels":["Q1","Q2"],"values":[-25,40]})",
+        R"({"chart":"area","title":"Delta","labels":["Q1","Q2"],"values":[-25,40]})",
+        R"({"chart":"donut","title":"Delta","data":[{"label":"Q1","value":-25},{"label":"Q2","value":40}]})",
+    };
+    for (const std::string_view src : neg_charts) {
+      const iui::IuiBlock blk = iui::parse_iui("ui:chart", src);
+      const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 640.0F);
+      REQUIRE(scene.plain.contains("-25"));
+      REQUIRE(std::ranges::any_of(scene.tooltips, [](const iui::IuiTooltipZone& z) { return z.text.contains("-25"); }));
+    }
+    // Vertical bar chart with negative values includes negative Y-axis tick labels.
+    const iui::IuiScene neg_bar = iui::layout_iui(iui::parse_iui("ui:chart", neg_charts[0]), pal, measurer, 640.0F);
+    REQUIRE(std::ranges::any_of(neg_bar.labels,
+                                [](const SceneLabel& l) { return !l.text.empty() && l.text.front() == '-'; }));
+  }
+
+  SECTION("unstacked multi-series hbar honors hatched and labels every series") {
+    const iui::IuiBlock blk =
+        iui::parse_iui("ui:chart",
+                       R"({"chart":"hbar","title":"Compare","unit":"ms","labels":["Parse"],"series":[
+          {"name":"Old","values":[12],"hatched":true},
+          {"name":"New","values":[5]}
+        ]})");
+    const iui::IuiScene scene = iui::layout_iui(blk, pal, measurer, 640.0F);
+    REQUIRE(std::ranges::any_of(scene.primitives,
+                                [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::rect_hatched; }));
+    REQUIRE(std::ranges::any_of(scene.labels, [](const SceneLabel& l) { return l.text == "12 ms"; }));
+    REQUIRE(std::ranges::any_of(scene.labels, [](const SceneLabel& l) { return l.text == "5 ms"; }));
+    REQUIRE(scene.plain.contains("12 ms"));
+    REQUIRE(scene.plain.contains("5 ms"));
+  }
+
+  SECTION("narrow width 180px keeps all chart and block geometry within scene bounds") {
+    const std::array<std::pair<std::string_view, std::string_view>, 7> narrow_cases{{
+        {"ui:chart",
+         R"({"chart":"bar","title":"Very Long Chart Title Here","unit":"tokens/sec","labels":["Alpha","Beta","Gamma","Delta"],"values":[100,200,300,400]})"},
+        {"ui:chart",
+         R"({"chart":"hbar","title":"Very Long HBar Title","unit":"MB/s","labels":["LongLabelOne","LongLabelTwo"],"values":[1234,5678]})"},
+        {"ui:chart",
+         R"({"chart":"donut","title":"Very Long Donut Title","unit":"MB","data":[{"label":"LongSliceLabel","value":18.4},{"label":"OtherSlice","value":16.2}]})"},
+        {"ui:chart",
+         R"({"chart":"line","title":"Long Line Title","labels":["0s","1s","2s"],"values":[-1000,500,2000]})"},
+        {"ui:metrics",
+         R"({"title":"Very Long Metrics Heading","items":[{"label":"Long Metric Label","value":"999999 ms","delta":"+12345%","sub":"very long subcaption"}]})"},
+        {"ui:steps",
+         R"({"title":"Very Long Steps Heading","steps":[{"title":"Step with very long title","status":"active","meta":"very-long-meta-tag","detail":"Some detail text"}]})"},
+        {"ui:actions",
+         R"({"prompt":"Very long prompt that must fit narrow column","items":[{"label":"Very long button label text here","kind":"send","value":"go"}]})"},
+    }};
+    for (const auto& [lang, body] : narrow_cases) {
+      const iui::IuiScene scene = iui::layout_iui(iui::parse_iui(lang, body), pal, measurer, 180.0F);
+      REQUIRE(scene.width <= 181.0F);
+      for (const ScenePrimitive& p : scene.primitives) {
+        REQUIRE(std::isfinite(p.rect.x));
+        REQUIRE(std::isfinite(p.rect.w));
+        REQUIRE(p.rect.w >= 0.0F);
+        REQUIRE(p.rect.right() <= scene.width + 2.0F);
+      }
+      for (const SceneLabel& lbl : scene.labels) {
+        REQUIRE(lbl.box.x >= -0.5F);
+        REQUIRE(lbl.box.right() <= scene.width + 2.0F);
+      }
+    }
+  }
+
+  SECTION("titled vertical charts and prompted actions synchronize scene.plain with diagram_anchor") {
+    const std::string md_src = "```ui:chart\n"
+                               "{\"chart\":\"bar\",\"title\":\"Latency\",\"labels\":[\"A\",\"B\"],\"values\":[12,34]}\n"
+                               "```\n\n"
+                               "```ui:actions\n"
+                               "{\"prompt\":\"Next "
+                               "step\",\"items\":[{\"label\":\"Run\",\"kind\":\"send\",\"value\":\"go\"},{\"label\":"
+                               "\"Copy\",\"kind\":\"copy\",\"value\":\"x\"}]}\n"
+                               "```\n";
+    const md::Document doc = md::parse(md_src);
+    md::BlockLayoutCache cache{16U};
+    const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+    const md::DocLayout layout = md::layout_markdown(doc, style, 640.0F, measurer, cache);
+    REQUIRE(layout.blocks.size() == 2U);
+
+    for (const auto& blk : layout.blocks) {
+      REQUIRE_FALSE(blk->plain.empty());
+      const auto anchor_it =
+          std::ranges::find_if(blk->runs, [](const md::LaidRun& r) { return r.role == md::RunRole::diagram_anchor; });
+      REQUIRE(anchor_it != blk->runs.end());
+      REQUIRE(anchor_it->plain_begin == 0U);
+      REQUIRE(anchor_it->plain_end == blk->plain.size());
+    }
+    REQUIRE(layout.blocks[0]->plain.contains("Latency"));
+    REQUIRE(layout.blocks[0]->plain.contains("34"));
+    REQUIRE(layout.blocks[1]->plain.contains("Next step"));
+    REQUIRE(layout.blocks[1]->plain.contains("Run"));
+  }
+}
+
+TEST_CASE("iui_rich_text wraps CJK cleanly, reuses run widths, and avoids quadratic shaping",
+          "[unit][desktop-core][iui][rich-text]") {
+  using namespace orangutan::vkui;
+
+  class CountingMeasurer : public FixedAdvanceMeasurer {
+  public:
+    float advance(std::string_view utf8, float pt, FontStyle style) override {
+      ++calls;
+      return FixedAdvanceMeasurer::advance(utf8, pt, style);
+    }
+    std::size_t calls{0U};
+  };
+
+  CountingMeasurer measurer;
+  const iui::IuiPalette pal = iui::IuiPalette::from_theme(light_theme());
+
+  SECTION("wrap_rich_text avoids O(W^2) shaping and push_rich_line reuses StyledRun::width") {
+    std::string long_line;
+    for (int i = 0; i < 40; ++i) {
+      if (i > 0) {
+        long_line.push_back(' ');
+      }
+      long_line.append("word");
+    }
+    measurer.calls = 0U;
+    const std::vector<iui::RichLine> lines = iui::wrap_rich_text(measurer, long_line, 14.0F, 5000.0F);
+    REQUIRE(lines.size() == 1U);
+    REQUIRE(lines[0].runs.size() == 1U);
+    REQUIRE(lines[0].runs[0].width > 0.0F);
+    // Linear O(W) shaping: ~80 atom measures + 1 final line measure << quadratic 820.
+    REQUIRE(measurer.calls <= 120U);
+
+    iui::IuiScene scene{};
+    measurer.calls = 0U;
+    iui::push_rich_line(scene, measurer, 0.0F, 0.0F, 20.0F, lines[0], 14.0F, pal, pal.subtext);
+    REQUIRE(measurer.calls == 0U);
+    REQUIRE(scene.labels.size() == 1U);
+    REQUIRE(scene.labels[0].box.w == Catch::Approx(lines[0].runs[0].width));
+  }
+
+  SECTION("CJK wrapping preserves exact text in scene.plain without injecting spurious spaces") {
+    const std::string cjk = "性能监控面板实时渲染测试";
+    const std::vector<iui::RichLine> lines = iui::wrap_rich_text(measurer, cjk, 14.0F, 60.0F);
+    REQUIRE(lines.size() >= 2U);
+    REQUIRE_FALSE(lines[1].leading_space);
+
+    iui::IuiScene scene{};
+    float y = 0.0F;
+    for (const iui::RichLine& ln : lines) {
+      iui::push_rich_line(scene, measurer, 0.0F, y, 20.0F, ln, 14.0F, pal, pal.text);
+      y += 20.0F;
+    }
+    REQUIRE(scene.plain == cjk);
+  }
+
+  SECTION("truncate_text uses O(log L) shaping and never splits UTF-8 codepoints") {
+    std::string long_cjk;
+    for (int i = 0; i < 80; ++i) {
+      long_cjk.append("测");
+    }
+    measurer.calls = 0U;
+    const std::string out = iui::truncate_text(measurer, long_cjk, 14.0F, FontStyle::regular, 100.0F);
+    REQUIRE(measurer.calls <= 16U);
+    REQUIRE(out.ends_with("…"));
+    REQUIRE(measurer.advance(out, 14.0F, FontStyle::regular) <= 100.25F);
+    std::size_t pos = 0U;
+    while (pos < out.size()) {
+      const auto [cp, len] = decode_utf8_codepoint(out, pos);
+      REQUIRE(len > 0U);
+      REQUIRE(cp != U'\uFFFD');
+      pos += len;
+    }
+  }
 }

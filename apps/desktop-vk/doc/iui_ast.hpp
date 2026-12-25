@@ -90,7 +90,7 @@ struct ChartBlock {
   ChartKind chart_kind{ChartKind::bar};
   std::string title{};
   std::string unit{};
-  bool stacked{false};
+  bool stacked{false};  ///< True for explicit `"stacked": true` or `"stacked_area"` / `"stacked_bar"` variants.
   std::vector<std::string> labels{};
   std::vector<ChartSeries> series{};
 
@@ -194,7 +194,8 @@ struct IuiBlock {
 /// Streaming badge text for an unclosed Intelligent UI fence (e.g. "Metrics · streaming…").
 [[nodiscard]] std::string_view streaming_badge(std::string_view lang, std::string_view partial_body) noexcept;
 
-/// Best-effort partial hint extractor for streaming Intelligent UI blocks (never throws or fails on partial JSON).
+/// Best-effort partial hint extractor for streaming Intelligent UI blocks (never fails on partial JSON).
+/// Truncates long hints strictly on valid UTF-8 codepoint boundaries (<= 42 bytes per hint).
 [[nodiscard]] std::vector<std::string> extract_streaming_hints(std::string_view partial_body,
                                                                std::size_t max_hints = 4U);
 

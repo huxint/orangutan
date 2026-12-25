@@ -1,15 +1,21 @@
 #include "doc/iui_ast.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "doc/doc_text_util.hpp"
+#include "text/text_shaping.hpp"
 
 namespace orangutan::vkui::iui {
 namespace {
@@ -25,88 +31,43 @@ constexpr std::size_t kMaxSteps = 32U;
 constexpr std::size_t kMaxCards = 24U;
 constexpr std::size_t kMaxCardPoints = 16U;
 constexpr std::size_t kMaxActions = 16U;
+constexpr std::size_t kMaxStreamingHintBytes = 42U;
 
-[[nodiscard]] bool is_space(char c) noexcept {
-  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-[[nodiscard]] std::string_view trim_sv(std::string_view sv) noexcept {
-  while (!sv.empty() && is_space(sv.front())) {
-    sv.remove_prefix(1U);
-  }
-  while (!sv.empty() && is_space(sv.back())) {
-    sv.remove_suffix(1U);
-  }
-  return sv;
-}
-
-[[nodiscard]] std::string to_lower_ascii(std::string_view sv) {
-  std::string out;
-  out.reserve(sv.size());
-  for (const char ch : sv) {
-    if (ch >= 'A' && ch <= 'Z') {
-      out.push_back(static_cast<char>(ch - 'A' + 'a'));
-    } else {
-      out.push_back(ch);
+[[nodiscard]] constexpr bool iequals_any(std::string_view s, std::initializer_list<std::string_view> vals) noexcept {
+  for (const std::string_view v : vals) {
+    if (iequals(s, v)) {
+      return true;
     }
-  }
-  return out;
-}
-
-[[nodiscard]] bool iequals(std::string_view a, std::string_view b) noexcept {
-  if (a.size() != b.size()) {
-    return false;
-  }
-  for (std::size_t i = 0U; i < a.size(); ++i) {
-    char ca = a[i];
-    char cb = b[i];
-    if (ca >= 'A' && ca <= 'Z') {
-      ca = static_cast<char>(ca - 'A' + 'a');
-    }
-    if (cb >= 'A' && cb <= 'Z') {
-      cb = static_cast<char>(cb - 'A' + 'a');
-    }
-    if (ca != cb) {
-      return false;
-    }
-  }
-  return true;
-}
-
-[[nodiscard]] bool is_explicit_ui_tag(std::string_view lang) noexcept {
-  if (iequals(lang, "ui")) {
-    return true;
-  }
-  if (lang.size() > 3U && (lang[0] == 'u' || lang[0] == 'U') && (lang[1] == 'i' || lang[1] == 'I') &&
-      (lang[2] == ':' || lang[2] == '-')) {
-    return true;
   }
   return false;
 }
 
-[[nodiscard]] IuiKind kind_from_name(std::string_view raw) noexcept {
+[[nodiscard]] constexpr bool is_explicit_ui_tag(std::string_view lang) noexcept {
+  return iequals(lang, "ui") ||
+         (lang.size() > 3U && (istarts_with_ascii(lang, "ui:") || istarts_with_ascii(lang, "ui-")));
+}
+
+[[nodiscard]] constexpr IuiKind kind_from_name(std::string_view raw) noexcept {
   std::string_view s = trim_sv(raw);
-  if (s.size() > 3U && (s[0] == 'u' || s[0] == 'U') && (s[1] == 'i' || s[1] == 'I') &&
-      (s[2] == ':' || s[2] == '-')) {
+  if (s.size() > 3U && (istarts_with_ascii(s, "ui:") || istarts_with_ascii(s, "ui-"))) {
     s.remove_prefix(3U);
   }
-  if (iequals(s, "metrics") || iequals(s, "metric") || iequals(s, "kpi") || iequals(s, "kpis") ||
-      iequals(s, "stats")) {
+  if (iequals_any(s, {"metrics", "metric", "kpi", "kpis", "stats"})) {
     return IuiKind::metrics;
   }
-  if (iequals(s, "chart") || iequals(s, "graph") || iequals(s, "plot")) {
+  if (iequals_any(s, {"chart", "graph", "plot"})) {
     return IuiKind::chart;
   }
-  if (iequals(s, "tabs") || iequals(s, "tab")) {
+  if (iequals_any(s, {"tabs", "tab"})) {
     return IuiKind::tabs;
   }
-  if (iequals(s, "steps") || iequals(s, "timeline") || iequals(s, "stepper")) {
+  if (iequals_any(s, {"steps", "timeline", "stepper"})) {
     return IuiKind::steps;
   }
-  if (iequals(s, "cards") || iequals(s, "compare") || iequals(s, "comparison") || iequals(s, "grid")) {
+  if (iequals_any(s, {"cards", "compare", "comparison", "grid"})) {
     return IuiKind::cards;
   }
-  if (iequals(s, "actions") || iequals(s, "choices") || iequals(s, "buttons")) {
+  if (iequals_any(s, {"actions", "choices", "buttons"})) {
     return IuiKind::actions;
   }
   return IuiKind::unknown;
@@ -165,7 +126,7 @@ constexpr std::size_t kMaxActions = 16U;
     if (c == ',') {
       std::size_t j = i + 1U;
       while (j < n) {
-        if (is_space(src[j])) {
+        if (is_ascii_space(src[j])) {
           ++j;
           continue;
         }
@@ -201,27 +162,38 @@ constexpr std::size_t kMaxActions = 16U;
 }
 
 [[nodiscard]] std::string json_to_scalar_string(const Json& v) {
-  if (v.is_string()) {
-    return v.get<std::string>();
+  if (const auto* s = v.get_ptr<const Json::string_t*>()) {
+    return *s;
+  }
+  // Check unsigned before integer: nlohmann::json returns true for both on unsigned values.
+  if (v.is_number_unsigned()) {
+    if (const auto* u = v.get_ptr<const Json::number_unsigned_t*>()) {
+      return std::format("{}", *u);
+    }
   }
   if (v.is_number_integer()) {
-    return std::format("{}", v.get<std::int64_t>());
+    if (const auto* n = v.get_ptr<const Json::number_integer_t*>()) {
+      return std::format("{}", *n);
+    }
   }
-  if (v.is_number_unsigned()) {
-    return std::format("{}", v.get<std::uint64_t>());
-  }
-  if (v.is_number_float()) {
-    const double d = v.get<double>();
+  if (const auto* f = v.get_ptr<const Json::number_float_t*>()) {
+    double d = *f;
     if (!std::isfinite(d)) {
       return {};
+    }
+    if (std::abs(d) < 1e-12) {
+      d = 0.0;
+    }
+    if (std::abs(d) >= 1e15) {
+      return std::format("{:.6g}", d);
     }
     if (std::abs(d - std::round(d)) < 1e-6) {
       return std::format("{:.0f}", d);
     }
     return std::format("{:.2f}", d);
   }
-  if (v.is_boolean()) {
-    return v.get<bool>() ? "true" : "false";
+  if (const auto* b = v.get_ptr<const Json::boolean_t*>()) {
+    return *b ? "true" : "false";
   }
   return {};
 }
@@ -257,28 +229,34 @@ constexpr std::size_t kMaxActions = 16U;
 }
 
 [[nodiscard]] std::optional<double> get_double(const Json& v) noexcept {
-  if (v.is_number()) {
-    const double d = v.get<double>();
-    return std::isfinite(d) ? std::optional<double>{d} : std::nullopt;
+  double d = 0.0;
+  if (const auto* f = v.get_ptr<const Json::number_float_t*>()) {
+    d = *f;
+  } else if (const auto* u = v.get_ptr<const Json::number_unsigned_t*>()) {
+    d = static_cast<double>(*u);
+  } else if (const auto* n = v.get_ptr<const Json::number_integer_t*>()) {
+    d = static_cast<double>(*n);
+  } else {
+    return std::nullopt;
   }
-  return std::nullopt;
+  return std::isfinite(d) ? std::optional<double>{d} : std::nullopt;
 }
 
-[[nodiscard]] SemanticTone parse_tone(std::string_view raw, std::string_view fallback_delta = {}) noexcept {
-  const std::string s = to_lower_ascii(trim_sv(raw));
-  if (s == "good" || s == "positive" || s == "up" || s == "ok" || s == "success" || s == "green" || s == "pass") {
+[[nodiscard]] constexpr SemanticTone parse_tone(std::string_view raw, std::string_view fallback_delta = {}) noexcept {
+  const std::string_view s = trim_sv(raw);
+  if (iequals_any(s, {"good", "positive", "up", "ok", "success", "green", "pass"})) {
     return SemanticTone::good;
   }
-  if (s == "bad" || s == "negative" || s == "down" || s == "error" || s == "danger" || s == "red" || s == "fail") {
+  if (iequals_any(s, {"bad", "negative", "down", "error", "danger", "red", "fail"})) {
     return SemanticTone::bad;
   }
-  if (s == "warn" || s == "warning" || s == "amber" || s == "caution" || s == "waiting") {
+  if (iequals_any(s, {"warn", "warning", "amber", "caution", "waiting"})) {
     return SemanticTone::warn;
   }
-  if (s == "info" || s == "active" || s == "blue" || s == "running") {
+  if (iequals_any(s, {"info", "active", "blue", "running"})) {
     return SemanticTone::info;
   }
-  if (s == "neutral" || s == "muted" || s == "flat") {
+  if (iequals_any(s, {"neutral", "muted", "flat"})) {
     return SemanticTone::neutral;
   }
   const std::string_view d = trim_sv(fallback_delta);
@@ -293,54 +271,52 @@ constexpr std::size_t kMaxActions = 16U;
   return SemanticTone::neutral;
 }
 
-[[nodiscard]] ChartKind parse_chart_kind(std::string_view raw) noexcept {
-  const std::string s = to_lower_ascii(trim_sv(raw));
-  if (s == "hbar" || s == "horizontal_bar" || s == "horizontal-bar" || s == "horizontal") {
+[[nodiscard]] constexpr ChartKind parse_chart_kind(std::string_view raw) noexcept {
+  const std::string_view s = trim_sv(raw);
+  if (iequals_any(s, {"hbar", "horizontal_bar", "horizontal-bar", "horizontal"})) {
     return ChartKind::hbar;
   }
-  if (s == "line" || s == "lines") {
+  if (iequals_any(s, {"line", "lines"})) {
     return ChartKind::line;
   }
-  if (s == "area" || s == "stacked_area") {
+  if (iequals_any(s, {"area", "stacked_area", "stacked-area"})) {
     return ChartKind::area;
   }
-  if (s == "donut" || s == "doughnut" || s == "pie" || s == "ring") {
+  if (iequals_any(s, {"donut", "doughnut", "pie", "ring"})) {
     return ChartKind::donut;
   }
   return ChartKind::bar;
 }
 
-[[nodiscard]] StepStatus parse_step_status(std::string_view raw) noexcept {
-  const std::string s = to_lower_ascii(trim_sv(raw));
-  if (s == "done" || s == "complete" || s == "completed" || s == "ok" || s == "pass" || s == "passed" ||
-      s == "verified" || s == "success") {
+[[nodiscard]] constexpr StepStatus parse_step_status(std::string_view raw) noexcept {
+  const std::string_view s = trim_sv(raw);
+  if (iequals_any(s, {"done", "complete", "completed", "ok", "pass", "passed", "verified", "success"})) {
     return StepStatus::done;
   }
-  if (s == "active" || s == "running" || s == "in_progress" || s == "in-progress" || s == "current" ||
-      s == "working") {
+  if (iequals_any(s, {"active", "running", "in_progress", "in-progress", "current", "working"})) {
     return StepStatus::active;
   }
-  if (s == "warn" || s == "warning" || s == "waiting" || s == "blocked" || s == "review" || s == "paused") {
+  if (iequals_any(s, {"warn", "warning", "waiting", "blocked", "review", "paused"})) {
     return StepStatus::warn;
   }
-  if (s == "error" || s == "fail" || s == "failed" || s == "denied" || s == "cancelled") {
+  if (iequals_any(s, {"error", "fail", "failed", "denied", "cancelled"})) {
     return StepStatus::error;
   }
   return StepStatus::pending;
 }
 
-[[nodiscard]] ActionKind parse_action_kind(std::string_view raw) noexcept {
-  const std::string s = to_lower_ascii(trim_sv(raw));
-  if (s == "prefill" || s == "draft" || s == "compose" || s == "insert") {
+[[nodiscard]] constexpr ActionKind parse_action_kind(std::string_view raw) noexcept {
+  const std::string_view s = trim_sv(raw);
+  if (iequals_any(s, {"prefill", "draft", "compose", "insert"})) {
     return ActionKind::prefill;
   }
-  if (s == "open_file" || s == "open-file" || s == "file" || s == "open") {
+  if (iequals_any(s, {"open_file", "open-file", "file", "open"})) {
     return ActionKind::open_file;
   }
-  if (s == "copy" || s == "clipboard") {
+  if (iequals_any(s, {"copy", "clipboard"})) {
     return ActionKind::copy;
   }
-  if (s == "open_url" || s == "open-url" || s == "url" || s == "link") {
+  if (iequals_any(s, {"open_url", "open-url", "url", "link"})) {
     return ActionKind::open_url;
   }
   return ActionKind::send;
@@ -416,8 +392,13 @@ constexpr std::size_t kMaxActions = 16U;
     blk.chart_kind = parse_chart_kind(sub_kind);
     blk.title = get_str(j, {"title", "heading", "name"});
     blk.unit = get_str(j, {"unit", "suffix", "units"});
-    if (const auto it = j.find("stacked"); it != j.end() && it->is_boolean()) {
-      blk.stacked = it->get<bool>();
+    if (iequals_any(trim_sv(sub_kind), {"stacked_area", "stacked-area", "stacked_bar", "stacked-bar"})) {
+      blk.stacked = true;
+    }
+    if (const auto it = j.find("stacked"); it != j.end()) {
+      if (const auto* b = it->get_ptr<const Json::boolean_t*>()) {
+        blk.stacked = *b;
+      }
     }
 
     if (const auto it = j.find("labels"); it != j.end() && it->is_array()) {
@@ -440,8 +421,10 @@ constexpr std::size_t kMaxActions = 16U;
         if (const auto hit = sv.find("hatched"); hit != sv.end() && hit->is_boolean()) {
           s.hatched = hit->get<bool>();
         }
-        if (const auto cit = sv.find("color_index"); cit != sv.end() && cit->is_number_unsigned()) {
-          s.color_index = static_cast<std::uint8_t>(cit->get<std::uint64_t>() % 8U);
+        if (const auto cit = sv.find("color_index"); cit != sv.end()) {
+          if (const auto* u = cit->get_ptr<const Json::number_unsigned_t*>()) {
+            s.color_index = static_cast<std::uint8_t>(*u % 8U);
+          }
         }
         if (const Json* vals = get_arr(sv, {"values", "data", "points"}); vals != nullptr) {
           s.values.reserve(std::min(vals->size(), kMaxChartPoints));
@@ -482,11 +465,16 @@ constexpr std::size_t kMaxActions = 16U;
     if (const Json* data_arr = get_arr(j, {"data", "items", "points"}); data_arr != nullptr && !data_arr->empty()) {
       ChartSeries s{};
       s.name = blk.title.empty() ? std::string{"Value"} : blk.title;
+      std::vector<std::string> rec_labels;
+      rec_labels.reserve(std::min(data_arr->size(), kMaxChartPoints));
       for (const Json& el : *data_arr) {
         if (s.values.size() >= kMaxChartPoints || !el.is_object()) {
           continue;
         }
-        const auto val_it = el.find("value") != el.end() ? el.find("value") : el.find("val");
+        auto val_it = el.find("value");
+        if (val_it == el.end()) {
+          val_it = el.find("val");
+        }
         if (val_it == el.end()) {
           continue;
         }
@@ -494,10 +482,16 @@ constexpr std::size_t kMaxActions = 16U;
         if (!d.has_value()) {
           continue;
         }
-        blk.labels.push_back(get_str(el, {"label", "name", "title", "x"}));
+        const std::size_t idx = s.values.size();
+        std::string lbl = get_str(el, {"label", "name", "title", "x"});
+        if (lbl.empty() && idx < blk.labels.size()) {
+          lbl = blk.labels[idx];
+        }
+        rec_labels.push_back(std::move(lbl));
         s.values.push_back(*d);
       }
       if (!s.values.empty()) {
+        blk.labels = std::move(rec_labels);
         blk.series.push_back(std::move(s));
       }
     }
@@ -563,8 +557,8 @@ constexpr std::size_t kMaxActions = 16U;
 
     bool is_tab_header = false;
     std::string_view header_rest;
-    if (nested_fence_char == 0 && (line.starts_with("--- ") || line.starts_with("---\t") ||
-                                   line.starts_with("=== ") || line.starts_with("===\t"))) {
+    if (nested_fence_char == 0 && (line.starts_with("--- ") || line.starts_with("---\t") || line.starts_with("=== ") ||
+                                   line.starts_with("===\t"))) {
       header_rest = trim_sv(line.substr(3U));
       if (!header_rest.empty()) {
         is_tab_header = true;
@@ -671,8 +665,12 @@ constexpr std::size_t kMaxActions = 16U;
   CardsBlock blk{};
   blk.title = get_str(j, {"title", "heading", "name"});
   if (j.is_object()) {
-    if (const auto it = j.find("columns"); it != j.end() && it->is_number_integer()) {
-      blk.columns = std::clamp(it->get<int>(), 1, 3);
+    if (const auto it = j.find("columns"); it != j.end()) {
+      if (const auto* u = it->get_ptr<const Json::number_unsigned_t*>()) {
+        blk.columns = static_cast<int>(std::clamp<std::uint64_t>(*u, 1U, 3U));
+      } else if (const auto* n = it->get_ptr<const Json::number_integer_t*>()) {
+        blk.columns = static_cast<int>(std::clamp<std::int64_t>(*n, 1, 3));
+      }
     }
   }
   blk.items.reserve(std::min(arr->size(), kMaxCards));
@@ -755,7 +753,7 @@ constexpr std::size_t kMaxActions = 16U;
     return IuiKind::unknown;
   }
   std::size_t cur = pos + 6U;
-  while (cur < body.size() && (is_space(body[cur]) || body[cur] == ':')) {
+  while (cur < body.size() && (is_ascii_space(body[cur]) || body[cur] == ':')) {
     ++cur;
   }
   if (cur >= body.size() || body[cur] != '"') {
@@ -795,8 +793,7 @@ bool should_stream_as_iui(std::string_view lang, std::string_view partial_body) 
   if (trimmed.front() == '{' || trimmed.front() == '[') {
     return true;
   }
-  if (kind_from_name(lang) == IuiKind::tabs &&
-      (trimmed.starts_with("--- ") || trimmed.starts_with("=== "))) {
+  if (kind_from_name(lang) == IuiKind::tabs && (trimmed.starts_with("--- ") || trimmed.starts_with("=== "))) {
     return true;
   }
   return false;
@@ -901,7 +898,7 @@ std::vector<std::string> extract_streaming_hints(std::string_view partial_body, 
       break;
     }
     std::size_t p = best + key_len;
-    while (p < partial_body.size() && is_space(partial_body[p])) {
+    while (p < partial_body.size() && is_ascii_space(partial_body[p])) {
       ++p;
     }
     if (p >= partial_body.size() || partial_body[p] != ':') {
@@ -909,7 +906,7 @@ std::vector<std::string> extract_streaming_hints(std::string_view partial_body, 
       continue;
     }
     ++p;
-    while (p < partial_body.size() && is_space(partial_body[p])) {
+    while (p < partial_body.size() && is_ascii_space(partial_body[p])) {
       ++p;
     }
     if (p >= partial_body.size() || partial_body[p] != '"') {
@@ -919,22 +916,42 @@ std::vector<std::string> extract_streaming_hints(std::string_view partial_body, 
     ++p;
     std::string val;
     bool closed = false;
+    bool truncated = false;
     while (p < partial_body.size()) {
-      const char ch = partial_body[p++];
-      if (ch == '\\' && p < partial_body.size()) {
-        const char next = partial_body[p++];
-        if (next == '"' || next == '\\' || next == '/') {
-          val.push_back(next);
+      const char ch = partial_body[p];
+      if (ch == '\\' && p + 1U < partial_body.size()) {
+        const char next = partial_body[p + 1U];
+        p += 2U;
+        if ((next == '"' || next == '\\' || next == '/') && !truncated) {
+          if (val.size() + 1U <= kMaxStreamingHintBytes) {
+            val.push_back(next);
+          } else {
+            truncated = true;
+          }
         }
         continue;
       }
       if (ch == '"') {
+        ++p;
         closed = true;
         break;
       }
-      if (val.size() < 42U) {
-        val.push_back(ch);
+      const auto [cp, len] = decode_utf8_codepoint(partial_body, p);
+      const std::size_t step = (len > 0U) ? len : 1U;
+      if (!truncated) {
+        if (cp == U'\uFFFD' && step == 1U) {
+          if (val.size() + 3U <= kMaxStreamingHintBytes) {
+            append_utf8_codepoint(val, cp);
+          } else {
+            truncated = true;
+          }
+        } else if (val.size() + step <= kMaxStreamingHintBytes) {
+          val.append(partial_body.substr(p, step));
+        } else {
+          truncated = true;
+        }
       }
+      p += step;
     }
     if (closed && !val.empty() && !std::ranges::contains(hints, val)) {
       hints.push_back(std::move(val));

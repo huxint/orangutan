@@ -1802,37 +1802,37 @@ struct BlockLayoutCtx {
         .icon = p.icon,
     };
     switch (p.kind) {
-      case iui::IuiPrimitive::Kind::rect:
+      case ScenePrimitiveKind::rect:
         d.kind = LaidDecor::Kind::rect;
         break;
-      case iui::IuiPrimitive::Kind::rect_gradient:
+      case ScenePrimitiveKind::rect_gradient:
         d.kind = LaidDecor::Kind::rect_gradient;
         break;
-      case iui::IuiPrimitive::Kind::rect_hatched:
+      case ScenePrimitiveKind::rect_hatched:
         d.kind = LaidDecor::Kind::rect_hatched;
         break;
-      case iui::IuiPrimitive::Kind::divider:
+      case ScenePrimitiveKind::divider:
         d.kind = LaidDecor::Kind::divider;
         break;
-      case iui::IuiPrimitive::Kind::circle:
+      case ScenePrimitiveKind::circle:
         d.kind = LaidDecor::Kind::circle;
         break;
-      case iui::IuiPrimitive::Kind::ring:
+      case ScenePrimitiveKind::ring:
         d.kind = LaidDecor::Kind::ring;
         break;
-      case iui::IuiPrimitive::Kind::line:
+      case ScenePrimitiveKind::line:
         d.kind = LaidDecor::Kind::line;
         break;
-      case iui::IuiPrimitive::Kind::dashed_line:
+      case ScenePrimitiveKind::dashed_line:
         d.kind = LaidDecor::Kind::dashed_line;
         break;
-      case iui::IuiPrimitive::Kind::triangle:
+      case ScenePrimitiveKind::triangle:
         d.kind = LaidDecor::Kind::triangle;
         break;
-      case iui::IuiPrimitive::Kind::arc:
+      case ScenePrimitiveKind::arc:
         d.kind = LaidDecor::Kind::arc;
         break;
-      case iui::IuiPrimitive::Kind::icon:
+      case ScenePrimitiveKind::icon:
         d.kind = LaidDecor::Kind::icon;
         break;
     }
