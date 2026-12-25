@@ -14,8 +14,15 @@ rule("oran.build")
             { force = true }
         )
 
-        -- Xmake applies these policies to compilation and final linking.
-        target:set("policy", "build.optimization.lto", has_config("lto") and is_mode("release"))
+        -- Xmake's build.optimization.lto policy emits serial `-flto` on GCC; drive
+        -- GCC parallel LTO partitions directly via `-flto=auto` in release builds.
+        target:set("policy", "build.optimization.lto", false)
+        if has_config("lto") and is_mode("release") then
+            target:add("cflags", "-flto=auto", { force = true })
+            target:add("cxxflags", "-flto=auto", { force = true })
+            target:add("ldflags", "-flto=auto", { force = true })
+            target:add("shflags", "-flto=auto", { force = true })
+        end
         local sanitizers = has_config("sanitizers") and is_mode("debug")
         target:set("policy", "build.sanitizer.address", sanitizers)
         target:set("policy", "build.sanitizer.undefined", sanitizers)
@@ -48,6 +55,19 @@ rule("oran.build")
                 "-Werror=analyzer-fd-use-without-check",
                 { force = true }
             )
+        end
+    end)
+
+    after_config(function (target)
+        -- Mirror compile-time optimization flags on GCC LTO final link invocations.
+        if has_config("lto") and is_mode("release") then
+            local optimize = target:get("optimize")
+            if optimize then
+                import("core.tool.compiler")
+                local opt_flags = compiler.map_flags("cxx", "optimize", optimize)
+                target:add("ldflags", opt_flags)
+                target:add("shflags", opt_flags)
+            end
         end
     end)
 rule_end()

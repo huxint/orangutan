@@ -9,6 +9,10 @@
 # below its own layer; sibling deps within the same layer are rejected unless
 # an explicit exception is wired in below.
 #
+# Also enforces the apps/desktop-vk/ module include DAG documented in
+# docs/ARCHITECTURE.md (keeping gfx, text, ui, doc, model, and view decoupled
+# and confining <SDL3/*> to app/).
+#
 # Exit codes:
 #   0 — every oran-X target's deps are downward, known, and match includes.
 #   1 — at least one upward, sideways, unknown, undeclared, or unused dep was
@@ -182,6 +186,60 @@ for key in "${!DECLARED_DEP[@]}"; do
     failed=1
   fi
 done
+
+# Enforce apps/desktop-vk/ module include DAG (docs/ARCHITECTURE.md).
+# Narrow POD value/ABI headers are the only permitted cross-boundary exceptions:
+#   gfx -> model/renderer_info.hpp : 5-field Vulkan diagnostics struct (breaks view -> gfx).
+#   ui  -> gfx/ui_instance.hpp     : 112-byte std430 GPU instance ABI emitted by DrawList.
+vk_root="${repo_root}/apps/desktop-vk"
+if [[ -d "${vk_root}" ]]; then
+  declare -a VK_MODULES=(gfx text ui doc model view)
+  declare -A VK_FORBIDDEN=(
+    [gfx]="text ui doc model view app SDL3"
+    [text]="gfx ui doc model view app SDL3"
+    [ui]="gfx doc model view app SDL3"
+    [doc]="gfx model view app SDL3"
+    [model]="gfx text doc view app SDL3"
+    [view]="gfx app SDL3"
+  )
+  declare -A VK_ALLOWED_HEADER=(
+    ["gfx__model/renderer_info.hpp"]=1
+    ["ui__gfx/ui_instance.hpp"]=1
+  )
+
+  vk_inc_re='^[[:space:]]*#[[:space:]]*include[[:space:]]+[<"]([^">]+)[">]'
+  for mod in "${VK_MODULES[@]}"; do
+    mod_dir="${vk_root}/${mod}"
+    [[ -d "${mod_dir}" ]] || continue
+    forbidden=" ${VK_FORBIDDEN[${mod}]} "
+
+    while IFS= read -r hit; do
+      [[ -z "${hit}" ]] && continue
+      file="${hit%%:*}"
+      rest="${hit#*:}"
+      lineno="${rest%%:*}"
+      code="${rest#*:}"
+      if [[ "${code}" =~ ${vk_inc_re} ]]; then
+        inc_target="${BASH_REMATCH[1]}"
+        while [[ "${inc_target}" == ../* ]]; do
+          inc_target="${inc_target#../}"
+        done
+        inc_mod="${inc_target%%/*}"
+        if [[ "${forbidden}" == *" ${inc_mod} "* ]]; then
+          if [[ -z "${VK_ALLOWED_HEADER[${mod}__${inc_target}]+x}" ]]; then
+            rel_file="${file#"${repo_root}/"}"
+            echo "check-deps: forbidden desktop-vk include — apps/desktop-vk/${mod}/ may not include ${inc_mod}/ (${rel_file}:${lineno}: ${inc_target})" >&2
+            failed=1
+          fi
+        fi
+      fi
+    done < <(
+      grep -rnE --include='*.hpp' --include='*.h' --include='*.cpp' \
+        '^[[:space:]]*#[[:space:]]*include[[:space:]]+[<"][^">]+/' \
+        "${mod_dir}" 2>/dev/null || true
+    )
+  done
+fi
 
 if ((failed)); then
   exit 1

@@ -21,18 +21,28 @@
 #include <catch2/catch_all.hpp>
 
 #include <oran/async.hpp>
+#include <oran/config.hpp>
+#include <oran/core/error.hpp>
 #include <oran/core/turn_id.hpp>
+#include <oran/provider/system.hpp>
 #include <oran/storage/pool.hpp>
 #include <oran/storage/sqlite.hpp>
 
 #include "doc/iui_ast.hpp"
 #include "doc/markdown_ast.hpp"
 #include "model/agent_bridge.hpp"
-#include "model/agent_bridge_internal.hpp"
+#include "model/bridge_format.hpp"
 #include "model/desktop_store.hpp"
 #include "model/prefs.hpp"
 #include "reminders.hpp"
 #include "text/text_shaping.hpp"
+
+namespace orangutan::vkui::bridge_detail {
+// Declared here rather than including `model/agent_bridge_internal.hpp` so tests
+// stay decoupled from `AgentBridge::Impl` and its Asio/bootstrap internals.
+[[nodiscard]] provider::Route
+resolve_route_for_model(const config::Config& cfg, provider::Route base, std::string_view model);
+}  // namespace orangutan::vkui::bridge_detail
 
 namespace {
 
@@ -1583,4 +1593,219 @@ TEST_CASE(
     REQUIRE(parsed_over.default_model.empty());
     REQUIRE(parsed_over.last_conversation_id.empty());
   }
+}
+
+TEST_CASE("AgentSnapshot shares unchanged SharedVec slices and increments revision monotonically",
+          "[unit][desktop-model][bridge][cow]") {
+  SECTION("SharedVec preserves non-null empty backing, copy sharing, and valid moved-from state") {
+    const SharedVec<int> empty_a;
+    const SharedVec<int> empty_b = SharedVec<int>::from({});
+    REQUIRE(empty_a.empty());
+    REQUIRE(empty_b.empty());
+    REQUIRE(empty_a == empty_b);
+
+    auto populated = SharedVec<int>::from({10, 20, 30});
+    const SharedVec<int> copied = populated;
+    REQUIRE(copied.data() == populated.data());
+    REQUIRE(copied.size() == 3U);
+    REQUIRE(copied[1] == 20);
+
+    const SharedVec<int> moved = std::move(populated);
+    REQUIRE(moved.data() == copied.data());
+    REQUIRE(populated.empty());
+    REQUIRE(populated.size() == 0U);
+  }
+
+  SECTION("AgentBridge publishes cached snapshots, bumps revision monotonically, and shares unchanged slices") {
+    AgentBridge bridge;
+    bridge.seed_showcase_state();
+
+    const auto s1 = bridge.snapshot();
+    const auto s2 = bridge.snapshot();
+    REQUIRE(s1 != nullptr);
+    REQUIRE(s1.get() == s2.get());
+    REQUIRE(s1->revision == bridge.revision());
+    REQUIRE(s1->revision == s2->revision);
+    REQUIRE_FALSE(s1->conversations.empty());
+    REQUIRE_FALSE(s1->messages.empty());
+    REQUIRE_FALSE(s1->agents.empty());
+
+    // Mutating permission policy bumps revision once and leaves all SharedVec slices O(1)-shared.
+    bridge.set_permission_policy("allow");
+    const auto s3 = bridge.snapshot();
+    REQUIRE(s3.get() != s1.get());
+    REQUIRE(s3->revision > s1->revision);
+    REQUIRE(s3->revision == bridge.revision());
+    REQUIRE(s3->permission_policy == "allow");
+    REQUIRE(s3->conversations.data() == s1->conversations.data());
+    REQUIRE(s3->messages.data() == s1->messages.data());
+    REQUIRE(s3->agents.data() == s1->agents.data());
+    REQUIRE(s3->notes.data() == s1->notes.data());
+
+    // Repeating the same policy is a cancelled StateWrite no-op: revision and cached pointer stay unchanged.
+    bridge.set_permission_policy("allow");
+    REQUIRE(bridge.revision() == s3->revision);
+    REQUIRE(bridge.snapshot().get() == s3.get());
+
+    // Mutating one SharedVec slice replaces only that slice while keeping sibling slices shared.
+    const std::string target_conv_id = s3->conversations.front().id;
+    bridge.rename_conversation(target_conv_id, "Renamed CoW Check");
+    const auto s4 = bridge.snapshot();
+    REQUIRE(s4->revision > s3->revision);
+    REQUIRE(s4->revision == bridge.revision());
+    REQUIRE(s4->conversations.data() != s3->conversations.data());
+    REQUIRE(s4->conversations.front().title == "Renamed CoW Check");
+    REQUIRE(s4->messages.data() == s3->messages.data());
+    REQUIRE(s4->agents.data() == s3->agents.data());
+    REQUIRE(s4->notes.data() == s3->notes.data());
+  }
+}
+
+TEST_CASE("AgentBridge::read_workspace_file returns core::Result and rejects missing, binary, and escaping paths",
+          "[unit][desktop-model][bridge][workspace]") {
+  TempDir workspace{"bridge-read-ws"};
+  TempDir outside{"bridge-read-outside"};
+  TempDir state{"bridge-read-state"};
+
+  fs::create_directories(workspace.path / "docs");
+  {
+    std::ofstream ofs{workspace.path / "docs" / "hello.md"};
+    ofs << "# Hello\nWorkspace content.\n";
+  }
+  {
+    std::ofstream ofs{workspace.path / "blob.bin", std::ios::binary};
+    const char bytes[] = {'\x89', 'P', 'N', 'G', '\0', '\x01', '\x02'};
+    ofs.write(bytes, sizeof(bytes));
+  }
+  {
+    std::ofstream ofs{outside.path / "secret.txt"};
+    ofs << "outside secret\n";
+  }
+  std::error_code sym_ec;
+  fs::create_symlink(outside.path / "secret.txt", workspace.path / "escape.txt", sym_ec);
+
+  AgentBridge bridge;
+  std::string err;
+  REQUIRE(bridge.start(
+      AgentBridgeOptions{
+          .workspace_path = workspace.path.string(),
+          .state_dir = state.path.string(),
+          .demo_mode = true,
+      },
+      err));
+
+  // Valid workspace-relative regular text file succeeds.
+  const auto ok = bridge.read_workspace_file("docs/hello.md");
+  REQUIRE(ok.has_value());
+  REQUIRE(*ok == "# Hello\nWorkspace content.\n");
+
+  // Missing file and directory return not_found.
+  const auto missing = bridge.read_workspace_file("docs/missing.md");
+  REQUIRE_FALSE(missing.has_value());
+  REQUIRE(missing.error().kind() == core::ErrorKind::not_found);
+
+  const auto dir_res = bridge.read_workspace_file("docs");
+  REQUIRE_FALSE(dir_res.has_value());
+  REQUIRE(dir_res.error().kind() == core::ErrorKind::not_found);
+
+  // Empty path and binary file return invalid_argument.
+  const auto empty = bridge.read_workspace_file("");
+  REQUIRE_FALSE(empty.has_value());
+  REQUIRE(empty.error().kind() == core::ErrorKind::invalid_argument);
+
+  const auto binary = bridge.read_workspace_file("blob.bin");
+  REQUIRE_FALSE(binary.has_value());
+  REQUIRE(binary.error().kind() == core::ErrorKind::invalid_argument);
+
+  // Absolute paths, `..` traversal, and escaping symlinks return permission_denied.
+  const auto abs_path = bridge.read_workspace_file((workspace.path / "docs" / "hello.md").string());
+  REQUIRE_FALSE(abs_path.has_value());
+  REQUIRE(abs_path.error().kind() == core::ErrorKind::permission_denied);
+
+  const auto trav_direct = bridge.read_workspace_file("../secret.txt");
+  REQUIRE_FALSE(trav_direct.has_value());
+  REQUIRE(trav_direct.error().kind() == core::ErrorKind::permission_denied);
+
+  const auto trav_nested = bridge.read_workspace_file("docs/../../secret.txt");
+  REQUIRE_FALSE(trav_nested.has_value());
+  REQUIRE(trav_nested.error().kind() == core::ErrorKind::permission_denied);
+
+  if (!sym_ec) {
+    const auto symlink_escape = bridge.read_workspace_file("escape.txt");
+    REQUIRE_FALSE(symlink_escape.has_value());
+    REQUIRE(symlink_escape.error().kind() == core::ErrorKind::permission_denied);
+  }
+
+  bridge.stop();
+}
+
+TEST_CASE("AgentBridge delete_conversation prunes queued turns, restore_conversation syncs lead_companion, and stop "
+          "unwinds cleanly",
+          "[integration][desktop-model][bridge][lifecycle]") {
+  // Calling stop() on an unstarted bridge must be a safe no-op.
+  {
+    AgentBridge unstarted;
+    unstarted.stop();
+    REQUIRE_FALSE(unstarted.send_message("ignored"));
+  }
+
+  TempDir workspace{"bridge-lifecycle-ws"};
+  TempDir state{"bridge-lifecycle-state"};
+
+  AgentBridge bridge;
+  BridgeWatcher watcher;
+  watcher.attach(bridge);
+  std::string err;
+  REQUIRE(bridge.start(
+      AgentBridgeOptions{
+          .workspace_path = workspace.path.string(),
+          .state_dir = state.path.string(),
+          .demo_mode = true,
+      },
+      err));
+
+  const std::string active_conv_id = bridge.snapshot()->active_conversation_id;
+  const std::string pruned_conv_id = bridge.create_channel("#prune-target", {CompanionId::fern});
+  const std::string kept_conv_id = bridge.create_channel("#keep-target", {CompanionId::owl});
+  bridge.select_conversation(active_conv_id);
+
+  // Trigger a FileWrite tool call under default "ask" policy so the active turn pauses deterministically
+  // on the approval gate while we queue follow-up turns in sibling conversations.
+  REQUIRE(bridge.send_message("write workspace notes"));
+  REQUIRE(watcher.wait_until(bridge, [&](const AgentSnapshot& s) { return s.busy && s.pending_approval.has_value(); }));
+
+  // Deleting the conversation owning the active turn is rejected.
+  REQUIRE_FALSE(bridge.delete_conversation(active_conv_id).has_value());
+
+  // Queue turns against two sibling conversations while busy.
+  bridge.select_conversation(pruned_conv_id);
+  REQUIRE(bridge.send_message("queued prompt for pruned conv"));
+  bridge.select_conversation(kept_conv_id);
+  REQUIRE(bridge.send_message("queued prompt for kept conv"));
+
+  const auto before_delete = bridge.snapshot();
+  REQUIRE(before_delete->lead_companion == CompanionId::owl);
+  REQUIRE(before_delete->queued_prompts.size() == 2U);
+
+  // Deleting pruned_conv_id removes only its queued prompt and leaves kept_conv_id's prompt intact.
+  const auto deleted = bridge.delete_conversation(pruned_conv_id);
+  REQUIRE(deleted.has_value());
+  REQUIRE(deleted->summary.avatar_companion == CompanionId::fern);
+
+  const auto after_delete = bridge.snapshot();
+  REQUIRE(after_delete->queued_prompts.size() == 1U);
+  REQUIRE(after_delete->queued_prompts[0] == "queued prompt for kept conv");
+  REQUIRE(after_delete->lead_companion == CompanionId::owl);
+
+  // Restoring pruned_conv_id activates it and synchronizes lead_companion to its avatar companion.
+  bridge.restore_conversation(deleted->summary, deleted->messages);
+  const auto after_restore = bridge.snapshot();
+  REQUIRE(after_restore->active_conversation_id == pruned_conv_id);
+  REQUIRE(after_restore->lead_companion == CompanionId::fern);
+
+  // stop() cleanly cancels the approval-blocked active turn, clears queued prompts, and joins without hanging.
+  bridge.stop();
+  bridge.stop();  // idempotent second stop
+  REQUIRE_FALSE(bridge.send_message("after stop"));
+  REQUIRE(bridge.snapshot()->queued_prompts.empty());
 }

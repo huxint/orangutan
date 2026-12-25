@@ -282,8 +282,13 @@ TEST_CASE("approval prompts wait for a decision beyond the gate timeout", "[hook
 
   test::run_async(
       [&](asio::io_context& /*io*/) -> async::Awaitable<void> {
-        auto result = co_await bus.publish_blocking<hook::Event::permission_ask_rendered>(
-            hook::PermissionAskRenderedPayload{.tool_name = "FileWrite", .decision_reason = "operator_review"});
+        auto result =
+            co_await bus.publish_blocking<hook::Event::permission_ask_rendered>(hook::PermissionAskRenderedPayload{
+                .tool_name = "FileWrite",
+                .input_json = {},
+                .who = {},
+                .decision_reason = "operator_review",
+            });
         REQUIRE(result.has_value());
         REQUIRE(result->kind == hook::HookDecisionKind::proceed);
         REQUIRE(result->trace.size() == 1);

@@ -64,13 +64,19 @@ with durable SQLite reminders (`personal.db`) and interactive terminal
 `permission_ask_rendered` approvals.
 
 The opt-in pure-Vulkan native desktop application (`orangutan-desktop`) under
-`apps/desktop-vk/` hosts `oran-bootstrap` directly in-process with zero web or
-browser runtime, rendering a unified-sidebar rounded-sheet workspace with a
-docked 3-tab right inspector, streaming GFM Markdown with native Intelligent UI
-blocks, LaTeX math, Mermaid diagrams, analytics charts, and procedural
-combinatorial 2D vector mascots (`8 silhouettes × 9 palettes × 8 accessories × 6
-motion personalities`) for the customizable Lead Personal Agent and dynamic team
-specialists through a single GLSL 450 analytical 2D SDF Vulkan shader.
+`apps/desktop-vk/` hosts `oran-bootstrap` in-process with zero web or browser
+runtime over four static targets (`desktop-vk-{core,ui,model,view}`) and a
+strict module DAG: `gfx/` (Vulkan 1.0 analytical SDF renderer) and `text/`
+(HarfBuzz/FreeType2 shaping and atlas) form the base; `ui/` builds layout
+primitives and widgets over `text/` (plus the `gfx/ui_instance.hpp` GPU ABI
+record); `doc/` parses and lays out Markdown, math, Mermaid, and Intelligent UI
+over `text/` and `ui/`; `model/` isolates `AgentBridge`, `DesktopStore`, and
+preferences from GPU/text/doc code and publishes immutable copy-on-write
+(`SharedVec`) `AgentSnapshot` revisions across the runtime/UI boundary; `view/`
+renders screens from snapshots without depending on `gfx/` or SDL3; and `app/`
+serves as the SDL3 composition root (injecting window-surface callbacks into
+`gfx/`). `scripts/check-deps.sh` enforces this module DAG alongside the
+15-library runtime graph.
 
 The opt-in `oran-telegram` application in `apps/telegram/` composes authenticated
 polling, one allowed private user's persistent session and a private delivery
@@ -88,10 +94,11 @@ consumer and maps configuration into owned rules and provider profiles.
 Permission, provider and agent execution have no configuration dependency.
 Prompt depends only on core; it has no tool-runtime or executor dependency.
 Provider consumes its own stable-prefix values and has no prompt dependency;
-the loop connects those value boundaries. `scripts/check-deps.sh` checks the
-graph and enforces the configuration boundary. The composition root joins
-runtime, memory and transport. Channel depends on core, async, permission and
-hook; bootstrap binds its transport to HTTP. Channel has no session dependency.
+the loop connects those value boundaries. `scripts/check-deps.sh` checks both
+the runtime library graph (enforcing the configuration boundary) and the
+`apps/desktop-vk/` module DAG. The composition root joins runtime, memory and
+transport. Channel depends on core, async, permission and hook; bootstrap binds
+its transport to HTTP. Channel has no session dependency.
 
 ## Authority And State
 

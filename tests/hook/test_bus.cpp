@@ -46,8 +46,8 @@ struct Capture {
   /// Identity of the shared snapshot; only valid for comparison.
   const hook::Payload* snapshot;
   hook::Payload payload;
-  std::string input_json;
-  std::optional<std::string> data_json;
+  std::string input_json{};
+  std::optional<std::string> data_json{};
 };
 
 [[nodiscard]] hook::Sink recording_sink(std::string id, std::vector<Capture>& captures, bool trusted_local = false) {
