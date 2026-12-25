@@ -57,7 +57,7 @@ void draw_window_controls(UiCtx& ctx, Rect header, const WindowChromeCallbacks& 
                                         std::uint64_t id,
                                         bool danger,
                                         std::string_view tooltip,
-                                        std::function<void()> on_click) {
+                                        const std::function<void()>& on_click) {
     const bool hovered = ctx.is_hovered(rect);
     const bool pressed = hovered && ctx.mouse_down;
     const float hov_t = ctx.smooth(widget_id("win.ctl.hov", id), hovered ? 1.0F : 0.0F, 22.0F);
@@ -82,7 +82,7 @@ void draw_window_controls(UiCtx& ctx, Rect header, const WindowChromeCallbacks& 
     if (hovered && !tooltip.empty()) {
       ctx.set_tooltip(rect, std::string{tooltip});
     }
-    ctx.add_hit(rect, std::move(on_click), CursorKind::pointer);
+    ctx.add_hit(rect, on_click, CursorKind::pointer);
   };
 
   draw_btn(min_r, IconKind::window_min, 11.5F, 1ULL, false, "Minimize", cbs.on_minimize);
@@ -108,15 +108,19 @@ float draw_header_sidebar_toggle(UiCtx& ctx,
     const Rect btn{header.x + 10.0F, header.y + std::round((header.h - kBtn) * 0.5F), kBtn, kBtn};
     const float prev_op = ctx.dl.opacity();
     ctx.dl.set_opacity(prev_op * t);
-    draw_icon_button(ctx,
-                     btn,
-                     IconKind::sidebar_left,
-                     std::move(on_toggle),
-                     sidebar_open ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)",
-                     false,
-                     14.5F,
-                     7.0F,
-                     btn_id);
+    if (show_toggle) {
+      draw_icon_button(ctx,
+                       btn,
+                       IconKind::sidebar_left,
+                       std::move(on_toggle),
+                       sidebar_open ? "Hide sidebar (Ctrl+B)" : "Show sidebar (Ctrl+B)",
+                       false,
+                       14.5F,
+                       7.0F,
+                       btn_id);
+    } else {
+      ctx.dl.icon(IconKind::sidebar_left, btn.center_x(), btn.center_y(), 14.5F, ctx.theme.subtext);
+    }
     ctx.dl.set_opacity(prev_op);
   }
   return std::round(t * 34.0F);

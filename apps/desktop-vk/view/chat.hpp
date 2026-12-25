@@ -1,12 +1,15 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "doc/markdown_render.hpp"
 #include "model/intents.hpp"
@@ -25,8 +28,12 @@ inline constexpr std::uint64_t kChatComposerFocusId = widget_id("chat.composer")
 /// Stable widget focus ID for the in-chat message search input.
 inline constexpr std::uint64_t kChatSearchFocusId = widget_id("chat.search");
 
-/// Motion key for the chat header left sidebar toggle slide-in animation.
-inline constexpr std::uint64_t kChatHeaderSbToggleId = widget_id("chat.hdr.sb_toggle_t");
+/// Cached wrapped quote-reply preview embedded inside a timeline message.
+struct QuoteLayout {
+  float width{0.0F};
+  float height{0.0F};
+  std::vector<WrappedLine> lines{};
+};
 
 /// Per-message cached incremental Markdown parse, layout tree, and interactive block state.
 struct MessageRender {
@@ -42,6 +49,16 @@ struct MessageRender {
   md::DocLayout layout{};
   StreamRevealTracker reveal{};
   md::DocInteractionState doc_state{};
+
+  std::uint64_t quote_hash{0};
+  float quote_max_w{0.0F};
+  QuoteLayout quote_layout{};
+
+  float cached_card_w{0.0F};
+  float cached_card_h{0.0F};
+  std::uint64_t cached_card_revision{0};
+  bool cached_card_expanded{false};
+  bool cached_card_valid{false};
 };
 
 /// Stable widget focus ID for the attach-file search popover input.
@@ -64,6 +81,7 @@ struct SavedScrollPos {
 /// Persistent view state for the main conversation timeline and composer.
 struct ChatViewState {
   ScrollState scroll{.pinned_to_bottom = true};
+  ScrollState model_menu_scroll{};
   TextEditor composer{false};
   TextEditor search_editor{true};
   TextEditor attach_search_editor{true};
@@ -80,9 +98,10 @@ struct ChatViewState {
   int quick_menu_tab{0};
   bool model_menu_open{false};
   bool approval_preview_expanded{false};
-  int autocomplete_idx{0};
   bool inspector_open{true};
   bool reduce_motion{false};
+  bool celebrating_active{false};
+  float celebrating_start_sec{0.0F};
   float last_col_w{0.0F};
   std::string last_conversation_id{};
   std::string scroll_anchor_id{};
@@ -114,9 +133,9 @@ struct ChatCallbacks {
   SendKey send_key{SendKey::enter};
   StreamRevealStyle stream_reveal{StreamRevealStyle::blur_in};
   MessageDetails message_details{MessageDetails::hover};
-  float stable_chat_w{0.0F};      ///< Target settled chat pane width so pane slides never trigger multi-frame re-wrap storms.
-  float header_right_inset{0.0F}; ///< Reserved top-right header width for integrated OS window controls.
-  std::uint64_t bridge_revision{0ULL}; ///< Current bridge snapshot revision to skip redundant message re-hashing.
+  float stable_chat_w{0.0F};            ///< Settled target chat pane width to prevent glide re-wrap storms.
+  float header_right_inset{0.0F};       ///< Reserved top-right header width for integrated OS window controls.
+  std::uint64_t bridge_revision{0ULL};  ///< Current bridge snapshot revision to skip redundant message re-hashing.
 };
 
 /// Immediately converge all active streaming text reveals (e.g. on Stop/Cancel or Reduce Motion).
@@ -125,7 +144,7 @@ void converge_chat_reveals(ChatViewState& state) noexcept;
 /// Mark cached streaming text reveals detached so returning to Chats settles accumulated history crisply.
 void detach_chat_reveals(ChatViewState& state) noexcept;
 
-/// Render the 48px docked header, scrollable timeline, compact approval bar, and multi-line composer.
+/// Render the 46px docked header, scrollable timeline, compact approval bar, and multi-line composer.
 void render_chat_view(UiCtx& ctx,
                       IntentQueue& intents,
                       const AgentSnapshot& snap,

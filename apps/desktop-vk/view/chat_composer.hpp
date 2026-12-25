@@ -68,7 +68,7 @@ struct ChatBottomLayout {
                                                          float col_x,
                                                          float col_max_w);
 
-/// Render the floating status pill, scroll-to-bottom FAB, approval gate, borderless composer, and its popovers.
+/// Render the floating status pill, scroll-to-bottom FAB, approval gate, elevated card composer, and its popovers.
 void render_chat_bottom_chrome(UiCtx& ctx,
                                IntentQueue& intents,
                                const AgentSnapshot& snap,
@@ -79,5 +79,8 @@ void render_chat_bottom_chrome(UiCtx& ctx,
                                float col_max_w,
                                std::string_view active_title,
                                const ChatBottomLayout& layout);
+
+/// True when `raw_input` is a single-token recognized desktop slash command handled by the shell.
+[[nodiscard]] bool is_known_slash_command(std::string_view raw_input) noexcept;
 
 }  // namespace orangutan::vkui

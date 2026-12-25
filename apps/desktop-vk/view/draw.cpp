@@ -7,16 +7,12 @@
 #include <numbers>
 #include <ranges>
 
+#include <oran/core/enum_names.hpp>
+
 namespace orangutan::vkui {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
-
-[[nodiscard]] std::uint64_t pos_id(std::string_view tag, float x, float y) noexcept {
-  const auto qx = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 0.25F)));
-  const auto qy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(y * 0.25F)));
-  return hash_mix(hash_mix(widget_id(tag), qx), qy);
-}
 
 [[nodiscard]] MascotPose2D compute_companion_pose(const MascotAppearance& app,
                                                   CompanionMood mood,
@@ -272,6 +268,21 @@ std::string format_tokens_compact(std::uint64_t tokens) {
   return std::format("{}", tokens);
 }
 
+std::string format_byte_size(std::uint64_t bytes) {
+  if (bytes < 1024U) {
+    return std::format("{} B", bytes);
+  }
+  const double kb = static_cast<double>(bytes) / 1024.0;
+  if (kb < 1024.0) {
+    return kb >= 100.0 ? std::format("{:.0f} KB", kb) : std::format("{:.1f} KB", kb);
+  }
+  const double mb = kb / 1024.0;
+  if (mb < 1024.0) {
+    return std::format("{:.2f} MB", mb);
+  }
+  return std::format("{:.2f} GB", mb / 1024.0);
+}
+
 std::string compact_model_label(std::string_view model) {
   std::string_view short_name = model;
   if (short_name.starts_with("claude-")) {
@@ -286,17 +297,8 @@ std::string compact_model_label(std::string_view model) {
 }
 
 std::string effort_to_string(ReasoningEffort effort) {
-  switch (effort) {
-    case ReasoningEffort::low:
-      return "low";
-    case ReasoningEffort::medium:
-      return "medium";
-    case ReasoningEffort::high:
-      return "high";
-    case ReasoningEffort::xhigh:
-      return "xhigh";
-  }
-  return "high";
+  const std::string_view name = core::enum_name(effort);
+  return name == "unknown" ? std::string{"high"} : std::string{name};
 }
 
 std::string_view effort_short_label(ReasoningEffort effort) noexcept {
@@ -339,6 +341,47 @@ std::string format_relative_time_ms(std::int64_t ts_ms, std::int64_t now_ms, std
   return std::format("{}mo ago", diff_d / 30);
 }
 
+namespace view_util {
+
+const ConversationSummary* find_active_conversation(const AgentSnapshot& snap) noexcept {
+  if (const auto it = std::ranges::find(snap.conversations, snap.active_conversation_id, &ConversationSummary::id);
+      it != snap.conversations.end()) {
+    return &*it;
+  }
+  return snap.conversations.empty() ? nullptr : &snap.conversations.front();
+}
+
+const PendingApprovalView* active_approval_for_chat(const AgentSnapshot& snap) noexcept {
+  const auto matches = [&active_id = snap.active_conversation_id](const PendingApprovalView& appr) noexcept {
+    return appr.conversation_id.empty() || appr.conversation_id == active_id;
+  };
+  if (const auto it = std::ranges::find_if(snap.pending_approvals, matches); it != snap.pending_approvals.end()) {
+    return &*it;
+  }
+  if (snap.pending_approval.has_value() && matches(*snap.pending_approval)) {
+    return &*snap.pending_approval;
+  }
+  return nullptr;
+}
+
+std::vector<std::string_view> split_preview_lines(std::string_view text, std::size_t max_lines) {
+  std::vector<std::string_view> out;
+  out.reserve(max_lines);
+  std::size_t pos = 0U;
+  while (pos <= text.size() && out.size() < max_lines) {
+    const std::size_t nl = text.find('\n', pos);
+    const std::string_view ln = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+    out.push_back(ln);
+    if (nl == std::string_view::npos) {
+      break;
+    }
+    pos = nl + 1U;
+  }
+  return out;
+}
+
+}  // namespace view_util
+
 Color agent_status_color(const Theme& theme, AgentOnlineStatus status) noexcept {
   switch (status) {
     case AgentOnlineStatus::online:
@@ -354,10 +397,8 @@ Color agent_status_color(const Theme& theme, AgentOnlineStatus status) noexcept 
 }
 
 AgentOnlineStatus status_for_companion(const AgentSnapshot& snap, CompanionId id) noexcept {
-  for (const auto& agent : snap.agents) {
-    if (agent.id == id) {
-      return agent.status;
-    }
+  if (const auto it = std::ranges::find(snap.agents, id, &AgentMemberState::id); it != snap.agents.end()) {
+    return it->status;
   }
   return AgentOnlineStatus::online;
 }
@@ -376,10 +417,9 @@ CompanionMood mood_for_status(AgentOnlineStatus status) noexcept {
 }
 
 MascotAppearance lead_appearance(const AgentSnapshot& snap) noexcept {
-  for (const auto& agent : snap.agents) {
-    if (agent.id == snap.lead_companion) {
-      return agent.appearance;
-    }
+  if (const auto it = std::ranges::find(snap.agents, snap.lead_companion, &AgentMemberState::id);
+      it != snap.agents.end()) {
+    return it->appearance;
   }
   if (!snap.agents.empty()) {
     return snap.agents.front().appearance;
@@ -388,10 +428,9 @@ MascotAppearance lead_appearance(const AgentSnapshot& snap) noexcept {
 }
 
 std::string lead_display_name(const AgentSnapshot& snap) {
-  for (const auto& agent : snap.agents) {
-    if (agent.id == snap.lead_companion && !agent.name.empty()) {
-      return agent.name;
-    }
+  if (const auto it = std::ranges::find(snap.agents, snap.lead_companion, &AgentMemberState::id);
+      it != snap.agents.end() && !it->name.empty()) {
+    return it->name;
   }
   if (!snap.agents.empty() && !snap.agents.front().name.empty()) {
     return snap.agents.front().name;
@@ -438,8 +477,15 @@ void draw_mascot(DrawList& dl,
   }
   const float look_dx = (dl.cursor_x() >= 0.0F) ? std::clamp((dl.cursor_x() - cx) / 260.0F, -1.0F, 1.0F) : 0.0F;
   const float look_dy = (dl.cursor_y() >= 0.0F) ? std::clamp((dl.cursor_y() - cy) / 260.0F, -1.0F, 1.0F) : 0.0F;
-  const MascotPose2D pose =
-      compute_companion_pose(appearance, mood, time_sec, animate, pet_bounce, hover_amount, look_dx, look_dy, phase_seed);
+  const MascotPose2D pose = compute_companion_pose(appearance,
+                                                   mood,
+                                                   time_sec,
+                                                   animate,
+                                                   pet_bounce,
+                                                   hover_amount,
+                                                   look_dx,
+                                                   look_dy,
+                                                   phase_seed);
   dl.mascot(static_cast<std::uint8_t>(appearance.shape),
             static_cast<std::uint8_t>(mood),
             cx,
@@ -488,24 +534,29 @@ void draw_avatar_mascot(UiCtx& ctx,
                         bool show_status_dot,
                         AgentOnlineStatus status,
                         std::optional<Color> status_cutout,
-                        std::uint32_t phase_seed) {
+                        std::uint32_t phase_seed,
+                        std::uint64_t hover_id) {
   if (size <= 0.0F) {
     return;
   }
   const float radius = size * 0.5F;
+  const bool reduced = (ctx.motion != nullptr && ctx.motion->reduced());
+  const bool eff_animate = animate && !reduced;
+  const float eff_bounce = reduced ? 0.0F : bounce;
   const bool hovered = ctx.is_hovered(Rect{cx - radius, cy - radius, size, size});
-  const std::uint64_t hover_id = hash_mix(pos_id("avatar_hover", cx, cy),
-                                          static_cast<std::uint64_t>(appearance.shape) ^
-                                              (static_cast<std::uint64_t>(phase_seed) << 8U));
-  const float hover_t = std::clamp(ctx.spring(hover_id, hovered ? 1.0F : 0.0F, kSpringSnappy), 0.0F, 1.10F);
+  const std::uint64_t spring_key =
+      (hover_id != 0ULL)
+          ? widget_id("avatar_hover", hover_id)
+          : hash_mix(fallback_pos_id("avatar_hover", cx, cy),
+                     static_cast<std::uint64_t>(appearance.shape) ^ (static_cast<std::uint64_t>(phase_seed) << 8U));
+  const float hover_t = std::clamp(ctx.spring(spring_key, hovered ? 1.0F : 0.0F, kSpringSnappy), 0.0F, 1.10F);
   const bool active_motion =
-      (bounce > 0.01F) ||
-      (animate && (mood != CompanionMood::idle || status == AgentOnlineStatus::working ||
-                   status == AgentOnlineStatus::waiting || hover_t > 0.01F));
+      (eff_bounce > 0.01F) || (eff_animate && (mood != CompanionMood::idle || status == AgentOnlineStatus::working ||
+                                               status == AgentOnlineStatus::waiting || hover_t > 0.01F));
   if (active_motion) {
-    ctx.request_frame(bounce > 0.01F ? FrameDemand::active : FrameDemand::ambient);
+    ctx.request_frame(eff_bounce > 0.01F ? FrameDemand::active : FrameDemand::ambient);
   }
-  draw_mascot(ctx.dl, appearance, cx, cy, radius, mood, ctx.time_sec, animate, bounce, hover_t, phase_seed);
+  draw_mascot(ctx.dl, appearance, cx, cy, radius, mood, ctx.time_sec, eff_animate, eff_bounce, hover_t, phase_seed);
 
   if (show_status_dot) {
     const float dot_r = std::clamp(size * 0.135F, 3.4F, 5.2F);
@@ -513,7 +564,7 @@ void draw_avatar_mascot(UiCtx& ctx,
     const float dy = cy + radius * 0.72F;
     const Color cutout = status_cutout.value_or(ctx.theme.surface);
     const Color dot_col = agent_status_color(ctx.theme, status);
-    if (animate && status == AgentOnlineStatus::working) {
+    if (eff_animate && status == AgentOnlineStatus::working) {
       const float pulse =
           0.5F + 0.5F * std::sin(ctx.time_sec * 4.5F + static_cast<float>(appearance.shape) * kPi * 0.35F);
       ctx.dl.circle(dx, dy, dot_r + 1.5F + pulse * 1.5F, dot_col.with_alpha(0.26F * (1.0F - pulse * 0.45F)));
@@ -537,7 +588,8 @@ void draw_avatar_companion(UiCtx& ctx,
                            float bounce,
                            bool show_status_dot,
                            AgentOnlineStatus status,
-                           std::optional<Color> status_cutout) {
+                           std::optional<Color> status_cutout,
+                           std::uint64_t hover_id) {
   draw_avatar_mascot(ctx,
                      cx,
                      cy,
@@ -549,7 +601,8 @@ void draw_avatar_companion(UiCtx& ctx,
                      show_status_dot,
                      status,
                      status_cutout,
-                     static_cast<std::uint32_t>(id));
+                     static_cast<std::uint32_t>(id),
+                     hover_id);
 }
 
 void draw_avatar_channel(UiCtx& ctx, float cx, float cy, float size, bool highlighted) {
