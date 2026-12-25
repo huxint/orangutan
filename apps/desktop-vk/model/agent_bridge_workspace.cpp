@@ -4,21 +4,36 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
-#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include <asio/co_spawn.hpp>
+#include <asio/detached.hpp>
+#include <asio/use_awaitable.hpp>
+
+#include <oran/core/enum_names.hpp>
+#include <oran/core/error.hpp>
 
 namespace orangutan::vkui {
 namespace bridge_detail {
 
 constexpr std::array<std::string_view, 10> kSkippedDirs{
-    ".git", "build", "node_modules", ".xmake", ".cache",
-    ".orangutan", ".venv", "__pycache__", "target", "dist",
+    ".git",
+    "build",
+    "node_modules",
+    ".xmake",
+    ".cache",
+    ".orangutan",
+    ".venv",
+    "__pycache__",
+    "target",
+    "dist",
 };
 
 [[nodiscard]] bool is_path_within_root(const std::filesystem::path& root, const std::filesystem::path& candidate) {
@@ -49,89 +64,93 @@ void scan_dir_recursive(const std::filesystem::path& root,
   if (depth > kMaxWorkspaceDepth || out.size() >= entry_limit) {
     return;
   }
+
+  struct ScannedDirItem {
+    std::filesystem::directory_entry entry;
+    std::string name;
+    bool is_dir{false};
+  };
+
   std::error_code ec;
-  std::vector<std::filesystem::directory_entry> entries;
+  std::vector<ScannedDirItem> entries;
   for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
     if (ec) {
       break;
     }
-    const auto name = entry.path().filename().string();
+    std::string name = entry.path().filename().string();
     if (name.empty() || std::ranges::contains(kSkippedDirs, std::string_view{name})) {
       continue;
     }
     if (name.starts_with('.') && name != ".clang-format" && name != ".clang-tidy") {
       continue;
     }
-    entries.push_back(entry);
-  }
-
-  std::ranges::sort(entries, [](const auto& a, const auto& b) {
-    std::error_code eca;
-    std::error_code ecb;
-    const bool da = a.is_directory(eca);
-    const bool db = b.is_directory(ecb);
-    if (da != db) {
-      return da;
-    }
-    return a.path().filename().string() < b.path().filename().string();
-  });
-
-  // At workspace root, reserve capacity for root-level files (e.g. README.md) so deep subdirectories never starve them.
-  std::size_t sub_limit = entry_limit;
-  if (depth == 0U) {
-    std::size_t root_files = 0U;
-    for (const auto& entry : entries) {
-      std::error_code file_ec;
-      if (!entry.is_directory(file_ec) && !file_ec) {
-        ++root_files;
-      }
-    }
-    sub_limit = (entry_limit > root_files) ? (entry_limit - root_files) : 0U;
-  }
-
-  for (const auto& entry : entries) {
     std::error_code item_ec;
     const bool is_dir = entry.is_directory(item_ec);
     if (item_ec) {
       continue;
     }
-    const std::size_t limit_for_entry = (depth == 0U && is_dir) ? sub_limit : entry_limit;
+    entries.push_back(ScannedDirItem{
+        .entry = entry,
+        .name = std::move(name),
+        .is_dir = is_dir,
+    });
+  }
+
+  std::ranges::sort(entries, [](const ScannedDirItem& a, const ScannedDirItem& b) {
+    if (a.is_dir != b.is_dir) {
+      return a.is_dir;
+    }
+    return a.name < b.name;
+  });
+
+  // At workspace root, reserve capacity for root-level files (e.g. README.md) so deep subdirectories never starve them.
+  std::size_t sub_limit = entry_limit;
+  if (depth == 0U) {
+    const auto root_files = static_cast<std::size_t>(
+        std::ranges::count_if(entries, [](const ScannedDirItem& item) { return !item.is_dir; }));
+    sub_limit = (entry_limit > root_files) ? (entry_limit - root_files) : 0U;
+  }
+
+  for (const auto& item : entries) {
+    const std::size_t limit_for_entry = (depth == 0U && item.is_dir) ? sub_limit : entry_limit;
     if (out.size() >= limit_for_entry) {
-      if (depth == 0U && is_dir) {
+      if (depth == 0U && item.is_dir) {
         continue;
       }
       break;
     }
-    const auto rel = std::filesystem::relative(entry.path(), root, item_ec);
+    std::error_code item_ec;
+    const auto rel = std::filesystem::relative(item.entry.path(), root, item_ec);
     if (item_ec) {
       continue;
     }
     const auto parent = rel.has_parent_path() ? rel.parent_path().generic_string() : std::string{};
-    const std::uint64_t sz =
-        (!is_dir && entry.is_regular_file(item_ec)) ? static_cast<std::uint64_t>(entry.file_size(item_ec)) : 0U;
+    const std::uint64_t sz = (!item.is_dir && item.entry.is_regular_file(item_ec))
+                                 ? static_cast<std::uint64_t>(item.entry.file_size(item_ec))
+                                 : 0U;
     out.push_back(WorkspaceFileEntry{
         .rel_path = rel.generic_string(),
-        .name = entry.path().filename().string(),
+        .name = item.name,
         .parent_dir = parent,
-        .is_dir = is_dir,
+        .is_dir = item.is_dir,
         .size_bytes = sz,
-        .extension = is_dir ? std::string{} : entry.path().extension().string(),
+        .extension = item.is_dir ? std::string{} : item.entry.path().extension().string(),
         .depth = depth,
     });
-    if (is_dir && depth < kMaxWorkspaceDepth) {
-      scan_dir_recursive(root, entry.path(), static_cast<std::uint8_t>(depth + 1U), sub_limit, out);
+    if (item.is_dir && depth < kMaxWorkspaceDepth) {
+      scan_dir_recursive(root, item.entry.path(), static_cast<std::uint8_t>(depth + 1U), sub_limit, out);
     }
   }
 }
 
-[[nodiscard]] std::vector<WorkspaceFileEntry> scan_workspace_entries(const std::filesystem::path& root) {
+std::vector<WorkspaceFileEntry> scan_workspace_entries(const std::filesystem::path& root) {
   std::vector<WorkspaceFileEntry> out;
   out.reserve(256U);
   scan_dir_recursive(root, root, 0U, kMaxWorkspaceEntries, out);
   return out;
 }
 
-[[nodiscard]] std::vector<StorageFileInfo> collect_storage_files(const std::filesystem::path& state_dir) {
+std::vector<StorageFileInfo> collect_storage_files(const std::filesystem::path& state_dir) {
   struct FileSpec {
     std::string_view label;
     std::string_view filename;
@@ -232,44 +251,50 @@ void AgentBridge::refresh_workspace_files() {
   if (root.empty()) {
     return;
   }
-  if (!impl_->started || !impl_->runtime) {
+  if (!impl_->started.load(std::memory_order_acquire) || impl_->stopping.load(std::memory_order_acquire) ||
+      !impl_->runtime || !impl_->strand.has_value()) {
     auto scanned = bridge_detail::scan_workspace_entries(root);
     auto files = state_dir.empty() ? std::vector<StorageFileInfo>{} : bridge_detail::collect_storage_files(state_dir);
     Impl::StateWrite lock{*impl_};
-    impl_->state.workspace_files = std::move(scanned);
+    impl_->state.workspace_files = SharedVec<WorkspaceFileEntry>::from(std::move(scanned));
     if (!files.empty()) {
-      impl_->state.settings.storage_files = std::move(files);
+      impl_->state.settings.storage_files = SharedVec<StorageFileInfo>::from(std::move(files));
     }
     return;
   }
   asio::co_spawn(
       *impl_->strand,
       [this, root = std::move(root), state_dir = std::move(state_dir)]() -> async::Awaitable<void> {
-        auto scanned = co_await asio::co_spawn(
+        using ScanResult = std::pair<std::vector<WorkspaceFileEntry>, std::vector<StorageFileInfo>>;
+        auto [scanned, files] = co_await asio::co_spawn(
             impl_->runtime->cpu_executor(),
-            [root]() -> async::Awaitable<std::vector<WorkspaceFileEntry>> { co_return bridge_detail::scan_workspace_entries(root); },
+            [root, state_dir]() -> async::Awaitable<ScanResult> {
+              auto ws = bridge_detail::scan_workspace_entries(root);
+              auto sf =
+                  state_dir.empty() ? std::vector<StorageFileInfo>{} : bridge_detail::collect_storage_files(state_dir);
+              co_return ScanResult{std::move(ws), std::move(sf)};
+            },
             asio::use_awaitable);
-        auto files = state_dir.empty() ? std::vector<StorageFileInfo>{} : bridge_detail::collect_storage_files(state_dir);
         Impl::StateWrite lock{*impl_};
-        impl_->state.workspace_files = std::move(scanned);
+        impl_->state.workspace_files = SharedVec<WorkspaceFileEntry>::from(std::move(scanned));
         if (!files.empty()) {
-          impl_->state.settings.storage_files = std::move(files);
+          impl_->state.settings.storage_files = SharedVec<StorageFileInfo>::from(std::move(files));
         }
       },
       asio::detached);
 }
 
-std::string AgentBridge::read_workspace_file(std::string_view rel_path) const {
+core::Result<std::string> AgentBridge::read_workspace_file(std::string_view rel_path) const {
   if (rel_path.empty()) {
-    return {};
+    return std::unexpected(core::Error::invalid_argument("Workspace file path must not be empty"));
   }
   std::filesystem::path req_path{rel_path};
   if (req_path.is_absolute()) {
-    return "[Access denied: path must be workspace-relative]";
+    return std::unexpected(core::Error::permission_denied("Access denied: path must be workspace-relative"));
   }
   for (const auto& part : req_path) {
     if (part == "..") {
-      return "[Access denied: path traversal is not permitted]";
+      return std::unexpected(core::Error::permission_denied("Access denied: path traversal is not permitted"));
     }
   }
 
@@ -279,33 +304,33 @@ std::string AgentBridge::read_workspace_file(std::string_view rel_path) const {
     root = impl_->state.workspace_path;
   }
   if (root.empty()) {
-    return {};
+    return std::unexpected(core::Error::invalid_argument("Workspace root is not configured"));
   }
 
   std::error_code ec;
   const auto canonical_root = std::filesystem::weakly_canonical(root, ec);
   if (ec) {
-    return "[Unable to resolve workspace root]";
+    return std::unexpected(core::Error::io("Unable to resolve workspace root"));
   }
   const auto candidate = std::filesystem::weakly_canonical(canonical_root / req_path, ec);
   if (ec || !bridge_detail::is_path_within_root(canonical_root, candidate)) {
-    return "[Access denied: target escapes workspace boundary]";
+    return std::unexpected(core::Error::permission_denied("Access denied: target escapes workspace boundary"));
   }
   if (!std::filesystem::is_regular_file(candidate, ec) || ec) {
-    return "[Not a readable regular file]";
+    return std::unexpected(core::Error::not_found("Not a readable regular file"));
   }
 
   const auto file_size = std::filesystem::file_size(candidate, ec);
   if (ec) {
-    return "[Failed to inspect file size]";
+    return std::unexpected(core::Error::io("Failed to inspect file size"));
   }
 
   std::ifstream in{candidate, std::ios::binary};
   if (!in.is_open()) {
-    return "[Failed to open file]";
+    return std::unexpected(core::Error::io("Failed to open file"));
   }
 
-  const std::size_t to_read = static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, bridge_detail::kMaxPreviewBytes));
+  const auto to_read = static_cast<std::size_t>(std::min<std::uintmax_t>(file_size, bridge_detail::kMaxPreviewBytes));
   std::string buf(to_read, '\0');
   if (to_read > 0U) {
     in.read(buf.data(), static_cast<std::streamsize>(to_read));
@@ -314,7 +339,8 @@ std::string AgentBridge::read_workspace_file(std::string_view rel_path) const {
 
   const std::size_t probe_len = std::min<std::size_t>(buf.size(), 1024U);
   if (std::string_view{buf.data(), probe_len}.contains('\0')) {
-    return std::format("[Binary file · {:.1f} KB — text preview unavailable]", static_cast<double>(file_size) / 1024.0);
+    return std::unexpected(core::Error::invalid_argument(
+        std::format("Binary file · {:.1f} KB — text preview unavailable", static_cast<double>(file_size) / 1024.0)));
   }
 
   if (file_size > bridge_detail::kMaxPreviewBytes) {
@@ -323,6 +349,5 @@ std::string AgentBridge::read_workspace_file(std::string_view rel_path) const {
   }
   return buf;
 }
-
 
 }  // namespace orangutan::vkui

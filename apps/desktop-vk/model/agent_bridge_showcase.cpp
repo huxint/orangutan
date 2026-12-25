@@ -1,107 +1,17 @@
 #include "model/agent_bridge_internal.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace orangutan::vkui {
-namespace bridge_detail {
-
-[[nodiscard]] std::vector<UsageEventRecord> generate_showcase_usage_events(std::int64_t now_epoch_ms) {
-  std::vector<UsageEventRecord> events;
-  events.reserve(1600U);
-
-  auto pseudo = [](std::uint64_t x) noexcept -> double {
-    x ^= x >> 30U;
-    x *= 0xbf58476d1ce4e5b9ULL;
-    x ^= x >> 27U;
-    x *= 0x94d049bb133111ebULL;
-    x ^= x >> 31U;
-    return static_cast<double>(x & 0xFFFFULL) / 65535.0;
-  };
-
-  struct AgentProfileWeight {
-    CompanionId id;
-    double base_weight;
-    double hatch_ratio;
-    double usd_per_m;
-  };
-  constexpr std::array<AgentProfileWeight, kCompanionCount> kWeights{{
-      {CompanionId::fern, 1.45, 0.44, 4.2},
-      {CompanionId::oran, 0.98, 0.28, 7.5},
-      {CompanionId::scout, 0.72, 0.22, 3.6},
-      {CompanionId::pebble, 0.46, 0.16, 6.2},
-      {CompanionId::moss, 0.34, 0.08, 1.4},
-      {CompanionId::pip, 0.22, 0.05, 1.1},
-  }};
-
-  // Generate 720 hourly points covering 30 days, with dramatic engineering bursts in the recent 7 days.
-  constexpr int kTotalHours = 30 * 24;
-  for (int h = 0; h < kTotalHours; ++h) {
-    const int hours_ago = kTotalHours - 1 - h;
-    const std::int64_t ts = now_epoch_ms - static_cast<std::int64_t>(hours_ago) * kHourMs;
-    const int hour_of_day = h % 24;
-
-    // Quiet overnight, intense bursts during daytime sprints.
-    const double diurnal = (hour_of_day >= 9 && hour_of_day <= 22) ? 1.0 : 0.16;
-
-    // Major release-sprint surges ~14h ago, ~44h ago, ~68h ago, ~118h ago, ~180h ago.
-    double sprint = 0.45;
-    if (hours_ago >= 6 && hours_ago <= 18) {
-      sprint = 2.6;
-    } else if (hours_ago >= 38 && hours_ago <= 52) {
-      sprint = 3.2;
-    } else if (hours_ago >= 62 && hours_ago <= 74) {
-      sprint = 1.9;
-    } else if (hours_ago >= 112 && hours_ago <= 126) {
-      sprint = 1.65;
-    } else if (hours_ago >= 200 && hours_ago <= 230) {
-      sprint = 1.8;
-    } else if (hours_ago >= 420 && hours_ago <= 450) {
-      sprint = 2.1;
-    }
-
-    for (std::size_t a = 0; a < kWeights.size(); ++a) {
-      const auto& w = kWeights[a];
-      const double r = pseudo(static_cast<std::uint64_t>(h) * 31ULL + a * 997ULL + 17ULL);
-      // Sparse quiet slots so sparklines show authentic peaks & gaps like Cumora.
-      const double threshold = (hours_ago < 24) ? 0.34 : 0.48;
-      if (r < threshold) {
-        continue;
-      }
-      const double burst = std::pow((r - threshold) / (1.0 - threshold), 1.65);
-      const double raw_tokens = (280000.0 + burst * 5400000.0) * w.base_weight * diurnal * sprint;
-      const auto total_tok = static_cast<std::uint64_t>(std::max(12000.0, raw_tokens));
-      const double hatch_jitter = 0.75 + 0.5 * pseudo(static_cast<std::uint64_t>(h) * 73ULL + a * 131ULL);
-      const double h_ratio = std::clamp(w.hatch_ratio * hatch_jitter, 0.0, 0.72);
-      const auto hatched_tok = static_cast<std::uint64_t>(static_cast<double>(total_tok) * h_ratio);
-      const auto solid_tok = total_tok - hatched_tok;
-      const double solid_cost = (static_cast<double>(solid_tok) / 1'000'000.0) * w.usd_per_m;
-      const double hatched_cost = (static_cast<double>(hatched_tok) / 1'000'000.0) * w.usd_per_m * 1.15;
-      events.push_back(UsageEventRecord{
-          .timestamp_ms = ts,
-          .companion = w.id,
-          .tokens = solid_tok,
-          .hatched_tokens = hatched_tok,
-          .cost_usd = solid_cost,
-          .hatched_cost_usd = hatched_cost,
-      });
-    }
-  }
-  return events;
-}
-
-
-}  // namespace bridge_detail
 
 void AgentBridge::seed_showcase_state() {
   Impl::StateWrite lock{*impl_};
@@ -149,26 +59,61 @@ void AgentBridge::seed_showcase_state() {
       },
   };
   impl_->state.settings.permission_rules = {
-      PermissionRuleInfo{.verdict = "allow", .tool_pattern = "FileRead", .capability = "read_file", .input_pattern = "*"},
-      PermissionRuleInfo{.verdict = "allow", .tool_pattern = "ListDir", .capability = "list_directory", .input_pattern = "*"},
-      PermissionRuleInfo{.verdict = "ask", .tool_pattern = "FileWrite", .capability = "write_file", .input_pattern = "*"},
-      PermissionRuleInfo{.verdict = "ask", .tool_pattern = "ShellExec", .capability = "spawn_subprocess", .input_pattern = "git *|xmake *"},
-      PermissionRuleInfo{.verdict = "deny", .tool_pattern = "ShellExec", .capability = "spawn_subprocess", .input_pattern = "rm -rf *"},
+      PermissionRuleInfo{.verdict = "allow",
+                         .tool_pattern = "FileRead",
+                         .capability = "read_file",
+                         .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "allow",
+                         .tool_pattern = "ListDir",
+                         .capability = "list_directory",
+                         .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "ask",
+                         .tool_pattern = "FileWrite",
+                         .capability = "write_file",
+                         .input_pattern = "*"},
+      PermissionRuleInfo{.verdict = "ask",
+                         .tool_pattern = "ShellExec",
+                         .capability = "spawn_subprocess",
+                         .input_pattern = "git *|xmake *"},
+      PermissionRuleInfo{.verdict = "deny",
+                         .tool_pattern = "ShellExec",
+                         .capability = "spawn_subprocess",
+                         .input_pattern = "rm -rf *"},
   };
   impl_->state.settings.extra_read_roots = {"/usr/include/vulkan"};
   impl_->state.settings.extra_write_roots = {};
   impl_->state.settings.memory_recall_enabled = true;
   impl_->state.settings.memory_recall_limit = 20;
-  impl_->state.settings.storage_files = {
-      StorageFileInfo{.label = "Audit Log", .filename = "audit.db", .path = impl_->state.computer.audit_db_path, .size_bytes = 286720U, .exists = true},
-      StorageFileInfo{.label = "Sessions", .filename = "sessions.db", .path = impl_->state.computer.sessions_db_path, .size_bytes = 1482752U, .exists = true},
-      StorageFileInfo{.label = "Long-Term Memory", .filename = "memory.db", .path = impl_->state.computer.memory_db_path, .size_bytes = 94208U, .exists = true},
-      StorageFileInfo{.label = "Personal & Routines", .filename = "personal.db", .path = impl_->state.computer.personal_db_path, .size_bytes = 65536U, .exists = true},
-      StorageFileInfo{.label = "Desktop Preferences", .filename = "desktop-preferences.json", .path = impl_->state.state_dir + "/desktop-preferences.json", .size_bytes = 412U, .exists = true},
-  };
+  impl_->state.settings.storage_files = SharedVec<StorageFileInfo>::from({
+      StorageFileInfo{.label = "Audit Log",
+                      .filename = "audit.db",
+                      .path = impl_->state.computer.audit_db_path,
+                      .size_bytes = 286720U,
+                      .exists = true},
+      StorageFileInfo{.label = "Sessions",
+                      .filename = "sessions.db",
+                      .path = impl_->state.computer.sessions_db_path,
+                      .size_bytes = 1482752U,
+                      .exists = true},
+      StorageFileInfo{.label = "Long-Term Memory",
+                      .filename = "memory.db",
+                      .path = impl_->state.computer.memory_db_path,
+                      .size_bytes = 94208U,
+                      .exists = true},
+      StorageFileInfo{.label = "Personal & Routines",
+                      .filename = "personal.db",
+                      .path = impl_->state.computer.personal_db_path,
+                      .size_bytes = 65536U,
+                      .exists = true},
+      StorageFileInfo{.label = "Desktop Preferences",
+                      .filename = "desktop-preferences.json",
+                      .path = impl_->state.state_dir + "/desktop-preferences.json",
+                      .size_bytes = 412U,
+                      .exists = true},
+  });
 
-  // 1. Dynamic Conversations (Lead Agent Oran + on-demand Agent Teams, no hardcoded fixed squad)
-  impl_->state.conversations = {
+  // 1. Dynamic Conversations (Lead Agent Oran + on-demand Agent Teams)
+  impl_->state.conversations = SharedVec<ConversationSummary>::from({
       ConversationSummary{
           .id = cid,
           .title = "Orangutan Desktop",
@@ -227,7 +172,7 @@ void AgentBridge::seed_showcase_state() {
           .unread_count = 0U,
           .members = {CompanionId::oran},
       },
-  };
+  });
 
   // Pending dynamic specialist approval gate synced to the Inspector Agent Team tree.
   impl_->state.pending_approval = PendingApprovalView{
@@ -248,7 +193,7 @@ void AgentBridge::seed_showcase_state() {
                                                .behavior = MascotBehavior::alert},
       .conversation_id = cid,
   };
-  impl_->state.pending_approvals = {*impl_->state.pending_approval};
+  impl_->state.pending_approvals = SharedVec<PendingApprovalView>::from({*impl_->state.pending_approval});
   impl_->state.waiting_agent_banner = "release-guard is waiting for approval";
 
   // 2. Active Conversation Timeline (Rich Markdown, Quotes, Telemetry, Unified Non-Merged
@@ -343,9 +288,12 @@ void AgentBridge::seed_showcase_state() {
                   "https://orangutan.local/artifacts/vk-desktop-v2 for review:\n\n"
                   "```ui:metrics\n"
                   "{\"items\":["
-                  "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
-                  "{\"label\":\"Prompt Cache Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
-                  "{\"label\":\"Runtime RSS\",\"value\":\"68 MB\",\"delta\":\"-24%\",\"trend\":\"good\",\"sparkline\":[92,89,85,80,74,70,68]}"
+                  "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 "
+                  "ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
+                  "{\"label\":\"Prompt Cache "
+                  "Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
+                  "{\"label\":\"Runtime RSS\",\"value\":\"68 "
+                  "MB\",\"delta\":\"-24%\",\"trend\":\"good\",\"sparkline\":[92,89,85,80,74,70,68]}"
                   "]}\n"
                   "```\n\n"
                   "- **Vulkan SDF & Typography**: Upgraded `FontAtlas` with *regular/medium/bold/italic/mono* + CJK "
@@ -396,12 +344,16 @@ void AgentBridge::seed_showcase_state() {
                   "| HarfBuzz + Inter `tnum` | 0.3ms | -18% | 1.3MB | Ready |\n"
                   "| 2D SDF Mascots (×6) | 0.5ms | -12% | 0.2MB | Verified |\n\n"
                   "> [!TIP]\n"
-                  "> Select any Markdown text across messages, files, or tables and press `Ctrl+C` to copy clean text[^1].\n\n"
+                  "> Select any Markdown text across messages, files, or tables and press `Ctrl+C` to copy clean "
+                  "text[^1].\n\n"
                   "```ui:actions\n"
                   "{\"prompt\":\"Quick follow-ups\",\"items\":["
-                  "{\"label\":\"Inspect types.hpp\",\"kind\":\"open_file\",\"value\":\"apps/desktop-vk/model/types.hpp\",\"primary\":true},"
-                  "{\"label\":\"Compare light & dark builds\",\"kind\":\"send\",\"value\":\"Run a visual regression pass across light and dark showcase views.\"},"
-                  "{\"label\":\"Copy build command\",\"kind\":\"copy\",\"value\":\"xmake build -j4 orangutan-desktop && xmake test -j4\"}"
+                  "{\"label\":\"Inspect "
+                  "types.hpp\",\"kind\":\"open_file\",\"value\":\"apps/desktop-vk/model/types.hpp\",\"primary\":true},"
+                  "{\"label\":\"Compare light & dark builds\",\"kind\":\"send\",\"value\":\"Run a visual regression "
+                  "pass across light and dark showcase views.\"},"
+                  "{\"label\":\"Copy build command\",\"kind\":\"copy\",\"value\":\"xmake build -j4 orangutan-desktop "
+                  "&& xmake test -j4\"}"
                   "]}\n"
                   "```\n\n"
                   "[^1]: Table selections preserve tab-separated columns for direct spreadsheet paste.\n",
@@ -437,25 +389,28 @@ void AgentBridge::seed_showcase_state() {
           .id = "m-oran-2",
           .is_user = false,
           .speaker = CompanionId::oran,
-          .text = "收到！**全部按你的偏好落地**：\n\n"
-                  "1. `desktop_routines` 已接入 `personal.db`，右侧 **Routines** 开关会实时落盘保存。\n"
-                  "2. 小苔 (Moss) 已将「先给结论、保持轻量清晰」更新至本机 FTS5 Handbook，检索复杂度 $\\mathcal{O}(\\log N)$。\n"
-                  "3. 石墩 (Pebble) 已在下方挂起 `FileWrite(RELEASE_CHECKLIST.md)` 的确认门禁，预算缩放按分段函数执行：\n\n"
-                  "$$w(t) = \\begin{cases} \\dfrac{1}{\\sqrt{2\\pi}\\,\\sigma} e^{-t^2 / 2\\sigma^2}, & t \\ge 0 \\\\ 0, & t < 0 \\end{cases} \\tag{2}$$\n\n"
-                  "```mermaid\n"
-                  "sequenceDiagram\n"
-                  "  actor U as You\n"
-                  "  participant O as Oran\n"
-                  "  participant P as Pebble\n"
-                  "  U->>+O: Write RELEASE_CHECKLIST.md\n"
-                  "  O->>P: Request FileWrite gate\n"
-                  "  alt Approved\n"
-                  "    P-->>O: Allow & audit\n"
-                  "    O-->>-U: Saved + SQLite trigger\n"
-                  "  else Denied\n"
-                  "    P--xO: Block write\n"
-                  "  end\n"
-                  "```",
+          .text =
+              "收到！**全部按你的偏好落地**：\n\n"
+              "1. `desktop_routines` 已接入 `personal.db`，右侧 **Routines** 开关会实时落盘保存。\n"
+              "2. 小苔 (Moss) 已将「先给结论、保持轻量清晰」更新至本机 FTS5 Handbook，检索复杂度 $\\mathcal{O}(\\log "
+              "N)$。\n"
+              "3. 石墩 (Pebble) 已在下方挂起 `FileWrite(RELEASE_CHECKLIST.md)` 的确认门禁，预算缩放按分段函数执行：\n\n"
+              "$$w(t) = \\begin{cases} \\dfrac{1}{\\sqrt{2\\pi}\\,\\sigma} e^{-t^2 / 2\\sigma^2}, & t \\ge 0 \\\\ 0, & "
+              "t < 0 \\end{cases} \\tag{2}$$\n\n"
+              "```mermaid\n"
+              "sequenceDiagram\n"
+              "  actor U as You\n"
+              "  participant O as Oran\n"
+              "  participant P as Pebble\n"
+              "  U->>+O: Write RELEASE_CHECKLIST.md\n"
+              "  O->>P: Request FileWrite gate\n"
+              "  alt Approved\n"
+              "    P-->>O: Allow & audit\n"
+              "    O-->>-U: Saved + SQLite trigger\n"
+              "  else Denied\n"
+              "    P--xO: Block write\n"
+              "  end\n"
+              "```",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:47 PM",
@@ -487,20 +442,23 @@ void AgentBridge::seed_showcase_state() {
       },
   };
 
-  impl_->state.messages = desktop_timeline;
   if (!desktop_timeline.empty() && desktop_timeline.back().parallel_run.has_value()) {
     impl_->conv_team_runs[cid] = *desktop_timeline.back().parallel_run;
     impl_->state.active_team_run = *desktop_timeline.back().parallel_run;
   }
-  impl_->conv_messages[cid] = std::move(desktop_timeline);
+  auto shared_desktop_timeline = SharedVec<ChatMessage>::from(std::move(desktop_timeline));
+  impl_->conv_messages[cid] = shared_desktop_timeline;
+  impl_->state.messages = std::move(shared_desktop_timeline);
 
   // Dedicated Intelligent UI Lab room exercising all 6 explicit blocks and every implicit upgrade.
-  impl_->conv_messages["room-iui"] = {
+  impl_->conv_messages["room-iui"] = SharedVec<ChatMessage>::from({
       ChatMessage{
           .id = "iui-user-1",
           .is_user = true,
           .speaker = CompanionId::fern,
-          .text = "整理一份纯 Vulkan Markdown Intelligent UI 工程简报：包含指标卡、分组柱状图/面积图/环图、原生标签页、流水线步骤、方案对比、快捷操作，以及智能表格、任务列表、折叠诊断与代码差异。",
+          .text = "整理一份纯 Vulkan Markdown Intelligent UI "
+                  "工程简报：包含指标卡、分组柱状图/面积图/"
+                  "环图、原生标签页、流水线步骤、方案对比、快捷操作，以及智能表格、任务列表、折叠诊断与代码差异。",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:50 PM",
@@ -518,10 +476,15 @@ void AgentBridge::seed_showcase_state() {
               "[ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full contract.\n\n"
               "```ui:metrics\n"
               "{\"title\":\"Pure-Vulkan Engine Telemetry\",\"items\":["
-              "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
-              "{\"label\":\"Prompt Cache Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
-              "{\"label\":\"Glyph Atlas Load\",\"value\":\"61%\",\"delta\":\"+4.2%\",\"trend\":\"neutral\",\"progress\":0.61},"
-              "{\"label\":\"SSBO Headroom\",\"value\":\"6.9x\",\"delta\":\"+140%\",\"trend\":\"good\",\"sparkline\":[1.8,2.4,3.1,4.2,5.0,6.1,6.9]}"
+              "{\"label\":\"Frame Time (p95)\",\"value\":\"1.4 "
+              "ms\",\"delta\":\"-38%\",\"trend\":\"good\",\"sparkline\":[2.4,2.2,2.0,1.9,1.7,1.5,1.4]},"
+              "{\"label\":\"Prompt Cache "
+              "Hit\",\"value\":\"99.7%\",\"delta\":\"+18.7%\",\"trend\":\"good\",\"progress\":0.997},"
+              "{\"label\":\"Glyph Atlas "
+              "Load\",\"value\":\"61%\",\"delta\":\"+4.2%\",\"trend\":\"neutral\",\"progress\":0.61},"
+              "{\"label\":\"SSBO "
+              "Headroom\",\"value\":\"6.9x\",\"delta\":\"+140%\",\"trend\":\"good\",\"sparkline\":[1.8,2.4,3.1,4.2,5.0,"
+              "6.1,6.9]}"
               "]}\n"
               "```\n\n"
               "```ui:chart\n"
@@ -581,21 +544,31 @@ void AgentBridge::seed_showcase_state() {
               "```\n\n"
               "```ui:steps\n"
               "{\"title\":\"Release Verification Pipeline\",\"steps\":["
-              "{\"title\":\"AST & Intelligent UI Layout Tests\",\"status\":\"done\",\"meta\":\"1.2s\",\"detail\":\"`test-desktop-core` and `test-desktop-model` passed with **0 warnings**.\"},"
-              "{\"title\":\"Incremental SQLite & Streaming Coalescer\",\"status\":\"done\",\"meta\":\"0.9s\",\"detail\":\"Verified FIFO write ordering and zero lost tokens across burst streams.\"},"
-              "{\"title\":\"Vulkan 1.0 Validation & Offscreen Audit\",\"status\":\"active\",\"meta\":\"running\",\"detail\":\"Capturing Light, Dark, Compact, and `--stream-cut` frames via `VK_LAYER_KHRONOS_validation`.\"},"
-              "{\"title\":\"Tag v2.0.0 & Publish Release Notes\",\"status\":\"pending\",\"meta\":\"queued\",\"detail\":\"Awaiting final visual sign-off on `room-iui` and approval gate.\"}"
+              "{\"title\":\"AST & Intelligent UI Layout "
+              "Tests\",\"status\":\"done\",\"meta\":\"1.2s\",\"detail\":\"`test-desktop-core` and `test-desktop-model` "
+              "passed with **0 warnings**.\"},"
+              "{\"title\":\"Incremental SQLite & Streaming "
+              "Coalescer\",\"status\":\"done\",\"meta\":\"0.9s\",\"detail\":\"Verified FIFO write ordering and zero "
+              "lost tokens across burst streams.\"},"
+              "{\"title\":\"Vulkan 1.0 Validation & Offscreen "
+              "Audit\",\"status\":\"active\",\"meta\":\"running\",\"detail\":\"Capturing Light, Dark, Compact, and "
+              "`--stream-cut` frames via `VK_LAYER_KHRONOS_validation`.\"},"
+              "{\"title\":\"Tag v2.0.0 & Publish Release "
+              "Notes\",\"status\":\"pending\",\"meta\":\"queued\",\"detail\":\"Awaiting final visual sign-off on "
+              "`room-iui` and approval gate.\"}"
               "]}\n"
               "```\n\n"
               "```ui:cards\n"
               "{\"title\":\"Rendering Architecture Comparison\",\"columns\":2,\"items\":["
               "{\"title\":\"Pure-Vulkan Native SDF\",\"badge\":\"Recommended\",\"tone\":\"good\",\"recommended\":true,"
               "\"subtitle\":\"Single-pass instanced GLSL 450 + HarfBuzz\","
-              "\"points\":[\"**1.4 ms** p95 frame time at 1440x900\",\"**68 MB** total RSS with embedded Inter & STIX Math\",\"Streaming-safe `parse_appended` with zero DOM reflow\"],"
+              "\"points\":[\"**1.4 ms** p95 frame time at 1440x900\",\"**68 MB** total RSS with embedded Inter & STIX "
+              "Math\",\"Streaming-safe `parse_appended` with zero DOM reflow\"],"
               "\"footer\":\"Zero browser runtime · 112 B UiInstance\"},"
               "{\"title\":\"Embedded WebView / Electron\",\"badge\":\"Baseline\",\"tone\":\"neutral\","
               "\"subtitle\":\"Chromium compositor + IPC bridge\","
-              "\"points\":[\"12–18 ms paint latency under dense markdown\",\"~340 MB baseline RSS before workspace load\",\"Requires HTML sanitization and process IPC serialization\"],"
+              "\"points\":[\"12–18 ms paint latency under dense markdown\",\"~340 MB baseline RSS before workspace "
+              "load\",\"Requires HTML sanitization and process IPC serialization\"],"
               "\"footer\":\"Higher memory footprint & cold-start lag\"}"
               "]}\n"
               "```\n\n"
@@ -620,19 +593,26 @@ void AgentBridge::seed_showcase_state() {
               "```\n\n"
               "```ui:actions\n"
               "{\"prompt\":\"Interactive lab actions\",\"items\":["
-              "{\"label\":\"Open Architecture Doc\",\"kind\":\"open_file\",\"value\":\"docs/ARCHITECTURE.md\",\"primary\":true},"
-              "{\"label\":\"Run Full Validation\",\"kind\":\"send\",\"value\":\"Run `make ci` and inspect Light/Dark offscreen screenshots for `room-iui`.\"},"
-              "{\"label\":\"Draft Benchmark Prompt\",\"kind\":\"prefill\",\"value\":\"Compare p95 layout times for `room-iui` across 820px and 1440px widths: \"},"
-              "{\"label\":\"Copy Capture Command\",\"kind\":\"copy\",\"value\":\"build/linux/x86_64/release/orangutan-desktop --validate --showcase --conversation room-iui --screenshot /tmp/room-iui.png\"}"
+              "{\"label\":\"Open Architecture "
+              "Doc\",\"kind\":\"open_file\",\"value\":\"docs/ARCHITECTURE.md\",\"primary\":true},"
+              "{\"label\":\"Run Full Validation\",\"kind\":\"send\",\"value\":\"Run `make ci` and inspect Light/Dark "
+              "offscreen screenshots for `room-iui`.\"},"
+              "{\"label\":\"Draft Benchmark Prompt\",\"kind\":\"prefill\",\"value\":\"Compare p95 layout times for "
+              "`room-iui` across 820px and 1440px widths: \"},"
+              "{\"label\":\"Copy Capture "
+              "Command\",\"kind\":\"copy\",\"value\":\"build/linux/x86_64/release/orangutan-desktop --validate "
+              "--showcase --conversation room-iui --screenshot /tmp/room-iui.png\"}"
               "]}\n"
               "```\n\n"
-              "[^1]: All Intelligent UI components fall back cleanly to syntax-highlighted code if JSON validation fails, "
+              "[^1]: All Intelligent UI components fall back cleanly to syntax-highlighted code if JSON validation "
+              "fails, "
               "and display animated skeleton shimmers while streaming unclosed.\n",
           .streaming = false,
           .kind = ChatItemKind::message,
           .timestamp_label = "03:52 PM",
           .quoted_sender = "You",
-          .quoted_text = "整理一份纯 Vulkan Markdown Intelligent UI 工程简报：包含指标卡、分组柱状图/面积图/环图、原生标签页、流水线步骤、方案对比与快捷操作。",
+          .quoted_text = "整理一份纯 Vulkan Markdown Intelligent UI "
+                         "工程简报：包含指标卡、分组柱状图/面积图/环图、原生标签页、流水线步骤、方案对比与快捷操作。",
           .ctx_used_tokens = 264800U,
           .ctx_limit_tokens = 1'000'000U,
           .cache_hit_pct = 99.7,
@@ -643,7 +623,7 @@ void AgentBridge::seed_showcase_state() {
                   MessageReaction{.key = "thumbs_up", .count = 1U, .user_reacted = false},
               },
       },
-  };
+  });
   impl_->conv_session_context["room-iui"] = SessionContextView{
       .saved_messages = 4,
       .summarized_messages = 0,
@@ -654,7 +634,7 @@ void AgentBridge::seed_showcase_state() {
       .served_profile = "anthropic-primary",
       .valid = true,
   };
-  impl_->conv_recalled_notes["room-iui"] = {
+  impl_->conv_recalled_notes["room-iui"] = SharedVec<RecalledMemoryHit>::from({
       RecalledMemoryHit{
           .id = "n2",
           .title = "Orangutan 原生桌面端视觉原则",
@@ -662,8 +642,8 @@ void AgentBridge::seed_showcase_state() {
           .source = "MemoryRecall",
           .score = 0.96,
       },
-  };
-  impl_->conv_touched_files["room-iui"] = {
+  });
+  impl_->conv_touched_files["room-iui"] = SharedVec<TouchedFileEntry>::from({
       TouchedFileEntry{
           .rel_path = "apps/desktop-vk/shaders/ui.frag",
           .action = "edit",
@@ -671,10 +651,10 @@ void AgentBridge::seed_showcase_state() {
           .agent = CompanionId::fern,
           .time_label = "03:51 PM",
       },
-  };
+  });
 
-  // Additional rich channel threads so switching rooms in sidebar feels alive!
-  impl_->conv_messages["ch-ci-ops"] = {
+  // Additional rich channel threads for room switching in showcase mode.
+  impl_->conv_messages["ch-ci-ops"] = SharedVec<ChatMessage>::from({
       ChatMessage{
           .id = "ci-1",
           .is_user = false,
@@ -718,9 +698,9 @@ void AgentBridge::seed_showcase_state() {
           .latency_ms = 860U,
           .reactions = {MessageReaction{.key = "thumbs_up", .count = 2U, .user_reacted = true}},
       },
-  };
+  });
 
-  impl_->conv_messages["room-release"] = {
+  impl_->conv_messages["room-release"] = SharedVec<ChatMessage>::from({
       ChatMessage{
           .id = "rel-1",
           .is_user = false,
@@ -733,11 +713,11 @@ void AgentBridge::seed_showcase_state() {
           .ctx_limit_tokens = 1'000'000U,
           .cache_hit_pct = 98.9,
       },
-  };
+  });
 
   for (const auto cid_emp : bridge_detail::kAllCompanions) {
     const auto& p = companion_profile(cid_emp);
-    impl_->conv_messages[std::format("dm-{}", p.key)] = {
+    impl_->conv_messages[std::format("dm-{}", p.key)] = SharedVec<ChatMessage>::from({
         ChatMessage{
             .id = std::format("dm-msg-{}", p.key),
             .is_user = false,
@@ -749,11 +729,11 @@ void AgentBridge::seed_showcase_state() {
             .ctx_limit_tokens = 1'000'000U,
             .cache_hit_pct = 98.6,
         },
-    };
+    });
   }
 
-  // 4. Coding Threads (Waiting on you + Running + Settled — matching Cumora Screenshots 0 & 1)
-  impl_->state.coding_threads = {
+  // 4. Coding Threads (Waiting on you, Running, and Settled)
+  std::vector<CodingThreadView> showcase_threads = {
       CodingThreadView{
           .id = "ct-36",
           .title = "desktop-vk: diagonal hatched SDF shader for coding threads",
@@ -941,10 +921,11 @@ void AgentBridge::seed_showcase_state() {
           .conversation_id = cid,
       },
   };
-  apply_showcase_coding_thread_traces(impl_->state.coding_threads);
+  apply_showcase_coding_thread_traces(showcase_threads);
+  impl_->state.coding_threads = SharedVec<CodingThreadView>::from(std::move(showcase_threads));
 
-  // 5. Routines & Automated Triggers (matching Cumora Screenshot 4)
-  impl_->state.routines = {
+  // 5. Routines & Automated Triggers
+  impl_->state.routines = SharedVec<RoutineView>::from({
       RoutineView{
           .id = "rt-2",
           .title = "Nightly C++26 CI & sanitizer regression sweep",
@@ -965,10 +946,10 @@ void AgentBridge::seed_showcase_state() {
           .last_run_label = "2d ago",
           .conversation_id = cid,
       },
-  };
+  });
 
   // 6. Handbook Notes (FTS5) & Reminders
-  impl_->state.notes = {
+  impl_->state.notes = SharedVec<MemoryNoteView>::from({
       MemoryNoteView{
           .id = "n1",
           .scope = "personal",
@@ -993,8 +974,8 @@ void AgentBridge::seed_showcase_state() {
           .title = "C++26 工程红线",
           .body = "仅使用 std::expected / std::print / std::ranges / Asio 协程；禁止 std::thread 与裸 malloc。",
       },
-  };
-  impl_->state.reminders = {
+  });
+  impl_->state.reminders = SharedVec<ReminderView>::from({
       ReminderView{.id = "r1",
                    .title = "今晚 20:00 复查 v2.0 发布检查清单",
                    .due_at_ms = ts + 3600000LL,
@@ -1007,22 +988,23 @@ void AgentBridge::seed_showcase_state() {
                    .title = "确认 16 个 C++26 单元测试与 Vulkan 校验全绿",
                    .due_at_ms = ts - 1800000LL,
                    .completed = true},
-  };
+  });
 
   // 7. Token Usage & Cost Analytics (24h, 7d, 30d with hatched coding threads) + Lead Agent + Dynamic Team roster
   impl_->usage_records = bridge_detail::generate_showcase_usage_events(ts);
-  impl_->state.agents = bridge_detail::default_agent_members("claude-opus-4-6");
-  if (!impl_->state.agents.empty()) {
-    impl_->state.agents.front().status = AgentOnlineStatus::waiting;
-    impl_->state.agents.front().current_task = "Coordinating 3 dynamic specialists · 1 approval pending";
+  auto showcase_agents = bridge_detail::default_agent_members("claude-opus-4-6");
+  if (!showcase_agents.empty()) {
+    showcase_agents.front().status = AgentOnlineStatus::waiting;
+    showcase_agents.front().current_task = "Coordinating 3 dynamic specialists · 1 approval pending";
   }
+  impl_->state.agents = SharedVec<AgentMemberState>::from(std::move(showcase_agents));
   impl_->rebuild_usage_locked(ts);
   impl_->rebuild_recent_team_members_locked();
 
   // 8. Computer Telemetry (Recent Tool Executions) & Live Workspace Files
   impl_->state.computer.total_tool_calls = 48U;
   impl_->state.computer.total_turns = 126U;
-  impl_->state.computer.recent_tools = {
+  impl_->state.computer.recent_tools = SharedVec<ToolExecutionEntry>::from({
       ToolExecutionEntry{
           .id = "tl-1",
           .tool_name = "ShellExec",
@@ -1069,7 +1051,7 @@ void AgentBridge::seed_showcase_state() {
           .agent = CompanionId::scout,
           .conversation_id = cid,
       },
-  };
+  });
 
   impl_->state.active_session_context = SessionContextView{
       .saved_messages = 14,
@@ -1083,7 +1065,7 @@ void AgentBridge::seed_showcase_state() {
   };
   impl_->conv_session_context[cid] = impl_->state.active_session_context;
 
-  impl_->state.recalled_notes = {
+  auto recalled = SharedVec<RecalledMemoryHit>::from({
       RecalledMemoryHit{
           .id = "n1",
           .title = "回复风格偏好",
@@ -1098,10 +1080,11 @@ void AgentBridge::seed_showcase_state() {
           .source = "MemoryRecall",
           .score = 0.87,
       },
-  };
-  impl_->conv_recalled_notes[cid] = impl_->state.recalled_notes;
+  });
+  impl_->conv_recalled_notes[cid] = recalled;
+  impl_->state.recalled_notes = std::move(recalled);
 
-  impl_->state.touched_files = {
+  auto touched = SharedVec<TouchedFileEntry>::from({
       TouchedFileEntry{
           .rel_path = "apps/desktop-vk/shaders/ui.frag",
           .action = "edit",
@@ -1117,11 +1100,13 @@ void AgentBridge::seed_showcase_state() {
           .agent = CompanionId::pebble,
           .time_label = "03:46 PM",
       },
-  };
-  impl_->conv_touched_files[cid] = impl_->state.touched_files;
+  });
+  impl_->conv_touched_files[cid] = touched;
+  impl_->state.touched_files = std::move(touched);
 
   if (impl_->state.workspace_files.empty() && !impl_->state.workspace_path.empty()) {
-    impl_->state.workspace_files = bridge_detail::scan_workspace_entries(impl_->state.workspace_path);
+    impl_->state.workspace_files =
+        SharedVec<WorkspaceFileEntry>::from(bridge_detail::scan_workspace_entries(impl_->state.workspace_path));
   }
 
   impl_->state.active_mood = CompanionMood::guarding;
@@ -1131,17 +1116,19 @@ void AgentBridge::seed_showcase_state() {
 void AgentBridge::apply_showcase_stream_cut(float fraction) {
   const float clamped = std::clamp(fraction, 0.05F, 1.0F);
   Impl::StateWrite lock{*impl_};
-  auto cut_list = [this, clamped](std::vector<ChatMessage>& msgs, CompanionId& cut_speaker) -> bool {
-    auto last_assistant = std::ranges::find_last_if(msgs, [](const ChatMessage& m) {
-      return !m.is_user && m.kind == ChatItemKind::message && !m.text.empty();
-    });
-    auto it = last_assistant.begin();
-    if (it == msgs.end()) {
-      it = std::ranges::find_if(msgs, [](const ChatMessage& m) { return m.id == "m-fern-1"; });
-    }
-    if (it == msgs.end()) {
-      return false;
-    }
+  bool did_cut = false;
+  CompanionId cut_speaker = CompanionId::fern;
+  const std::string active_cid = impl_->state.active_conversation_id;
+
+  auto msgs_vec = impl_->state.messages.copy_vec();
+  auto last_assistant = std::ranges::find_last_if(msgs_vec, [](const ChatMessage& m) {
+    return !m.is_user && m.kind == ChatItemKind::message && !m.text.empty();
+  });
+  auto it = last_assistant.begin();
+  if (it == msgs_vec.end()) {
+    it = std::ranges::find(msgs_vec, std::string_view{"m-fern-1"}, &ChatMessage::id);
+  }
+  if (it != msgs_vec.end()) {
     if (impl_->showcase_stream_msg_id != it->id || impl_->showcase_stream_full_text.empty()) {
       impl_->showcase_stream_msg_id = it->id;
       impl_->showcase_stream_full_text = it->text;
@@ -1149,7 +1136,7 @@ void AgentBridge::apply_showcase_stream_cut(float fraction) {
     const std::string& full = impl_->showcase_stream_full_text;
     ChatMessage target = std::move(*it);
     cut_speaker = target.speaker;
-    msgs.erase(it);
+    msgs_vec.erase(it);
     std::size_t cut_pos = static_cast<std::size_t>(std::floor(static_cast<float>(full.size()) * clamped));
     cut_pos = std::min(cut_pos, full.size());
     while (cut_pos < full.size() && (static_cast<unsigned char>(full[cut_pos]) & 0xC0U) == 0x80U) {
@@ -1159,17 +1146,21 @@ void AgentBridge::apply_showcase_stream_cut(float fraction) {
     target.streaming = true;
     target.reactions.clear();
     target.ctx_used_tokens = 0U;
-    msgs.push_back(std::move(target));
-    return true;
-  };
-
-  CompanionId cut_speaker = CompanionId::fern;
-  if (cut_list(impl_->state.messages, cut_speaker)) {
-    impl_->conv_messages[impl_->state.active_conversation_id] = impl_->state.messages;
-    impl_->state.busy = true;
-    impl_->state.active_mood = CompanionMood::working;
-    impl_->state.status_line = std::format("{} 正在流式输出技术方案…", companion_profile(cut_speaker).name);
+    msgs_vec.push_back(std::move(target));
+    did_cut = true;
   }
+
+  if (!did_cut) {
+    lock.cancel();
+    return;
+  }
+
+  auto shared_msgs = SharedVec<ChatMessage>::from(std::move(msgs_vec));
+  impl_->conv_messages[active_cid] = shared_msgs;
+  impl_->state.messages = std::move(shared_msgs);
+  impl_->state.busy = true;
+  impl_->state.active_mood = CompanionMood::working;
+  impl_->state.status_line = std::format("{} is streaming response…", companion_profile(cut_speaker).name);
 }
 
 }  // namespace orangutan::vkui

@@ -1,14 +1,111 @@
 #pragma once
 
+#include <concepts>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "model/companion.hpp"
 
 namespace orangutan::vkui {
+
+/// Immutable copy-on-write vector wrapper for O(1) snapshot sharing across threads.
+/// Always owns a non-null shared vector (backed by a shared empty instance when empty or moved-from).
+template <typename T>
+class SharedVec {
+public:
+  using value_type = T;
+  using size_type = std::size_t;
+  using difference_type = std::ptrdiff_t;
+  using const_reference = const T&;
+  using reference = const_reference;
+  using const_iterator = typename std::vector<T>::const_iterator;
+  using iterator = const_iterator;
+
+  SharedVec() : ptr_{empty_ptr()} {}
+  SharedVec(const SharedVec&) = default;
+  SharedVec& operator=(const SharedVec&) = default;
+  SharedVec(SharedVec&& other) noexcept : ptr_{std::exchange(other.ptr_, empty_ptr())} {}
+  SharedVec& operator=(SharedVec&& other) noexcept {
+    if (this != &other) {
+      ptr_ = std::exchange(other.ptr_, empty_ptr());
+    }
+    return *this;
+  }
+  ~SharedVec() = default;
+
+  explicit SharedVec(std::shared_ptr<const std::vector<T>> ptr) : ptr_{ptr ? std::move(ptr) : empty_ptr()} {}
+
+  [[nodiscard]] static SharedVec from(std::vector<T> vec) {
+    if (vec.empty()) {
+      return SharedVec{};
+    }
+    return SharedVec{std::make_shared<const std::vector<T>>(std::move(vec))};
+  }
+
+  [[nodiscard]] size_type size() const noexcept {
+    return ptr_->size();
+  }
+  [[nodiscard]] bool empty() const noexcept {
+    return ptr_->empty();
+  }
+  [[nodiscard]] const_iterator begin() const noexcept {
+    return ptr_->begin();
+  }
+  [[nodiscard]] const_iterator end() const noexcept {
+    return ptr_->end();
+  }
+  [[nodiscard]] const_iterator cbegin() const noexcept {
+    return ptr_->cbegin();
+  }
+  [[nodiscard]] const_iterator cend() const noexcept {
+    return ptr_->cend();
+  }
+  [[nodiscard]] const T& front() const noexcept {
+    return ptr_->front();
+  }
+  [[nodiscard]] const T& back() const noexcept {
+    return ptr_->back();
+  }
+  [[nodiscard]] const T& operator[](size_type index) const noexcept {
+    return (*ptr_)[index];
+  }
+  [[nodiscard]] const T& at(size_type index) const {
+    return ptr_->at(index);
+  }
+  [[nodiscard]] const T* data() const noexcept {
+    return ptr_->data();
+  }
+  [[nodiscard]] std::span<const T> span() const noexcept {
+    return std::span<const T>{*ptr_};
+  }
+  [[nodiscard]] const std::vector<T>& vec() const noexcept {
+    return *ptr_;
+  }
+  [[nodiscard]] std::vector<T> copy_vec() const {
+    return *ptr_;
+  }
+
+  [[nodiscard]] bool operator==(const SharedVec& other) const
+    requires std::equality_comparable<T>
+  {
+    return ptr_ == other.ptr_ || *ptr_ == *other.ptr_;
+  }
+
+private:
+  [[nodiscard]] static const std::shared_ptr<const std::vector<T>>& empty_ptr() {
+    static const auto kEmpty = std::make_shared<const std::vector<T>>();
+    return kEmpty;
+  }
+
+  std::shared_ptr<const std::vector<T>> ptr_;
+};
 
 /// Sidebar grouping category for a conversation or channel.
 enum class ConversationKind : std::uint8_t {
@@ -99,7 +196,7 @@ struct PendingApprovalView {
   CompanionId requester{CompanionId::oran};  ///< Visual avatar of the agent whose tool call raised the approval.
   std::string requester_name{};              ///< Dynamic specialist name (or lead name if empty).
   std::optional<MascotAppearance> requester_appearance{};  ///< Combinatorial avatar for the requester.
-  std::string conversation_id{};             ///< Conversation awaiting this approval.
+  std::string conversation_id{};                           ///< Conversation awaiting this approval.
 };
 
 /// Execution status for a single step or branch in a parallel run tree.
@@ -126,13 +223,14 @@ enum class RunStepIcon : std::uint8_t {
 
 /// Specialist dynamically created by the lead agent for an on-demand Agent Team.
 struct DynamicTeamMember {
-  std::string name{};                         ///< Lead-chosen specialist name (e.g. "shader-auditor").
-  std::string role{};                         ///< Optional lead-chosen short display role.
-  std::string instructions{};                 ///< Remit and constraints given by the lead agent.
-  CompanionId avatar{CompanionId::scout};     ///< Lead-chosen procedural vector silhouette.
-  std::string avatar_key{};                   ///< Semantic avatar key ("fox"|"cloud"|"droplet"|"shield"|"spark"|"owl"|"star"|"sprout").
-  MascotAppearance appearance{MascotAppearance::from_legacy(CompanionId::scout)};  ///< Full combinatorial avatar & behavior.
-  std::vector<std::string> tools{};           ///< Explicit subset of tools granted to this specialist.
+  std::string name{};                      ///< Lead-chosen specialist name (e.g. "shader-auditor").
+  std::string role{};                      ///< Optional lead-chosen short display role.
+  std::string instructions{};              ///< Remit and constraints given by the lead agent.
+  CompanionId avatar{CompanionId::scout};  ///< Lead-chosen procedural vector silhouette.
+  std::string avatar_key{};  ///< Semantic avatar key ("fox"|"cloud"|"droplet"|"shield"|"spark"|"owl"|"star"|"sprout").
+  MascotAppearance appearance{
+      MascotAppearance::from_legacy(CompanionId::scout)};  ///< Full combinatorial avatar & behavior.
+  std::vector<std::string> tools{};                        ///< Explicit subset of tools granted to this specialist.
   RunStepStatus status{RunStepStatus::pending};
   std::string current_task{};
   std::string conversation_id{};
@@ -241,6 +339,10 @@ struct MemoryNoteView {
   std::string scope{};  // "personal" | "shared"
   std::string title{};
   std::string body{};
+  std::int64_t created_at_ms{0};
+  double importance{0.7};
+  std::vector<std::string> tags{};
+  std::vector<std::string> linked_record_ids{};
 };
 
 /// Durable SQLite personal reminder entry.
@@ -249,6 +351,7 @@ struct ReminderView {
   std::string title{};
   std::int64_t due_at_ms{0};
   bool completed{false};
+  std::int64_t created_at_ms{0};
 };
 
 /// Per-companion configuration, presence, and aggregate usage metrics.
@@ -334,8 +437,8 @@ struct AgentUsageSummary {
 /// Complete chart and per-agent breakdown for one time window (24h, 7d, or 30d).
 struct UsageRangeSeries {
   UsageRange range{UsageRange::d7};
-  std::vector<UsageBucket> buckets{};
-  std::vector<AgentUsageSummary> agents{};
+  SharedVec<UsageBucket> buckets{};
+  SharedVec<AgentUsageSummary> agents{};
   std::uint64_t grand_total_tokens{0};
   std::uint64_t grand_total_hatched_tokens{0};
   double grand_total_cost_usd{0.0};
@@ -433,7 +536,7 @@ struct ComputerTelemetry {
   std::uint32_t worker_threads{4};
   std::uint64_t total_tool_calls{0};
   std::uint64_t total_turns{0};
-  std::vector<ToolExecutionEntry> recent_tools{};
+  SharedVec<ToolExecutionEntry> recent_tools{};
 };
 
 /// Provider profile metadata surfaced in Settings → Providers (never holds secret values).
@@ -482,7 +585,7 @@ struct DesktopSettingsView {
   std::vector<std::string> extra_write_roots{};
   bool memory_recall_enabled{true};
   std::int64_t memory_recall_limit{20};
-  std::vector<StorageFileInfo> storage_files{};
+  SharedVec<StorageFileInfo> storage_files{};
 
   std::uint64_t memory_backup_seq{0U};
   bool memory_backup_in_progress{false};
@@ -492,6 +595,7 @@ struct DesktopSettingsView {
 
 /// Immutable point-in-time UI snapshot published by `AgentBridge::snapshot()`.
 struct AgentSnapshot {
+  std::uint64_t revision{0U};
   bool demo_mode{true};
   std::string model_name{"orangutan-local-demo"};
   std::string workspace_path{};
@@ -503,22 +607,22 @@ struct AgentSnapshot {
   std::string status_line{"Ready"};
   bool busy{false};
   std::string active_turn_conversation_id{};
-  std::vector<std::string> queued_prompts{};
+  SharedVec<std::string> queued_prompts{};
 
   std::string active_conversation_id{};
-  std::vector<ConversationSummary> conversations{};
-  std::vector<ChatMessage> messages{};
-  std::vector<MemoryNoteView> notes{};
-  std::vector<ReminderView> reminders{};
+  SharedVec<ConversationSummary> conversations{};
+  SharedVec<ChatMessage> messages{};
+  SharedVec<MemoryNoteView> notes{};
+  SharedVec<ReminderView> reminders{};
   std::optional<PendingApprovalView> pending_approval{};
-  std::vector<PendingApprovalView> pending_approvals{};
+  SharedVec<PendingApprovalView> pending_approvals{};
 
-  std::vector<AgentMemberState> agents{};
-  std::vector<DynamicTeamMember> recent_team_members{};
-  std::vector<CodingThreadView> coding_threads{};
-  std::vector<RoutineView> routines{};
+  SharedVec<AgentMemberState> agents{};
+  SharedVec<DynamicTeamMember> recent_team_members{};
+  SharedVec<CodingThreadView> coding_threads{};
+  SharedVec<RoutineView> routines{};
   TokenUsageSnapshot usage{};
-  std::vector<WorkspaceFileEntry> workspace_files{};
+  SharedVec<WorkspaceFileEntry> workspace_files{};
   ComputerTelemetry computer{};
   DesktopSettingsView settings{};
   std::string waiting_agent_banner{};
@@ -529,8 +633,8 @@ struct AgentSnapshot {
   std::uint64_t attention_seq{0U};
 
   SessionContextView active_session_context{};
-  std::vector<RecalledMemoryHit> recalled_notes{};
-  std::vector<TouchedFileEntry> touched_files{};
+  SharedVec<RecalledMemoryHit> recalled_notes{};
+  SharedVec<TouchedFileEntry> touched_files{};
   std::optional<ParallelRunView> active_team_run{};
 };
 

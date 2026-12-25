@@ -2215,7 +2215,10 @@ void DesktopApp::render_files_hub(UiCtx& ctx, const AgentSnapshot& snap, Rect sh
   } else {
     render_files_view(
         ctx,
-        [this](std::string_view rel_path) { return bridge_.read_workspace_file(rel_path); },
+        [this](std::string_view rel_path) {
+          auto res = bridge_.read_workspace_file(rel_path);
+          return res ? std::move(*res) : std::format("[{}]", res.error().message());
+        },
         snap,
         body,
         files_state_,

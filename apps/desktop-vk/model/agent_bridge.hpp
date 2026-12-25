@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include <oran/core/result.hpp>
+
 #include "model/prefs.hpp"
 #include "model/types.hpp"
 
@@ -54,6 +56,7 @@ public:
   };
   std::optional<DeletedConversation> delete_conversation(std::string id);
   void restore_conversation(ConversationSummary summary, std::vector<ChatMessage> messages);
+  void restore_conversation(ConversationSummary summary, SharedVec<ChatMessage> messages);
   std::string create_channel(std::string title, std::vector<CompanionId> members = {});
   void select_agent_dm(CompanionId companion);
   void mark_conversation_read(std::string id);
@@ -120,7 +123,7 @@ public:
 
   void refresh_usage();
   void refresh_workspace_files();
-  [[nodiscard]] std::string read_workspace_file(std::string_view rel_path) const;
+  [[nodiscard]] core::Result<std::string> read_workspace_file(std::string_view rel_path) const;
 
   /// Populates a realistic multi-agent engineering showcase matching all desktop workflows.
   void seed_showcase_state();
@@ -129,14 +132,6 @@ public:
   void apply_showcase_stream_cut(float fraction);
 
 private:
-  bool launch_turn(std::string text,
-                   std::string quoted_sender,
-                   std::string quoted_text,
-                   std::vector<std::string> attached_files,
-                   std::string linked_thread_id,
-                   bool append_user_message,
-                   std::string target_conversation_id = {});
-
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
