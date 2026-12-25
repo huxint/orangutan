@@ -1,7 +1,7 @@
 -- xmake/packages.lua — third-party requirements.
 --
 -- Every package listed here must also appear in docs/rules/libraries.md
--- (docs/rules/docs-in-sync.md — Check 6 in scripts/check-docs-sync.sh).
+-- (docs/rules/docs-in-sync.md — Check 4 in scripts/check-docs-sync.sh).
 -- Packages land with the library that introduces them, so the default build
 -- only pays for dependencies that current targets actually consume.
 

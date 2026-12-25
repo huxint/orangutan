@@ -33,7 +33,7 @@ rule("oran.build")
             )
         end
         if has_config("analyze") then
-            -- docs/rules/static-analysis.md owns the required warning set.
+            -- docs/BUILD_SYSTEM.md and docs/rules/critical-rules.md#C18 own the analyzer option.
             target:add("cxxflags",
                 "-fanalyzer",
                 "-Werror=analyzer-null-dereference",

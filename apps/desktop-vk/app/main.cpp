@@ -35,8 +35,7 @@ void print_help() {
                "  --conversation <id>     Initial conversation ID (e.g. room-desktop, room-iui)\n"
                "  --settings <page>       Open Settings overlay sheet on startup "
                "(appearance|chat|providers|models|permissions|memory|storage|shortcuts|about)\n"
-               "  --inspector-tab <tab>   Initial right inspector tab: activity|context|members (or legacy "
-               "threads|team|coding|handbook|computer|files|routines)\n"
+               "  --inspector-tab <tab>   Initial right inspector tab: activity|context|members\n"
                "  --inspector             Start with the right inspector docked open\n"
                "  --usage-range <range>   Token usage time range: 24h|7d|30d (default: 7d)\n"
                "  --usage-metric <m>      Token usage metric: tokens|cost (default: tokens)\n"
@@ -90,23 +89,14 @@ template <typename T>
 }
 
 [[nodiscard]] std::optional<InspectorTab> parse_inspector_tab(std::string_view v) noexcept {
-  if (v == "activity" || v == "coding" || v == "threads") {
+  if (v == "activity") {
     return InspectorTab::coding;
   }
-  if (v == "context" || v == "handbook") {
+  if (v == "context") {
     return InspectorTab::handbook;
   }
-  if (v == "computer") {
-    return InspectorTab::computer;
-  }
-  if (v == "members" || v == "team") {
+  if (v == "members") {
     return InspectorTab::members;
-  }
-  if (v == "files") {
-    return InspectorTab::files;
-  }
-  if (v == "routines") {
-    return InspectorTab::routines;
   }
   return std::nullopt;
 }
@@ -209,8 +199,7 @@ template <typename T>
       const auto parsed = parse_inspector_tab(val);
       if (!parsed) {
         std::println(stderr,
-                     "Invalid --inspector-tab '{}': expected threads|context|team (or legacy "
-                     "coding|handbook|computer|members|files|routines)",
+                     "Invalid --inspector-tab '{}': expected activity|context|members",
                      val);
         return false;
       }

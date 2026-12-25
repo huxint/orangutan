@@ -128,13 +128,13 @@ TEST_CASE("AuditRepository::migrate applies the audit schema once", "[unit][stor
     auto first = co_await repo.migrate();
     REQUIRE(first.has_value());
     REQUIRE(first->previous_version == 0);
-    REQUIRE(first->current_version == 6);
-    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1, 2, 3, 4, 5, 6});
+    REQUIRE(first->current_version == 1);
+    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1});
 
     auto second = co_await repo.migrate();
     REQUIRE(second.has_value());
-    REQUIRE(second->previous_version == 6);
-    REQUIRE(second->current_version == 6);
+    REQUIRE(second->previous_version == 1);
+    REQUIRE(second->current_version == 1);
     REQUIRE(second->applied_versions.empty());
   });
 }
@@ -165,32 +165,27 @@ TEST_CASE("AuditRepository::migrate accepts an explicit migration directory", "[
   });
 }
 
-TEST_CASE("AuditRepository upgrade preserves saved audits and traces",
+TEST_CASE("AuditRepository reopen preserves saved audits and traces",
           "[unit][storage][audit_repository][preservation]") {
   TempDb db{"oran-audit-repo-preservation"};
   {
     auto connection = storage::Connection::open({.path = db.string()});
     REQUIRE(connection.has_value());
-    auto migrated = storage::run_migrations(*connection, storage::built_in_audit_migrations().first(5));
+    auto migrated = storage::run_migrations(*connection, storage::built_in_audit_migrations());
     REQUIRE(migrated.has_value());
     auto seeded = connection->execute(R"sql(
       INSERT INTO trace_turns VALUES (
         X'101112131415161718191A1B1C1D1E1F', NULL, X'808182838485868788898A8B8C8D8E8F',
         'coder', 'cli', 'provider-main', 'model-a', 100, 125, 'cancelled', 2,
-        42, 1024, 43, 44, 5, 7, 30, 10, 0.5, 'tools', CAST('{"source":"saved"}' AS BLOB), 1
+        42, 1024, 43, 5, 7, 30, 10, 0.5, 'tools', CAST('{"source":"saved"}' AS BLOB), 1
       );
       INSERT INTO audit_events (
-        id, scope_key, agent_key, tool_name, identity, verdict, outcome, reason,
-        input_hash_hex, metadata_json, created_at, parent_turn_id, event_kind
+        id, event_kind, scope_key, agent_key, tool_name, identity, verdict, outcome, reason,
+        input_hash_hex, parent_turn_id, metadata_json, created_at
       ) VALUES (
-        17, 'scope-A', 'coder', 'FileWrite', 'saved-operator', 'ask', 'approved', 'saved approval',
-        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-        '{"usage":{"wall_time_ms":5.5}}', '2000-01-01T00:00:00Z',
-        X'101112131415161718191A1B1C1D1E1F', 'permission_decision'
-      ), (
-        16, 'scope-A', 'coder', 'FileWrite', 'saved-operator', 'allow', 'allow', 'proceed',
-        NULL, '{"event":"tool_before"}', '2000-01-01T00:00:00Z',
-        X'101112131415161718191A1B1C1D1E1F', 'hook_publish'
+        17, 'permission_decision', 'scope-A', 'coder', 'FileWrite', 'saved-operator', 'ask', 'approved',
+        'saved approval', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        X'101112131415161718191A1B1C1D1E1F', '{"usage":{"wall_time_ms":5.5}}', '2000-01-01T00:00:00Z'
       );
     )sql");
     REQUIRE(seeded.has_value());
@@ -202,9 +197,9 @@ TEST_CASE("AuditRepository upgrade preserves saved audits and traces",
     storage::TraceRepository traces{pool};
     auto migrated = co_await audits.migrate();
     REQUIRE(migrated.has_value());
-    REQUIRE(migrated->previous_version == 5);
-    REQUIRE(migrated->current_version == 6);
-    REQUIRE(migrated->applied_versions == std::vector<std::int64_t>{6});
+    REQUIRE(migrated->previous_version == 1);
+    REQUIRE(migrated->current_version == 1);
+    REQUIRE(migrated->applied_versions.empty());
     auto trace_migrated = co_await traces.migrate();
     REQUIRE(trace_migrated.has_value());
     REQUIRE(trace_migrated->applied_versions.empty());
@@ -225,7 +220,7 @@ TEST_CASE("AuditRepository upgrade preserves saved audits and traces",
 
     auto events = co_await audits.list_events(storage::ListAuditEventsOptions{.scope_key = "scope-A"});
     REQUIRE(events.has_value());
-    REQUIRE(events->size() == 3);
+    REQUIRE(events->size() == 2);
     REQUIRE((*events)[0].id == 18);
     const auto& saved = (*events)[1];
     REQUIRE(saved.id == 17);
@@ -238,9 +233,6 @@ TEST_CASE("AuditRepository upgrade preserves saved audits and traces",
     REQUIRE(saved.input_hash_hex == std::string(64, 'a'));
     REQUIRE(saved.metadata_json == R"({"usage":{"wall_time_ms":5.5}})");
     REQUIRE(saved.created_at == "2000-01-01T00:00:00Z");
-    REQUIRE((*events)[2].id == 16);
-    REQUIRE((*events)[2].event_kind == "hook_publish");
-    REQUIRE((*events)[2].metadata_json == R"({"event":"tool_before"})");
     auto turn = co_await traces.get_turn(turn_id_with(0x10));
     REQUIRE(turn.has_value());
     REQUIRE(turn->has_value());
@@ -255,13 +247,6 @@ TEST_CASE("AuditRepository upgrade preserves saved audits and traces",
     auto turns = co_await traces.list_turns({});
     REQUIRE(turns.has_value());
     REQUIRE(turns->size() == 2);
-
-    auto reader = co_await pool.acquire_reader();
-    REQUIRE(reader.has_value());
-    auto view = reader->connection().query(
-        "SELECT name FROM sqlite_master WHERE name IN ('audit_tool_call_rollups', 'idx_audit_events_kind_parent_turn')");
-    REQUIRE(view.has_value());
-    REQUIRE(view->rows.empty());
   });
 }
 

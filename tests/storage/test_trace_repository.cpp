@@ -141,41 +141,14 @@ TEST_CASE("TraceRepository::migrate applies the trace schema once", "[unit][stor
     auto first = co_await repo.migrate();
     REQUIRE(first.has_value());
     REQUIRE(first->previous_version == 0);
-    REQUIRE(first->current_version == 6);
-    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1, 2, 3, 4, 5, 6});
+    REQUIRE(first->current_version == 1);
+    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1});
 
     auto second = co_await repo.migrate();
     REQUIRE(second.has_value());
-    REQUIRE(second->previous_version == 6);
-    REQUIRE(second->current_version == 6);
+    REQUIRE(second->previous_version == 1);
+    REQUIRE(second->current_version == 1);
     REQUIRE(second->applied_versions.empty());
-  });
-}
-
-TEST_CASE("TraceRepository::migrate upgrades an existing audit schema", "[unit][storage][trace_repository]") {
-  TempDb db{"oran-trace-repo-upgrade-audit"};
-  test::run_async([&db](asio::io_context& io) -> async::Awaitable<void> {
-    auto pool = open_pool(io, db);
-    {
-      auto writer = co_await pool.acquire_writer();
-      REQUIRE(writer.has_value());
-      auto report = storage::run_migrations(writer->connection(), storage::built_in_audit_migrations().first(1));
-      REQUIRE(report.has_value());
-      REQUIRE(report->current_version == 1);
-      REQUIRE(report->applied_versions == std::vector<std::int64_t>{1});
-    }
-
-    storage::TraceRepository repo{pool};
-    auto upgraded = co_await repo.migrate();
-    REQUIRE(upgraded.has_value());
-    REQUIRE(upgraded->previous_version == 1);
-    REQUIRE(upgraded->current_version == 6);
-    REQUIRE(upgraded->applied_versions == std::vector<std::int64_t>{2, 3, 4, 5, 6});
-
-    auto request = make_request(id_with(0x10), id_with(0x80), 1'000);
-    auto appended = co_await repo.append_turn(std::move(request));
-    REQUIRE(appended.has_value());
-    REQUIRE(appended->turn_id == id_with(0x10));
   });
 }
 

@@ -43,7 +43,7 @@
   <g class="card">
     <rect x="440" y="142" width="320" height="104" rx="16" fill="#f7e8dc" stroke="#ddbca6"/>
     <circle cx="470" cy="173" r="5" fill="#b24a1d"/>
-    <text x="486" y="180" class="label">主 Agent · Oran</text>
+    <text x="486" y="180" class="label">主 Personal Agent</text>
     <text x="464" y="210" class="body">定义角色、拆分任务、审查报告</text>
     <text x="464" y="232" class="small">整合结果，并决定后续修正</text>
   </g>
@@ -55,7 +55,7 @@
   <text x="48" y="407" class="small">示例角色 · 按需创建</text>
   <g class="card">
     <rect x="48" y="424" width="320" height="176" rx="16" fill="#fbf8f2" stroke="#e2cda6"/>
-    <text x="72" y="455" class="tag" style="fill:#a8681f">RESEARCHER · SCOUT</text>
+    <text x="72" y="455" class="tag" style="fill:#a8681f">SPECIALIST · RESEARCHER</text>
     <text x="72" y="491" class="label">调研与分析</text>
     <text x="72" y="523" class="body">寻找证据，说明约束与选择</text>
     <text x="72" y="551" class="body">独立会话 / 按角色选择工具</text>
@@ -63,7 +63,7 @@
   </g>
   <g class="card">
     <rect x="440" y="424" width="320" height="176" rx="16" fill="#fbf8f2" stroke="#c4d9c6"/>
-    <text x="464" y="455" class="tag">BUILDER · FERN</text>
+    <text x="464" y="455" class="tag">SPECIALIST · BUILDER</text>
     <text x="464" y="491" class="label">实现与交付</text>
     <text x="464" y="523" class="body">使用已审查的前置结果开展工作</text>
     <text x="464" y="551" class="body">继承工作区与外部权限限制</text>
@@ -71,7 +71,7 @@
   </g>
   <g class="card">
     <rect x="832" y="424" width="320" height="176" rx="16" fill="#fbf8f2" stroke="#c1d3df"/>
-    <text x="856" y="455" class="tag" style="fill:#476b83">REVIEWER · PEBBLE</text>
+    <text x="856" y="455" class="tag" style="fill:#476b83">SPECIALIST · REVIEWER</text>
     <text x="856" y="491" class="label">验证与反馈</text>
     <text x="856" y="523" class="body">检查结果，提供可追踪的反馈</text>
     <text x="856" y="551" class="body">通过报告或定向消息交流</text>

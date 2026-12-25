@@ -19,5 +19,5 @@ option_end()
 
 option("analyze")
     set_default(false)
-    set_description("Enable GCC 16.1 -fanalyzer (see docs/rules/static-analysis.md).")
+    set_description("Enable GCC 16.1 -fanalyzer (see docs/rules/critical-rules.md#C18).")
 option_end()

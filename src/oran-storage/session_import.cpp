@@ -26,13 +26,13 @@ SessionRepository::import_session(std::string source_path, SessionKey source, Se
   auto input = Connection::open({.path = std::move(source_path), .mode = OpenMode::read_only, .enable_wal = false});
   if (!input)
     co_return std::unexpected(input.error());
-  // A read transaction pins one source snapshot for all three tables.
+  // A read transaction pins one source snapshot for both tables.
   if (auto begun = input->execute("BEGIN"); !begun)
     co_return std::unexpected(begun.error());
   auto version = input->query("SELECT MAX(version) FROM schema_versions");
   if (!version)
     co_return std::unexpected(version.error());
-  if (version->rows.size() != 1 || version->rows[0].values[0] != "2")
+  if (version->rows.size() != 1 || version->rows[0].values[0] != "1")
     co_return std::unexpected(core::Error::invalid_argument("unsupported session import schema"));
   auto writer = co_await pool_->acquire_writer();
   if (!writer)
@@ -43,8 +43,7 @@ SessionRepository::import_session(std::string source_path, SessionKey source, Se
     co_return std::unexpected(transaction.error());
   auto existing = output.prepare(R"sql(
 SELECT 1 FROM sessions WHERE session_id=?1 AND agent_key=?2
-UNION ALL SELECT 1 FROM session_messages WHERE session_id=?1 AND agent_key=?2
-UNION ALL SELECT 1 FROM session_skill_activations WHERE session_id=?1 AND agent_key=?2 LIMIT 1
+UNION ALL SELECT 1 FROM session_messages WHERE session_id=?1 AND agent_key=?2 LIMIT 1
 )sql");
   if (!existing)
     co_return std::unexpected(existing.error());
@@ -66,10 +65,6 @@ UNION ALL SELECT 1 FROM session_skill_activations WHERE session_id=?1 AND agent_
           "agent_key=? ORDER BY sequence",
           "INSERT INTO session_messages(session_id,agent_key,sequence,role,content_json,metadata_json,created_at) "
           "VALUES(?,?,?,?,?,?,?)"},
-      CopyTable{"SELECT skill_name,active,created_at,updated_at FROM session_skill_activations WHERE session_id=? AND "
-                "agent_key=?",
-                "INSERT INTO session_skill_activations(session_id,agent_key,skill_name,active,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?)"},
       CopyTable{"SELECT title,metadata_json,created_at,updated_at FROM sessions WHERE session_id=? AND agent_key=?",
                 "INSERT INTO sessions(session_id,agent_key,title,metadata_json,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,agent_key) DO UPDATE SET "
@@ -97,7 +92,7 @@ UNION ALL SELECT 1 FROM session_skill_activations WHERE session_id=?1 AND agent_
         co_return std::unexpected(step.error());
       if (*step == StepResult::done)
         break;
-      if (table == 2)
+      if (table == 1)
         session_found = true;
       if (auto bound = write->bind_all(destination.session_id, destination.agent_key); !bound)
         co_return std::unexpected(bound.error());

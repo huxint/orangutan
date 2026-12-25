@@ -117,9 +117,8 @@ Inheritance with virtual functions remains for true polymorphic *interfaces*
   - `core::enum_values<E>()` exposes every enumerator in declaration order.
 - **Call the generic helpers directly.** Do not add a per-enum forwarding
   shim — no `std::string_view to_string_view(Foo)`, no
-  `std::optional<Foo> parse_foo(std::string_view)`. The shims existed in
-  early slices and have all been deleted; the generic name is short
-  enough at the callsite and one less place to keep in sync.
+  `std::optional<Foo> parse_foo(std::string_view)`. The generic name is short
+  enough at the callsite and avoids a second surface to keep in sync.
 - A `std::formatter<E>` specialization that calls `core::enum_name(value)`
   is fine and encouraged: it hooks a stdlib customization point that
   callers cannot bypass, so it's not a forwarding shim in the same sense.
@@ -330,8 +329,8 @@ Don't comment what the code says. Don't reference tasks ("// added for ticket X"
 ## Doxygen-Style Public Headers (Light Touch)
 
 Public headers get a short `///` summary per class/function — one to three lines. No
-`@param`/`@return`; the signature is the source of truth. Examples in
-`docs/design-docs/*.md` show the style.
+`@param`/`@return`; the signature is the source of truth. Existing headers under
+`include/oran/` show the style.
 
 ## Error Construction
 

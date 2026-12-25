@@ -20,11 +20,9 @@ struct ApprovalRequest {
   std::string_view tool_name;
   std::string_view input;
   std::string_view identity;
-  /// Validity window. Default matches the `approval_ttl` design value
-  /// (`docs/design-docs/secrets-and-state.md` "Approval Signing"). A
-  /// caller may pass a smaller TTL for one-off prompts; passing zero
-  /// or a negative value yields a token that is already expired at the
-  /// instant of issue — `verify` will reject it.
+  /// Validity window (default 3600s). A caller may pass a smaller TTL for
+  /// one-off prompts; passing zero or a negative value yields a token that is
+  /// already expired at the instant of issue — `verify` will reject it.
   std::chrono::seconds ttl{3600};
 };
 

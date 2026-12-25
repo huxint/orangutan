@@ -6,5 +6,5 @@ lists the current interfaces.
 
 Use narrow includes when possible. Heavy dependencies stay in implementation
 files, as required by [critical rule C6](../docs/rules/critical-rules.md#c6-public-headers-contain-no-heavy-includes).
-The shared PCH is `oran/_pch.hpp`; [compile guidance](../docs/FAST_COMPILATION.md)
-explains how to measure changes.
+The shared PCH is `oran/_pch.hpp`; [BUILD_SYSTEM.md](../docs/BUILD_SYSTEM.md#build-options--compile-hygiene)
+explains compile hygiene and build options.

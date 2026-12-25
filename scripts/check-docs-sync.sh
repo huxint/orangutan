@@ -4,12 +4,9 @@
 # Enforces docs-in-sync.md ("The Prime Directive"): code, build, config, and
 # scripts must not drift away from the documentation that describes them.
 #
-# Active checks: doc-surface indexing (1-5), script/Make/library references
-# (4-8), test/bench parity (8), public umbrella header inventory plus
-# resolvable header references (9), config.example.json top-level shape (10),
-# hook Event catalogue + blocking-set sync (11), and Capability enum + doc
-# reference sync (12). Symbol-level public-API extraction remains a planned
-# enhancement (check 9's deep half).
+# Active checks: rules index (1), script/Make/library references (2-5),
+# test/bench parity (6), public umbrella header inventory plus resolvable
+# header references (7), and backticked Capability:: references (8).
 #
 # Exits non-zero on any detected drift.
 
@@ -24,10 +21,7 @@ fail() {
   failed=1
 }
 
-# Files we scan for references. Limit to current-contract documentation
-# surfaces, not source. Historical archives (completed exec plans, legacy
-# references) are excluded — Git is their archive, and they may legitimately
-# describe states that no longer exist.
+# Files we scan for references: current-contract documentation surfaces.
 declare -a doc_surfaces=(
   "${repo_root}/AGENTS.md"
   "${repo_root}/README.md"
@@ -35,9 +29,6 @@ declare -a doc_surfaces=(
   "${repo_root}/SECURITY.md"
 )
 while IFS= read -r f; do
-  case "${f}" in
-  */exec-plans/completed/* | */references/*) continue ;;
-  esac
   doc_surfaces+=("$f")
 done < <(find "${repo_root}/docs" -type f -name '*.md')
 
@@ -56,35 +47,7 @@ if [[ -f "${rules_index}" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 2: design-docs/index.md references every doc under docs/design-docs/
-# -----------------------------------------------------------------------------
-design_index="${repo_root}/docs/design-docs/index.md"
-if [[ -f "${design_index}" ]]; then
-  while IFS= read -r design_path; do
-    design_file="$(basename "${design_path}")"
-    [[ "${design_file}" == "index.md" ]] && continue
-    if ! grep -q "\`${design_file}\`" "${design_index}"; then
-      fail "docs/design-docs/index.md does not reference ${design_file}; add it to the catalogue."
-    fi
-  done < <(find "${repo_root}/docs/design-docs" -maxdepth 1 -type f -name '*.md' | sort)
-fi
-
-# -----------------------------------------------------------------------------
-# Check 3: product-specs/index.md (optional when present)
-# -----------------------------------------------------------------------------
-spec_index="${repo_root}/docs/product-specs/index.md"
-if [[ -f "${spec_index}" ]]; then
-  while IFS= read -r spec_path; do
-    spec_file="$(basename "${spec_path}")"
-    [[ "${spec_file}" == "index.md" ]] && continue
-    if ! grep -q "${spec_file%.md}" "${spec_index}"; then
-      fail "docs/product-specs/index.md does not reference ${spec_file}; add it to the table."
-    fi
-  done < <(find "${repo_root}/docs/product-specs" -maxdepth 1 -type f -name '*.md' | sort)
-fi
-
-# -----------------------------------------------------------------------------
-# Check 4: scripts/ entries referenced as backticked tokens or markdown links
+# Check 2: scripts/ entries referenced as backticked tokens or markdown links
 # must exist. (Prose mentions are ignored.)
 # Patterns matched:
 #   `scripts/foo.sh`
@@ -104,7 +67,7 @@ while IFS= read -r script_ref; do
 done <<<"${referenced_scripts}"
 
 # -----------------------------------------------------------------------------
-# Check 5: Makefile targets referenced as backticked tokens must exist.
+# Check 3: Makefile targets referenced as backticked tokens must exist.
 # Patterns matched (strict):
 #   `make foo`
 #   `make foo SLUG=...`
@@ -126,7 +89,7 @@ if [[ -f "${makefile}" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 6 (activates when xmake/packages.lua exists):
+# Check 4 (activates when xmake/packages.lua exists):
 # every package in xmake/packages.lua appears in docs/rules/libraries.md.
 # -----------------------------------------------------------------------------
 packages_lua="${repo_root}/xmake/packages.lua"
@@ -147,7 +110,7 @@ if [[ -f "${packages_lua}" && -f "${libraries_md}" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 7 (activates when xmake/targets.lua exists):
+# Check 5 (activates when xmake/targets.lua exists):
 # every oran-* library declared appears in docs/ARCHITECTURE.md.
 # -----------------------------------------------------------------------------
 targets_lua="${repo_root}/xmake/targets.lua"
@@ -162,7 +125,7 @@ if [[ -f "${targets_lua}" && -f "${architecture_md}" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 8 (activates when src/oran-*/ trees exist):
+# Check 6 (activates when src/oran-*/ trees exist):
 # every src/oran-<lib>/ has a matching tests/<lib>/ and bench/<lib>/.
 # -----------------------------------------------------------------------------
 if [[ -d "${repo_root}/src" ]]; then
@@ -179,7 +142,7 @@ if [[ -d "${repo_root}/src" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 9: public umbrella headers are documented; documented headers exist.
+# Check 7: public umbrella headers are documented; documented headers exist.
 # Header-level sync (symbol-level extraction is a planned enhancement).
 # -----------------------------------------------------------------------------
 if [[ -d "${repo_root}/include/oran" ]]; then
@@ -207,95 +170,12 @@ if [[ -d "${repo_root}/include/oran" ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 10: config.example.json top-level keys match the documented config
-# shape in secrets-and-state.md ("The config file contains:" jsonc block).
-# -----------------------------------------------------------------------------
-example_config="${repo_root}/config.example.json"
-config_doc="${repo_root}/docs/design-docs/secrets-and-state.md"
-if [[ -f "${example_config}" && -f "${config_doc}" ]]; then
-  actual_keys=$(grep -oE '^  "[a-z][a-z_]*":' "${example_config}" | tr -d '": ' | sort -u || true)
-  documented_keys=$(
-    sed -n '/The config file contains:/,/^```$/p' "${config_doc}" |
-      grep -oE '^\s*"[a-z][a-z_]*":' | tr -d '": ' | sort -u || true
-  )
-  while IFS= read -r key; do
-    [[ -z "${key}" ]] && continue
-    if ! grep -q "^${key}$" <<<"${documented_keys}"; then
-      fail "config.example.json has top-level key '${key}' that secrets-and-state.md does not document."
-    fi
-  done <<<"${actual_keys}"
-  while IFS= read -r key; do
-    [[ -z "${key}" ]] && continue
-    if ! grep -q "^${key}$" <<<"${actual_keys}"; then
-      fail "secrets-and-state.md documents config key '${key}' that config.example.json does not contain."
-    fi
-  done <<<"${documented_keys}"
-fi
-
-# -----------------------------------------------------------------------------
-# Check 11: hook Event enum matches the permissions-and-hooks.md catalogue and
-# the `is_gate` cases match the documented blocking set.
-# -----------------------------------------------------------------------------
-event_header="${repo_root}/include/oran/hook/event.hpp"
-events_doc="${repo_root}/docs/design-docs/permissions-and-hooks.md"
-if [[ -f "${event_header}" && -f "${events_doc}" ]]; then
-  actual_events=$(sed -n '/enum class Event/,/^};/p' "${event_header}" | grep -oE '[a-z_0-9]+,' | tr -d ' ,' | sort -u || true)
-  doc_events=$(sed -n '/enum class Event {/,/^};/p' "${events_doc}" | grep -oE '[a-z_0-9]+,' | tr -d ' ,' | sort -u || true)
-  while IFS= read -r event; do
-    [[ -z "${event}" ]] && continue
-    if ! grep -q "^${event}$" <<<"${doc_events}"; then
-      fail "hook Event::${event} is not listed in the permissions-and-hooks.md catalogue."
-    fi
-  done <<<"${actual_events}"
-  while IFS= read -r event; do
-    [[ -z "${event}" ]] && continue
-    if ! grep -q "^${event}$" <<<"${actual_events}"; then
-      fail "permissions-and-hooks.md catalogue lists Event::${event} which does not exist in event.hpp."
-    fi
-  done <<<"${doc_events}"
-
-  blocking_set=$(sed -n '/is_gate(Event event)/,/^}/p' "${event_header}" | grep -oE 'case Event::[a-z_0-9]+:' | sed 's/case Event:://; s/://' | sort -u || true)
-  doc_blocking=$(
-    grep -oE '^- \*\*Blocking\*\*.*$' "${events_doc}" |
-      grep -oE '`[a-z_0-9]+`' | tr -d '`' | sort -u || true
-  )
-  while IFS= read -r event; do
-    [[ -z "${event}" ]] && continue
-    if ! grep -q "^${event}$" <<<"${blocking_set}"; then
-      fail "documented blocking event '${event}' is not a case of hook::is_gate in event.hpp."
-    fi
-  done <<<"${doc_blocking}"
-  while IFS= read -r event; do
-    [[ -z "${event}" ]] && continue
-    if ! grep -q "^${event}$" <<<"${doc_blocking}"; then
-      fail "hook::is_gate lists Event::${event}, which is not in the documented blocking set."
-    fi
-  done <<<"${blocking_set}"
-fi
-
-# -----------------------------------------------------------------------------
-# Check 12: Capability enum matches the tool-runtime.md capability block, and
-# every backticked Capability:: reference in docs resolves to a real
-# enumerator.
+# Check 8: every backticked Capability:: reference in docs resolves to a real
+# enumerator in include/oran/core/capability.hpp.
 # -----------------------------------------------------------------------------
 capability_header="${repo_root}/include/oran/core/capability.hpp"
-capability_doc="${repo_root}/docs/design-docs/tool-runtime.md"
-if [[ -f "${capability_header}" && -f "${capability_doc}" ]]; then
+if [[ -f "${capability_header}" ]]; then
   actual_caps=$(sed -n '/enum class Capability/,/^};/p' "${capability_header}" | grep -oE '[a-z_0-9]+,' | tr -d ' ,' | sort -u || true)
-  doc_caps=$(sed -n '/enum class Capability {/,/^};/p' "${capability_doc}" | grep -oE '[a-z_0-9]+,' | tr -d ' ,' | sort -u || true)
-  while IFS= read -r cap; do
-    [[ -z "${cap}" ]] && continue
-    if ! grep -q "^${cap}$" <<<"${doc_caps}"; then
-      fail "Capability::${cap} is not listed in the tool-runtime.md capability block."
-    fi
-  done <<<"${actual_caps}"
-  while IFS= read -r cap; do
-    [[ -z "${cap}" ]] && continue
-    if ! grep -q "^${cap}$" <<<"${actual_caps}"; then
-      fail "tool-runtime.md capability block lists '${cap}' which does not exist in capability.hpp."
-    fi
-  done <<<"${doc_caps}"
-
   referenced_caps=$(grep -hoE '`Capability::[a-z_0-9]+`' "${doc_surfaces[@]}" 2>/dev/null |
     tr -d '`' | sed 's/Capability:://' | sort -u || true)
   while IFS= read -r cap; do

@@ -31,10 +31,8 @@ public:
   /// `bytes` span must be exactly `key_bytes` (32) bytes long; anything
   /// else returns `Error::invalid_argument` with the actual length
   /// attached as the `expected` / `actual` context entries. The key is
-  /// copied into the object — the caller's buffer is *not* zeroed. The
-  /// path exists for tests, RFC 4231 vector pinning, and the eventual
-  /// "derive key from password" rotation flow described in
-  /// `secrets-and-state.md`.
+  /// copied into the object — the caller's buffer is *not* zeroed. Useful for
+  /// tests, RFC 4231 vector pinning, and deterministic key injection.
   [[nodiscard]] static core::Result<ApprovalSecret> from_bytes(std::span<const std::byte> bytes);
 
   /// Compute HMAC-SHA-256 over `message`. Empty messages are allowed and

@@ -873,47 +873,13 @@ TEST_CASE("DesktopStore upsert_message and upsert_messages persist incrementally
   }
 }
 
-TEST_CASE("Lead agent customization, instruction clear, legacy migration, and undo restores persist cleanly",
+TEST_CASE("Lead agent customization, instruction clear, and undo restores persist cleanly",
           "[unit][desktop-model][sqlite]") {
   TempDir ws{"lead-custom-ws"};
   TempDir st{"lead-custom-state"};
 
-  // 1. Pre-create a legacy desktop_agents table without display_name / appearance_spec columns to verify ALTER TABLE migration.
-  {
-    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
-    REQUIRE(rt.start().has_value());
-    auto pool = storage::Pool::open(rt.cpu_executor(),
-                                    storage::PoolOptions{
-                                        .path = (st.path / "personal.db").string(),
-                                        .reader_count = 1,
-                                        .statement_cache_capacity = 16,
-                                    });
-    REQUIRE(pool.has_value());
-    auto res = asio::co_spawn(
-                   rt.cpu_executor(),
-                   [&pool]() -> async::Awaitable<core::Result<void>> {
-                     auto writer = co_await pool->acquire_writer();
-                     if (!writer) {
-                       co_return std::unexpected(std::move(writer).error());
-                     }
-                     co_return writer->connection().execute(
-                         "CREATE TABLE desktop_agents ("
-                         "  companion_key TEXT PRIMARY KEY,"
-                         "  assigned_model TEXT NOT NULL,"
-                         "  reasoning_effort INTEGER NOT NULL DEFAULT 2,"
-                         "  handbook_excerpt TEXT NOT NULL DEFAULT ''"
-                         ");"
-                         "INSERT INTO desktop_agents (companion_key, assigned_model, reasoning_effort, handbook_excerpt) "
-                         "VALUES ('oran', 'claude-sonnet-4-6', 2, 'initial instruction');");
-                   },
-                   asio::use_future)
-                   .get();
-    REQUIRE(res.has_value());
-    REQUIRE(rt.stop_and_join().has_value());
-  }
-
-  // 2. Start AgentBridge: verify legacy row migrated cleanly, then customize Lead name, combinatorial appearance,
-  // clear instructions to empty string, and test Undo restore for conversation & coding thread.
+  // Start AgentBridge on a clean v1 database, set then clear handbook instructions,
+  // customize Lead name and combinatorial appearance, and test Undo restore persistence.
   const MascotAppearance custom_app{
       .shape = CompanionId::owl,
       .palette = MascotPalette::violet,
@@ -933,6 +899,10 @@ TEST_CASE("Lead agent customization, instruction clear, legacy migration, and un
         },
         err));
 
+    bridge.update_agent_config(CompanionId::oran,
+                               "claude-sonnet-4-6",
+                               ReasoningEffort::high,
+                               std::string{"initial instruction"});
     const auto s0 = bridge.snapshot();
     REQUIRE(s0->agents.size() == 1U);
     REQUIRE(s0->agents[0].handbook_excerpt == "initial instruction");

@@ -571,7 +571,7 @@ core::Result<Config> Config::load_file(std::string_view path, LoadOptions option
     // Cap the file size before reading to bound memory under a malformed or
     // hostile config file. 16 MiB is far above any plausible hand-authored
     // config; the loader is single-shot at startup so a tighter bound is
-    // appropriate. See docs/SECURITY.md "Sandbox Posture".
+    // appropriate.
     const auto file_size = std::filesystem::file_size(fs_path, ec);
     if (ec) {
       return std::unexpected(

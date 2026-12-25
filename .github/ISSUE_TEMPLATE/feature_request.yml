@@ -20,7 +20,7 @@ body:
   - type: input
     id: design_doc
     attributes:
-      label: Related design doc (`docs/design-docs/...md`) if any
+      label: Related doc (`docs/ARCHITECTURE.md`, `docs/rules/...md`) if any
     validations:
       required: false
   - type: textarea

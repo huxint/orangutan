@@ -17,10 +17,10 @@ assessment within 7 days.
 
 ## Scope
 
-Orangutan is a local-first Personal Agent runtime and desktop workbench. Its security boundaries are documented in:
+Orangutan is a local-first Personal Agent runtime and native desktop application. Its security boundaries are documented in:
 
-- [Permissions and Hooks](docs/design-docs/permissions-and-hooks.md) — capability evaluation, rule precedence, and audit hooks.
-- [Tool Runtime](docs/design-docs/tool-runtime.md) — workspace path containment, symlink policy, and bounded subprocess execution.
-- [Secrets and State](docs/design-docs/secrets-and-state.md) — credential reference handling (`api_key_env`), loopback-only local HTTP serving, and private SQLite state.
+- [Architecture](docs/ARCHITECTURE.md#authority-and-state) — capability evaluation, workspace authority, and session/state boundaries.
+- [Critical Rules](docs/rules/critical-rules.md) — credential-redaction rules (`C5`) and permissioned external tool boundaries (`C10`).
+- Public headers under `include/oran/permission/`, `include/oran/tool/`, and `include/oran/io/` — concrete rule, approval, pinned directory authority, and private-directory contracts.
 
-Sensitive areas include workspace boundary escapes, unauthorized subprocess or file writes, credential leakage in logs/traces/errors, and local HTTP bridge access control.
+Sensitive areas include workspace boundary escapes, unauthorized subprocess or file writes, credential leakage in logs/traces/errors, and channel webhook or credential verification.

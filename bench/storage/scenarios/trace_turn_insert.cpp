@@ -1,14 +1,12 @@
 // bench/storage/scenarios/trace_turn_insert.cpp
 //
-// Per-insert latency for trace_turns, per spec 0018 AC12 ("≤ 50 µs per insert").
-// A-vs-B comparison: raw Pool + StatementCache single insert vs.
-// TraceRepository::append_turn single insert. Each nanobench iteration performs
-// exactly one insert so the reported "ns per batch" reads directly as the
-// per-turn observability cost.
+// Per-insert latency for trace_turns: raw Pool + StatementCache single insert
+// vs. TraceRepository::append_turn single insert. Each nanobench iteration
+// performs one insert so the reported time reads directly as per-turn cost.
 //
 // The sibling `trace_repository.cpp` scenario covers a 32-row batch to capture
-// the amortized cost across a session-sized run; this scenario isolates the
-// single-row floor that the spec acceptance criterion calls out.
+// amortized cost across a session-sized run; this scenario isolates the
+// single-row floor.
 
 #include <nanobench.h>
 
@@ -38,12 +36,12 @@ INSERT INTO trace_turns(
   turn_id, parent_turn_id, session_id, agent_key, origin, route_profile,
   route_model, started_at_ns, finished_at_ns, stop_reason, iteration_count,
   prompt_prefix_hash, prompt_prefix_bytes, active_catalog_hash,
-  deferred_catalog_hash, cache_creation_tokens, cache_read_tokens,
+  cache_creation_tokens, cache_read_tokens,
   input_tokens, output_tokens, cost_estimate_usd, cancellation_phase,
   context_json, schema_version
 )
 VALUES (?, NULL, ?, 'bench-agent', 'cli', 'fake-main', 'fake-model',
-  ?, ?, 'end_turn', 1, 4096, 1024, 8192, 0, 2, 3, 1500, 200, 0.012,
+  ?, ?, 'end_turn', 1, 4096, 1024, 8192, 2, 3, 1500, 200, 0.012,
   NULL, X'7b7d', 1)
 )sql";
 

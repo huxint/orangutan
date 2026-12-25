@@ -40,8 +40,7 @@ inline constexpr std::string_view TASK_CANCEL_NAME{"TaskCancel"};
 [[nodiscard]] core::Result<void> register_team_tools(Registry& registry);
 
 /// Register the bounded UTF-8 line reader. Requires read_file authority;
-/// workspace dispatch resolves and pins the requested path. Input and output
-/// semantics are owned by docs/design-docs/tool-runtime.md.
+/// workspace dispatch resolves and pins the requested path.
 [[nodiscard]] core::Result<void> register_file_read(Registry& registry);
 
 /// Register the `FileWrite` tool. Writes UTF-8 content through the resolved

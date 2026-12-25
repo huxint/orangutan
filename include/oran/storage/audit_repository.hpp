@@ -38,7 +38,6 @@ struct AppendAuditEventRequest {
 
 struct AuditEventRecord {
   std::int64_t id{};
-  /// Older databases may also hold `hook_publish` rows.
   std::string event_kind;
   std::string scope_key;
   std::string agent_key;

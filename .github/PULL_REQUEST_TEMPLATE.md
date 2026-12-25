@@ -1,7 +1,7 @@
 ## Change
 
 Describe the concrete problem and resulting behavior. Link the owning contract
-and execution plan when applicable.
+when applicable.
 
 ## Validation
 

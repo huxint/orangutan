@@ -27,11 +27,11 @@ INSERT INTO trace_turns(
   turn_id, parent_turn_id, session_id, agent_key, origin, route_profile,
   route_model, started_at_ns, finished_at_ns, stop_reason, iteration_count,
   prompt_prefix_hash, prompt_prefix_bytes, active_catalog_hash,
-  deferred_catalog_hash, cache_creation_tokens, cache_read_tokens,
+  cache_creation_tokens, cache_read_tokens,
   input_tokens, output_tokens, cost_estimate_usd, cancellation_phase,
   context_json, schema_version
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING turn_id, parent_turn_id, session_id, agent_key, origin, route_profile,
   route_model, started_at_ns, finished_at_ns, stop_reason, iteration_count,
   prompt_prefix_hash, prompt_prefix_bytes, active_catalog_hash,

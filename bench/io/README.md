@@ -22,5 +22,4 @@ xmake build -j4 bench-io
 xmake run bench-io
 ```
 
-Output is nanobench's markdown shape on stdout. Stable baseline JSON is still a
-future benchmark-harness task.
+Output is nanobench's Markdown table on stdout.

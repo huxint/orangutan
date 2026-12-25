@@ -1,8 +1,7 @@
 // include/oran/core/error.hpp — cross-boundary error type.
 //
-// Slice-0 public surface. See docs/rules/error-handling.md for the contract
-// and docs/design-docs/core-beliefs.md for why `Result<T>` is the single
-// boundary type.
+// `Result<T>` is the single cross-boundary failure channel (see
+// `docs/rules/critical-rules.md#C3`).
 
 #pragma once
 

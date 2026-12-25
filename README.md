@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero-orangutan.jpg" alt="Orangutan — 运行在自己机器上的个人 AI Agent 运行时、纯 Vulkan 原生桌面端与森林伙伴小队" width="100%">
+  <img src="docs/assets/hero-orangutan.jpg" alt="Orangutan — 运行在自己机器上的个人 AI Agent 运行时与纯 Vulkan 原生桌面端" width="100%">
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
 <p align="center">
   <a href="#核心能力">核心能力</a> ·
   <a href="#纯-vulkan-原生桌面端实机预览">桌面预览</a> ·
-  <a href="#认识森林伙伴小队">伙伴小队</a> ·
+  <a href="#个性化主-agent-与动态专家团队">主 Agent 与团队</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#接入自己的应用">嵌入运行时</a> ·
   <a href="#系统架构与工作循环">系统架构</a> ·
@@ -26,49 +26,44 @@
 它坚持三项极简而锋利的设计原则：
 
 1. **精简工具面，Shell 自主组合**：不堆砌几十个碎片化工具包装，内置只保留核心文件读写编辑（`FileRead` / `FileWrite` / `FileEdit`）与受控进程组隔离的 `ShellExec`，让 Agent 通过真实 Shell 自主组合 `ls`、`rg`、`git`、构建与脚本能力，所有外部副作用经权限规则、交互审批与持久化审计把关。
-2. **拆分任务，而非割裂工具**：六只可爱的**森林伙伴小队（Forest Companions）**是陪伴你的个人形象与协作团队——面对复杂目标时把**任务**拆解给队员并行推进，而不是把工具切成孤岛。
-3. **纯 C++26 + Vulkan 原生桌面端（零网页、零外部贴图）**：无 Electron、无浏览器壳、无外部位图贴图——2D 解析 SDF 界面、HarfBuzz + FreeType2 排版（内嵌 Inter 4.1 / JetBrains Mono / STIX Two Math）、原生流式 Markdown / LaTeX 公式 / Mermaid 图表与六只程序化 2D 矢量森林伙伴**全部由 Vulkan 着色器实时渲染**，进程内直连 `oran-bootstrap` 与本地 SQLite，中性极简浅 / 深双主题零延迟交互。
+2. **按任务动态组队，而非固定工具孤岛**：面对复杂目标时，由可定制的 **Lead Personal Agent** 按需创建**动态专家团队（Dynamic Team Specialists）**，拆分依赖任务并行推进并审查结果，而不是把工具切成孤岛。
+3. **纯 C++26 + Vulkan 原生桌面端（零网页、零外部贴图）**：无 Electron、无浏览器壳、无外部位图贴图——2D 解析 SDF 界面、HarfBuzz + FreeType2 排版（内嵌 Inter 4.1 / JetBrains Mono / STIX Two Math）、原生流式 Markdown / Intelligent UI / LaTeX 公式 / Mermaid 图表与程序化组合 2D 矢量伙伴（8 造型 × 9 配色 × 8 配饰 × 6 行为个性）**全部由 Vulkan 着色器实时渲染**，进程内直连 `oran-bootstrap` 与本地 SQLite，中性极简浅 / 深双主题零延迟交互。
 
 ## 核心能力
 
-| 能力域 | 已实现能力 | 契约文档 |
-| --- | --- | --- |
-| **纯 Vulkan 原生桌面端 (`orangutan-desktop`)** | `apps/desktop-vk/`：分层 C++26 + Vulkan 1.0 2D 解析 SDF 渲染器 + 程序化动画 2D 矢量伙伴 + SDL3（Wayland/X11 + 中文 IME + 原生 CSD 窗口控制）+ HarfBuzz / FreeType2（内嵌 Inter 4.1 / JetBrains Mono / STIX Two Math），支持增量流式 GFM Markdown / 原生 LaTeX 数学公式 / 原生 Mermaid 图表、统一可缩放侧边栏与 3 标签对话 Inspector、多 Agent 协作与任务 / 日程 / 用量 / 文件 / 记忆视图、`Ctrl+K` 命令面板、9 页设置弹层、中性浅 / 深双主题与 `--screenshot` 无头离屏导出。 | [桌面端架构](docs/design-docs/desktop-ui.md) |
-| **本地终端 CLI (`orangutan`)** | 默认构建 `orangutan` 二进制：支持 `orangutan chat` 交互对话与 `orangutan ask` 单轮提问，内置交互权限确认、SQLite 提醒与 `--demo` 零密钥本地体验。 | [运行状态](docs/STATUS.md) |
-| **精简工作区与 Shell 工具** | 内置 `FileRead`、`FileWrite`、`FileEdit` 与进程组隔离、可取消、限流限时的 `ShellExec`（`io::run_subprocess`）；目录浏览、全文搜索、Git 与构建由 Agent 直接通过 Shell 组合。 | [工具运行时](docs/design-docs/tool-runtime.md) · [权限与钩子](docs/design-docs/permissions-and-hooks.md) |
-| **模型接入与提示缓存** | 支持 Anthropic Messages 与 OpenAI Responses；流式响应、原生工具调用、重试与回退、用量统计与费用估算。 | [API 可移植性](docs/design-docs/api-portability.md) |
-| **会话、长期记忆与提醒** | SQLite 原子提交会话后缀与工作检查点；长对话按预算压缩模型视图而保留原始记录；支持 FTS5 + 中文子串检索的作用域长期记忆，以及持久化个人提醒。 | [记忆系统](docs/design-docs/memory-system.md) · [存储运行时](docs/design-docs/storage-runtime.md) |
-| **动态子任务与 Agent 团队** | `AgentRun` 按需创建有界子会话；启用后台服务后支持动态角色团队、依赖审查、队友会话复用与定向消息。 | [Agent 执行](docs/design-docs/agent-platform.md) · [Agent 团队](docs/design-docs/agent-teams.md) |
-| **多端消息渠道** | 可直接部署的 Telegram 私聊宿主（`oran-telegram`）、QQ 扫码绑定（`oran-qq-login`）与飞书协议适配。 | [消息渠道](docs/design-docs/messaging-channels.md) |
+| 能力域 | 已实现能力 |
+| --- | --- |
+| **纯 Vulkan 原生桌面端 (`orangutan-desktop`)** | `apps/desktop-vk/`：分层 C++26 + Vulkan 1.0 2D 解析 SDF 渲染器 + 组合式程序化 2D 矢量伙伴（8×9×8×6）+ SDL3（Wayland/X11 + 中文 IME + 原生 CSD 窗口控制）+ HarfBuzz / FreeType2（内嵌 Inter 4.1 / JetBrains Mono / STIX Two Math），支持增量流式 GFM Markdown / 原生 Intelligent UI（`ui:{metrics,chart,tabs,steps,cards,actions}` 与智能表格）/ LaTeX 数学公式 / Mermaid 图表、统一可缩放侧边栏与 3 标签对话 Inspector（托管动态团队执行树）、Agents Studio 与任务 / 日程 / 用量 / 文件 / 记忆视图、`Ctrl+K` 命令面板、9 页设置弹层、中性浅 / 深双主题与 `--screenshot` 无头离屏导出。 |
+| **本地终端 CLI (`orangutan`)** | 默认构建 `orangutan` 二进制：支持 `orangutan chat` 交互对话与 `orangutan ask` 单轮提问，内置交互权限确认、SQLite 提醒与 `--demo` 零密钥本地体验。 |
+| **精简工作区与 Shell 工具** | 内置 `FileRead`、`FileWrite`、`FileEdit` 与进程组隔离、可取消、限流限时的 `ShellExec`（`io::run_subprocess`）；目录浏览、全文搜索、Git 与构建由 Agent 直接通过 Shell 组合。 |
+| **模型接入与提示缓存** | 支持 Anthropic Messages 与 OpenAI Responses；流式响应、原生工具调用、重试与回退、用量统计与费用估算。 |
+| **会话、长期记忆与提醒** | SQLite 原子提交会话后缀与工作检查点；长对话按预算压缩模型视图而保留原始记录；支持 FTS5 + 中文子串检索的作用域长期记忆，以及持久化个人提醒。 |
+| **动态子任务与 Agent 团队** | `AgentRun` 按需创建有界子会话；启用后台服务后支持动态角色团队、依赖审查、队友会话复用与定向消息。 |
+| **多端消息渠道** | 可直接部署的 Telegram 私聊宿主（`oran-telegram`）、QQ 扫码绑定（`oran-qq-login`）与飞书协议适配。 |
 
 ## 纯 Vulkan 原生桌面端实机预览
 
-`orangutan-desktop` 直接使用 **C++26 + Pure Vulkan 1.0（2D 解析 SDF 着色器 + HarfBuzz / FreeType2 字形图集 + 程序化 2D 矢量动画伙伴）** 渲染，零网页壳、零外部贴图，采用圆角浅 / 深中性单色工作区（统一侧边栏 + 46px 对齐页眉 + 双行卡片输入框 + 3 标签对话 Inspector），进程内直连 `oran-bootstrap` 与本地 SQLite：
+`orangutan-desktop` 直接使用 **C++26 + Pure Vulkan 1.0（2D 解析 SDF 着色器 + HarfBuzz / FreeType2 字形图集 + 程序化组合 2D 矢量伙伴）** 渲染，零网页壳、零外部贴图，采用圆角浅 / 深中性单色工作区（统一侧边栏 + 46px 对齐页眉 + 双行卡片输入框 + 3 标签对话 Inspector），进程内直连 `oran-bootstrap` 与本地 SQLite：
 
 <p align="center">
-  <img src="docs/assets/desktop-vulkan-chat.png" alt="Orangutan 纯 Vulkan 桌面端（浅色主题）：原生 Mermaid 时序图、多 Agent 并行子任务树、权限审批门禁与右侧 Inspector" width="100%">
+  <img src="docs/assets/desktop-vulkan-chat.png" alt="Orangutan 纯 Vulkan 桌面端（浅色主题）：原生 LaTeX 公式与 Mermaid 时序图、紧凑 Agent Team 条目、底部审批栏与右侧 Inspector 动态团队执行树" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/assets/desktop-vulkan-dark.png" alt="Orangutan 纯 Vulkan 桌面端（深色主题）：中性单色暗色工作区、多 Agent 并行推进与操作确认" width="100%">
+  <img src="docs/assets/desktop-vulkan-dark.png" alt="Orangutan 纯 Vulkan 桌面端（深色主题）：中性单色暗色工作区、右侧动态团队协作树与写入 diff 审批门禁" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/assets/desktop-vulkan-squad.png" alt="Orangutan 纯 Vulkan 桌面端（Agents 面板）：六只程序化 2D 矢量森林伙伴的模型、推理强度与指令配置" width="100%">
+  <img src="docs/assets/desktop-vulkan-agents.png" alt="Orangutan 纯 Vulkan 桌面端（Agents Studio）：自定义主 Personal Agent 名称、8×9×8×6 组合 2D 矢量形象与动态专家只读视图" width="100%">
 </p>
 
-## 认识森林伙伴小队
+## 个性化主 Agent 与动态专家团队
 
-六只 **100% 纯代码实时渲染的程序化 2D 矢量森林伙伴**（Vulkan SDF 着色器实时驱动呼吸、眨眼、状态指示与轻盈动效，无外部贴图）：可在 `Agents` 面板中分别为每位伙伴配置模型、推理强度与专属指令，遇到复杂目标时由小队在对话与频道中按**子任务**自然分工协同推进，并在关键写入或 Shell 操作前交由把关队员发起人工审批：
+所有角色形象均为 **100% 纯代码实时渲染的程序化 2D 矢量伙伴**（Vulkan SDF 着色器实时驱动呼吸、眨眼、状态指示与轻盈动效，无外部贴图），由 **8 种 SDF 造型**（`sprout` / `fox` / `cloud` / `droplet` / `shield` / `spark` / `owl` / `star`）× **9 套配色** × **8 种配饰** × **6 种行为个性**自由组合：
 
-| 伙伴 | 团队定位 | 擅长的协作子任务 |
-| --- | --- | --- |
-| **Oran · 小橙** | 主伙伴 · 领队 | 理解你的意图、把复杂目标拆解成清晰子任务并统筹汇总结论 |
-| **Scout · 阿探** | 调研队员 | 接手探索现状、对比方案、摸清上下文与关键线索的子任务 |
-| **Moss · 小苔** | 沉淀队员 | 接手整理纪要、提炼个人偏好与沉淀长期知识的子任务 |
-| **Fern · 小蕨** | 执行队员 | 接手起草方案、编写改动与推动交付落地的子任务 |
-| **Pebble · 石墩** | 把关队员 | 接手复核细节、检查边界风险与关键操作前人工确认的子任务 |
-| **Pip · 啾啾** | 节奏队员 | 接手里程碑跟进、轻量时间提醒与跨端收尾闭环的子任务 |
+- **可定制主 Personal Agent**：在 `Agents` 面板中自由命名你的主 Agent，定制造型、配色、配饰与行为个性，并持久化默认模型、推理强度与专属指令。
+- **按需创建的动态专家团队**：面对复杂目标时，主 Agent 通过 `TeamCreate` / `TeamMemberAdd` / `TeamTaskCreate` 动态定义角色、工具子集与依赖任务图，为每位专家分配辨识度清晰的外观组合（未显式指定时按名称稳定映射）。
+- **轻量对话流 + 右侧 Inspector 执行树**：对话中仅以紧凑团队条展示协作进度，点击即可展开右侧 3 标签 Inspector（`Activity | Context | Members`）查看完整并行执行树、专家职责清单与关键写入/Shell 操作的 diff 审批门禁。
 
 ## 快速开始
 
@@ -133,7 +128,7 @@ build/linux/x86_64/release/oran-telegram \
 | `AgentSession` | 载入检查点与记忆索引、驱动模型与工具循环并原子持久化会话。 |
 | `BackgroundTasks` | 可选宿主级后台子任务与动态 Agent 团队服务（设置 `enable_teams` 开启）。 |
 
-从 [config.example.json](config.example.json) 开始配置模型路由与权限规则；密钥通过 `api_key_env` 等环境变量引用注入。完整说明见 [运行时装配](docs/design-docs/bootstrap-runtime.md)。
+从 [config.example.json](config.example.json) 开始配置模型路由与权限规则；密钥通过 `api_key_env` 等环境变量引用注入。完整分层与公开头文件见 [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 系统架构与工作循环
 

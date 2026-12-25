@@ -2,9 +2,9 @@
 
 Orangutan is a C++26 agent runtime. Its first useful boundary is a completed turn:
 load scoped context, call a provider, execute authorized tools, return tool
-results to the provider, and persist the response. The
-[agent contract](design-docs/agent-platform.md) also composes bounded child turns
-through that boundary; [STATUS.md](STATUS.md) records verification.
+results to the provider, and persist the response. Bounded child turns compose
+through that same boundary; [STATUS.md](STATUS.md) records current capabilities
+and verification commands.
 
 ## Functional Core And Effects
 
@@ -65,17 +65,16 @@ with durable SQLite reminders (`personal.db`) and interactive terminal
 
 The opt-in pure-Vulkan native desktop application (`orangutan-desktop`) under
 `apps/desktop-vk/` hosts `oran-bootstrap` directly in-process with zero web or
-browser runtime, rendering a modular flat-minimalist 4-pane workspace, GFM
-Markdown, analytics charts, and all six animated 2D vector Forest Companions
-through a single GLSL 450 analytical 2D SDF Vulkan shader.
-[Desktop UI](design-docs/desktop-ui.md) owns its renderer layout, in-process
-bridge, and multi-view workspace contract.
+browser runtime, rendering a unified-sidebar rounded-sheet workspace with a
+docked 3-tab right inspector, streaming GFM Markdown with native Intelligent UI
+blocks, LaTeX math, Mermaid diagrams, analytics charts, and procedural
+combinatorial 2D vector mascots (`8 silhouettes × 9 palettes × 8 accessories × 6
+motion personalities`) for the customizable Lead Personal Agent and dynamic team
+specialists through a single GLSL 450 analytical 2D SDF Vulkan shader.
 
 The opt-in `oran-telegram` application in `apps/telegram/` composes authenticated
 polling, one allowed private user's persistent session and a private delivery
-journal. Its deployment and recovery contract belongs to
-[messaging channels](design-docs/messaging-channels.md#telegram-deployment-host).
-The opt-in `oran-qq-login` in `apps/qq/` composes bootstrap's official QR
+journal. The opt-in `oran-qq-login` in `apps/qq/` composes bootstrap's official QR
 authorization with terminal display and private credential storage. It binds a
 bot or probes its saved credentials; the QQ message receiver remains host work.
 The opt-in `eval-qq` runner composes a persisted session and QQ dispatcher for
@@ -93,7 +92,6 @@ the loop connects those value boundaries. `scripts/check-deps.sh` checks the
 graph and enforces the configuration boundary. The composition root joins
 runtime, memory and transport. Channel depends on core, async, permission and
 hook; bootstrap binds its transport to HTTP. Channel has no session dependency.
-[Messaging channels](design-docs/messaging-channels.md) owns its host ports.
 
 ## Authority And State
 
@@ -119,8 +117,7 @@ turn boundary; the host joins the service before releasing runtime resources.
 
 The same service optionally retains leader-defined specialists, a reviewed task
 graph and bounded peer inboxes. Jobs reuse its queue and scheduler; the loop only
-consumes dynamic message values. [Agent teams](design-docs/agent-teams.md) owns
-their topology, authority, lifetime and cost/cache strategy.
+consumes dynamic message values.
 
 ## Public Headers
 
@@ -133,4 +130,3 @@ their topology, authority, lifetime and cost/cache strategy.
 
 Use a narrow header when it avoids pulling unrelated declarations into a
 translation unit. Heavy third-party definitions stay in implementation files.
-The [design index](design-docs/index.md) routes detailed contracts.

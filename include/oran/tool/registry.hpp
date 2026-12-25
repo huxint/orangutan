@@ -217,8 +217,7 @@ struct DispatchContext {
   /// is enabled. `Registry::dispatch` copies it into `permission::AuditEvent`
   /// so tool audit rows can join to `trace_turns.turn_id`.
   std::optional<core::TurnId> parent_turn_id{};
-  /// Per-process scope key the audit row gets stamped with. See
-  /// `docs/design-docs/secrets-and-state.md` "Identity And Scope".
+  /// Per-process scope key stamped onto audit rows.
   std::string scope_key;
   /// Agent making the call. Defaults to empty so unit tests that don't care
   /// about the agent identifier can stay terse.
@@ -312,7 +311,6 @@ public:
   /// Output caps and completion observations finish before the lock is released.
   /// Unknown names return `not_found` without publishing hooks. Callers retain
   /// the context and its borrowed services until dispatch completes.
-  /// See docs/design-docs/tool-runtime.md for ordering and failure contracts.
   [[nodiscard]] async::Awaitable<core::Result<Output>>
   dispatch(std::string_view name, std::string_view input_json, DispatchContext& ctx) const;
 

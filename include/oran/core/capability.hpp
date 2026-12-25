@@ -6,10 +6,8 @@
 //
 // Stable string spelling and its inverse come from `core::enum_name(c)` /
 // `core::parse_enum<Capability>(text)` in `enum_names.hpp`. The set of all
-// enumerators is `core::enum_values<Capability>()`. The enum text matches the
-// design doc verbatim (`docs/design-docs/tool-runtime.md`); breaking that
-// mapping in a future change is a rule violation under
-// `docs/rules/docs-in-sync.md`.
+// enumerators is `core::enum_values<Capability>()`. Backticked `Capability::`
+// references in docs are verified against this enum by `scripts/check-docs-sync.sh`.
 
 #pragma once
 

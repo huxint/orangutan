@@ -110,13 +110,13 @@ TEST_CASE("SessionRepository::migrate applies the sessions schema once", "[unit]
     auto first = co_await repo.migrate();
     REQUIRE(first.has_value());
     REQUIRE(first->previous_version == 0);
-    REQUIRE(first->current_version == 2);
-    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1, 2});
+    REQUIRE(first->current_version == 1);
+    REQUIRE(first->applied_versions == std::vector<std::int64_t>{1});
 
     auto second = co_await repo.migrate();
     REQUIRE(second.has_value());
-    REQUIRE(second->previous_version == 2);
-    REQUIRE(second->current_version == 2);
+    REQUIRE(second->previous_version == 1);
+    REQUIRE(second->current_version == 1);
     REQUIRE(second->applied_versions.empty());
   });
 }
@@ -160,9 +160,6 @@ TEST_CASE("SessionRepository reopening preserves saved session data while append
       INSERT INTO session_messages VALUES
         ('s-kept', 'coder', 1, 'user', '{"text":"saved"}', '{"source":"archive"}', '2000-01-01T00:00:00Z');
       UPDATE sessions SET title = 'Saved session', metadata_json = '{"pinned":true}';
-      INSERT INTO session_skill_activations VALUES
-        ('s-kept', 'coder', 'release-note', 0, '2000-01-01T00:00:00Z', '2001-01-01T00:00:00Z'),
-        ('s-other', 'researcher', 'review-pr', 1, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
     )sql");
     REQUIRE(seeded.has_value());
   }
@@ -172,8 +169,8 @@ TEST_CASE("SessionRepository reopening preserves saved session data while append
     storage::SessionRepository repo{pool};
     auto migrated = co_await repo.migrate();
     REQUIRE(migrated.has_value());
-    REQUIRE(migrated->previous_version == 2);
-    REQUIRE(migrated->current_version == 2);
+    REQUIRE(migrated->previous_version == 1);
+    REQUIRE(migrated->current_version == 1);
     REQUIRE(migrated->applied_versions.empty());
     const auto key = storage::SessionKey{.session_id = "s-kept", .agent_key = "coder"};
     auto suffix = std::vector<storage::SessionMessageInput>{
@@ -199,25 +196,6 @@ TEST_CASE("SessionRepository reopening preserves saved session data while append
     REQUIRE((*session)->created_at == "2000-01-01T00:00:00Z");
     REQUIRE((*session)->updated_at == appended->front().created_at);
     REQUIRE((*session)->message_count == 2);
-
-    auto reader = co_await pool.acquire_reader();
-    REQUIRE(reader.has_value());
-    auto skills = reader->connection().query("SELECT session_id, agent_key, skill_name, active, created_at, updated_at "
-                                             "FROM session_skill_activations ORDER BY session_id");
-    REQUIRE(skills.has_value());
-    REQUIRE(skills->rows.size() == 2);
-    REQUIRE(skills->rows[0].values == std::vector<storage::ColumnValue>{"s-kept",
-                                                                        "coder",
-                                                                        "release-note",
-                                                                        "0",
-                                                                        "2000-01-01T00:00:00Z",
-                                                                        "2001-01-01T00:00:00Z"});
-    REQUIRE(skills->rows[1].values == std::vector<storage::ColumnValue>{"s-other",
-                                                                        "researcher",
-                                                                        "review-pr",
-                                                                        "1",
-                                                                        "2000-01-01T00:00:00Z",
-                                                                        "2000-01-01T00:00:00Z"});
   });
 }
 
@@ -605,7 +583,6 @@ TEST_CASE("Session backup includes WAL rows and import preserves explicit identi
       REQUIRE(writer);
       auto seeded = writer->connection().execute(R"sql(
 UPDATE sessions SET title='Keep title',metadata_json='{"pinned":true,"oran_working_context":{"covered_sequence":1,"revision":1,"summary":"saved summary"}}';
-INSERT INTO session_skill_activations VALUES('original','coder','build',1,'created','updated');
 )sql");
       REQUIRE(seeded);
     }
@@ -643,12 +620,5 @@ INSERT INTO session_skill_activations VALUES('original','coder','build',1,'creat
     auto no_partial = co_await target.get_session(empty_destination);
     REQUIRE(no_partial);
     REQUIRE_FALSE(*no_partial);
-    auto reader = co_await target_pool.acquire_reader();
-    REQUIRE(reader);
-    auto skills = reader->connection().query("SELECT session_id,agent_key,skill_name FROM session_skill_activations");
-    REQUIRE(skills);
-    REQUIRE(skills->rows.size() == 1);
-    REQUIRE(skills->rows[0].values[0] == "restored");
-    REQUIRE(skills->rows[0].values[1] == "reviewer");
   });
 }

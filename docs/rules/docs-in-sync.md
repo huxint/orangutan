@@ -6,18 +6,17 @@ refactors and tests do not require unrelated documentation churn.
 
 | Change | Owner |
 | --- | --- |
-| Library, executable or dependency direction | Architecture and relevant design contract. |
-| Public behavior or effect boundary | Relevant design contract. |
-| Configuration or usage | Example configuration, state contract and README. |
-| Build, toolchain or CI | BUILD_SYSTEM, CICD and relevant rule. |
-| Work spanning commits or unresolved defect | Active plan or live debt. |
+| Library, executable or dependency direction | `docs/ARCHITECTURE.md` and `docs/STATUS.md`. |
+| Public behavior or effect boundary | Owning public header (`include/oran/`) and `docs/ARCHITECTURE.md` / `docs/STATUS.md`. |
+| Configuration or usage | `config.example.json` and `README.md`. |
+| Build, toolchain or CI | `docs/BUILD_SYSTEM.md`, `.github/workflows/ci.yml` and relevant rule. |
+| Open follow-ups spanning commits | `docs/ROADMAP.md`. |
 
-One current contract owns each fact. Keep indexes short. Delete replaced feature
-specifications, completed plans and review narratives after their lasting
-constraints have been absorbed. Git owns history.
+One current document owns each fact. Keep indexes short. Delete replaced code,
+completed plans and historical design narratives. Git owns history.
 
-`make ci` checks required documents, indexes, referenced scripts/headers, build
-inventory, package versions, test/bench parity, configuration shape and the hook
-and capability catalogues. It also checks dependency direction and public include
-hygiene. Review checks current behavior and link validity;
-structural checks cannot infer every semantic contract.
+`make ci` checks required documents, the rules index, referenced scripts/headers,
+build inventory, package versions, test/bench parity and `Capability::` references.
+It also checks dependency direction and public include hygiene. Review checks
+current behavior and link validity; structural checks cannot infer every semantic
+contract.

@@ -4395,7 +4395,7 @@ TEST_CASE("iui_ast parses all six Intelligent UI components with normalization a
                                              R"({"prompt":"Next steps","items":[
           {"label":"Run CI","kind":"send","value":"make ci","primary":true},
           {"label":"Draft","kind":"prefill","prompt":"Compare p95: "},
-          {"label":"Open Spec","kind":"open_file","path":"docs/design-docs/desktop-ui.md"},
+          {"label":"Open Spec","kind":"open_file","path":"docs/ARCHITECTURE.md"},
           {"label":"Copy Cmd","kind":"copy","text":"xmake test"},
           {"label":"Docs","kind":"open_url","url":"https://oran.dev"}
         ]})");
@@ -4409,7 +4409,7 @@ TEST_CASE("iui_ast parses all six Intelligent UI components with normalization a
     REQUIRE(act->items[1].kind == iui::ActionKind::prefill);
     REQUIRE(act->items[1].value == "Compare p95: ");
     REQUIRE(act->items[2].kind == iui::ActionKind::open_file);
-    REQUIRE(act->items[2].value == "docs/design-docs/desktop-ui.md");
+    REQUIRE(act->items[2].value == "docs/ARCHITECTURE.md");
     REQUIRE(act->items[3].kind == iui::ActionKind::copy);
     REQUIRE(act->items[3].value == "xmake test");
     REQUIRE(act->items[4].kind == iui::ActionKind::open_url);
@@ -4704,7 +4704,7 @@ TEST_CASE("iui_layout produces valid geometry, tooltips, actions, and responsive
 
     const iui::IuiBlock acts_blk = iui::parse_iui("ui:actions",
                                                   R"({"prompt":"Actions","items":[
-          {"label":"Open Desktop Spec","kind":"open_file","value":"docs/design-docs/desktop-ui.md","primary":true},
+          {"label":"Open Architecture","kind":"open_file","value":"docs/ARCHITECTURE.md","primary":true},
           {"label":"Run Full Validation","kind":"send","value":"make ci"},
           {"label":"Draft Benchmark Prompt","kind":"prefill","value":"Compare p95: "},
           {"label":"Copy Capture Command","kind":"copy","value":"orangutan-desktop --validate"},
@@ -5170,7 +5170,7 @@ TEST_CASE(
 
   SECTION("footnote hover preview populates jump_footnote::label and relative links emit iui_open_file") {
     const md::Document doc =
-        md::parse("Read [desktop-ui.md](docs/design-docs/desktop-ui.md#L12), [Makefile](Makefile), "
+        md::parse("Read [ARCHITECTURE.md](docs/ARCHITECTURE.md#L12), [Makefile](Makefile), "
                   "[escape](../secret.txt), and [site](https://oran.dev)[^1].\n\n"
                   "[^1]: Zero-overhead SDF pipeline validated across Light and Dark.\n");
 
@@ -5183,7 +5183,7 @@ TEST_CASE(
              a.label == "Zero-overhead SDF pipeline validated across Light and Dark.";
     }));
     REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
-      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "docs/design-docs/desktop-ui.md";
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "docs/ARCHITECTURE.md";
     }));
     REQUIRE(std::ranges::any_of(pblk.actions, [](const md::LaidAction& a) {
       return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "Makefile";

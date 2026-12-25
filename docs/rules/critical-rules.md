@@ -109,15 +109,12 @@ in RAII wrappers.
 ## C9. clang-tidy / clangd warnings are errors when checked
 
 The project requires clang-tidy findings to be treated as errors. Hosted CI does
-not run that gate yet; see [ROADMAP](../ROADMAP.md). When clang-tidy is run locally or
-in the future hosted job, any warning fails the check. Disabling a check at-site
-requires a comment with a justification.
+not run clang-tidy automatically; when run locally, any warning fails the check.
+Disabling a check at-site requires a comment with a justification.
 
-**Why:** treating warnings as advisory is how legacy projects accumulate them by the
-hundreds.
+**Why:** treating warnings as advisory lets them accumulate by the hundreds.
 
-**Enforcement:** planned hosted `xmake check clang.tidy` step; currently review
-plus local/editor analysis.
+**Enforcement:** review plus local/editor clang-tidy analysis.
 
 ## C10. External tool effects are permissioned; internal state is scoped
 
@@ -147,17 +144,15 @@ Functions returning `async::Awaitable<T>` must either:
 **Why:** SIGINT / shutdown must terminate promptly; orchestration cancellation must
 work; user "stop" buttons must respond.
 
-**Enforcement:** review checklist. A dedicated cancellation-latency bench is planned
-for the first scheduler/orchestration workload where latency has operational meaning.
+**Enforcement:** review checklist and async cancellation tests.
 
 ## C12. Every lib has a tests bucket AND a bench bucket
 
 If a library exists under `src/oran-<lib>/`, then `tests/<lib>/` and `bench/<lib>/`
-exist with at least one file each (an empty `placeholder.cpp` is acceptable
-temporarily; an open issue is required to fill it).
+exist with at least one file each.
 
-**Why:** parity makes "is this covered?" mechanical. The bench bucket prevents the
-"we'll add benches later" pattern that legacy never executed on.
+**Why:** parity makes "is this covered?" mechanical and prevents deferring
+benchmarks indefinitely.
 
 **Enforcement:** `scripts/check-docs-sync.sh` checks source buckets in `make ci`;
 `scripts/check-lib-parity.sh` checks the target inventory. Review verifies that
@@ -177,9 +172,9 @@ rationale, not a second changelog.
 
 ## C14. PRs ≤ 600 lines / 6 files when possible
 
-Larger changes need an execution plan first. The numbers are guidelines, not hard
-caps, but they're enforced in CI as warnings; explicit override required for
-exceptions.
+Break larger changes into focused slices or align on the design first. The
+numbers are guidelines, not hard caps, and explicit overrides are acceptable
+when justified.
 
 **Why:** review fidelity drops sharply past these sizes. Plans first, code second.
 
@@ -199,7 +194,8 @@ versions against `libraries.md` as part of `make ci`.
 ## C17. Language standard is C++26; modern facilities preferred
 
 The project compiles as **C++26** under **GCC 16.1**. `set_languages("c++26")` is
-the contract in `xmake.lua`; lowering it requires an exec plan and a rule edit.
+the contract in `xmake.lua`; lowering it requires an explicit architectural
+rationale and a rule edit.
 
 Concretely:
 
@@ -259,9 +255,8 @@ Concretely:
   Code should read as **simple, efficient, elegant, modern C++** — see
   [`code-style.md` "C++ Over C Idioms"](code-style.md).
 
-**Why:** the rewrite exists specifically because the legacy project's older standard
-left it stuck with hand-rolled equivalents of `std::expected` and friends. We use
-what the toolchain ships.
+**Why:** relying on what the C++26 toolchain ships avoids maintaining hand-rolled
+equivalents of `std::expected`, spans, formatting, and reflection.
 
 **Enforcement:** `xmake.lua` pins `c++26`; the shared `oran.build` rule enables
 reflection. Source review enforces the facility choices and the `<iostream>`
@@ -270,16 +265,14 @@ restriction.
 ## C18. Static analysis is on the menu, not the autopilot
 
 GCC 16.1's `-fanalyzer` is wired into the build via `xmake f --analyze=y`. The
-analyzer is **opt-in** because it triples compile time on heavy TUs. Hosted
-analyzer coverage is not active yet; see [ROADMAP](../ROADMAP.md). Any inline
+analyzer is **opt-in** because it triples compile time on heavy TUs. Any inline
 suppression requires an explaining comment.
 
-**Why:** legacy `orangutan/` accumulated null-deref / use-after-free shapes the
-analyzer would have caught; the build wiring exists so the missing hosted gate
-can be activated without redesigning the toolchain.
+**Why:** static analysis catches null-dereference and use-after-free bugs that
+unit tests can miss, while keeping default builds fast.
 
-**Enforcement:** `xmake f --analyze=y && xmake` locally and in the planned
-nightly job. Suppressions without an explaining comment fail review.
+**Enforcement:** `xmake f --analyze=y && xmake` locally. Suppressions without an
+explaining comment fail review.
 
 ## C16. Docs match reality — The Prime Directive
 

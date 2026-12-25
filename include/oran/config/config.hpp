@@ -165,16 +165,12 @@ enum class PermissionVerdict : std::uint8_t {
 /// at load time so the materializer does not have to revalidate.
 /// `input_pattern`, when set, is a re2 source pattern string. The loader
 /// pre-validates the regex (compiles + discards) so syntactically invalid
-/// patterns fail at config load with the offending JSON path, mirroring the
-/// criterion 4 "invalid patterns at load time are reported" guarantee in
-/// `docs/design-docs/permissions-and-hooks.md`. Bootstrap recompiles
-/// the same pattern via `permission::InputPattern` when it assembles the
-/// runtime `Rule`s. `replay_max` and `approval_ttl_seconds` carry the
-/// per-rule approval-window policy (`docs/design-docs/permissions-and-hooks.md`
-/// "Approval Signing": `replay_max=8`, `approval_ttl=3600s`). They are
-/// optional at the config layer — when unset, the materializer keeps the
-/// `permission::Rule` struct defaults, so an operator who omits the
-/// fields gets the design-doc baseline.
+/// patterns fail at config load with the offending JSON path. Bootstrap
+/// recompiles the same pattern via `permission::InputPattern` when it assembles
+/// the runtime `Rule`s. `replay_max` and `approval_ttl_seconds` carry the
+/// per-rule approval-window policy (defaults: `replay_max=8`,
+/// `approval_ttl=3600s`). When unset, the materializer retains the
+/// `permission::Rule` struct defaults.
 struct PermissionRuleConfig {
   PermissionVerdict verdict{PermissionVerdict::deny};
   std::string tool_pattern;

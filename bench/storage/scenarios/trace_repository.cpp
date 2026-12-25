@@ -1,8 +1,7 @@
 // bench/storage/scenarios/trace_repository.cpp
 //
 // A-vs-B comparison: raw Pool + StatementCache SQL vs. TraceRepository for
-// inserting one batch of trace_turns rows. Spec 0018 calls out this insert as
-// the per-turn observability cost, so keep the benchmark narrow and stable.
+// inserting one batch of trace_turns rows.
 
 #include <nanobench.h>
 
@@ -35,12 +34,12 @@ INSERT INTO trace_turns(
   turn_id, parent_turn_id, session_id, agent_key, origin, route_profile,
   route_model, started_at_ns, finished_at_ns, stop_reason, iteration_count,
   prompt_prefix_hash, prompt_prefix_bytes, active_catalog_hash,
-  deferred_catalog_hash, cache_creation_tokens, cache_read_tokens,
+  cache_creation_tokens, cache_read_tokens,
   input_tokens, output_tokens, cost_estimate_usd, cancellation_phase,
   context_json, schema_version
 )
 VALUES (?, NULL, ?, ?, 'cli', 'fake-main', 'fake-model', ?, ?, 'end_turn', 1,
-  ?, 1024, ?, 0, 2, 3, 1500, 200, 0.012, NULL, X'7b7d', 1)
+  ?, 1024, ?, 2, 3, 1500, 200, 0.012, NULL, X'7b7d', 1)
 )sql";
 
 std::string make_temp_path(std::string_view tag) {
