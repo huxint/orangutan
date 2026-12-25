@@ -22,6 +22,66 @@ constexpr std::uint64_t kPaletteCardWId = widget_id("palette.card_w");
 constexpr std::uint64_t kPaletteTopYId = widget_id("palette.top_y");
 constexpr std::uint64_t kPaletteScrollId = widget_id("palette.scroll");
 
+class ScopedSuppressOverlayInput {
+public:
+  explicit ScopedSuppressOverlayInput(UiCtx& ctx) noexcept
+      : ctx_{ctx}, saved_hits_{ctx.hits.size()}, saved_context_menus_{ctx.context_menus.size()},
+        saved_scroll_regions_{ctx.scroll_regions.size()}, saved_input_blocked_{ctx.input_blocked},
+        saved_wheel_consumed_{ctx.wheel_consumed}, saved_cursor_{ctx.desired_cursor},
+        saved_tooltip_{std::move(ctx.pending_tooltip)}, saved_ime_rect_{ctx.active_ime_rect} {
+    ctx_.input_blocked = true;
+  }
+
+  ScopedSuppressOverlayInput(const ScopedSuppressOverlayInput&) = delete;
+  ScopedSuppressOverlayInput& operator=(const ScopedSuppressOverlayInput&) = delete;
+
+  ~ScopedSuppressOverlayInput() noexcept {
+    if (ctx_.hits.size() > saved_hits_) {
+      ctx_.hits.resize(saved_hits_);
+    }
+    if (ctx_.context_menus.size() > saved_context_menus_) {
+      ctx_.context_menus.resize(saved_context_menus_);
+    }
+    if (ctx_.scroll_regions.size() > saved_scroll_regions_) {
+      ctx_.scroll_regions.resize(saved_scroll_regions_);
+    }
+    ctx_.input_blocked = saved_input_blocked_;
+    ctx_.wheel_consumed = saved_wheel_consumed_;
+    ctx_.desired_cursor = saved_cursor_;
+    ctx_.pending_tooltip = std::move(saved_tooltip_);
+    ctx_.active_ime_rect = saved_ime_rect_;
+  }
+
+private:
+  UiCtx& ctx_;
+  std::size_t saved_hits_;
+  std::size_t saved_context_menus_;
+  std::size_t saved_scroll_regions_;
+  bool saved_input_blocked_;
+  bool saved_wheel_consumed_;
+  CursorKind saved_cursor_;
+  std::optional<TooltipRequest> saved_tooltip_;
+  std::optional<Rect> saved_ime_rect_;
+};
+
+[[nodiscard]] int score_candidate(std::string_view title,
+                                  std::string_view subtitle,
+                                  std::string_view category,
+                                  std::string_view extra_match,
+                                  std::string_view query) noexcept {
+  if (query.empty()) {
+    return 0;
+  }
+  const int s_title = palette_fuzzy_score(title, query);
+  const int s_sub = palette_fuzzy_score(subtitle, query);
+  const int s_cat = palette_fuzzy_score(category, query);
+  const int s_extra = extra_match.empty() ? -1 : palette_fuzzy_score(extra_match, query);
+  return std::max({s_title >= 0 ? s_title + 300 : -1,
+                   s_sub >= 0 ? s_sub + 100 : -1,
+                   s_cat >= 0 ? s_cat : -1,
+                   s_extra >= 0 ? s_extra - 50 : -1});
+}
+
 [[nodiscard]] std::string_view compact_conv_title(const ConversationSummary& conv) noexcept {
   if (conv.kind == ConversationKind::employee_dm) {
     constexpr std::string_view kSep = " \xC2\xB7 ";
@@ -78,18 +138,7 @@ std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap,
   scored.reserve(32U + snap.conversations.size() + snap.coding_threads.size());
 
   auto push_if_match = [&scored, query](PaletteEntry entry, std::string_view extra_match = {}) {
-    if (query.empty()) {
-      scored.push_back(ScoredEntry{.entry = std::move(entry), .score = 0});
-      return;
-    }
-    const int s_title = palette_fuzzy_score(entry.title, query);
-    const int s_sub = palette_fuzzy_score(entry.subtitle, query);
-    const int s_cat = palette_fuzzy_score(entry.category, query);
-    const int s_extra = extra_match.empty() ? -1 : palette_fuzzy_score(extra_match, query);
-    const int best = std::max({s_title >= 0 ? s_title + 300 : -1,
-                               s_sub >= 0 ? s_sub + 100 : -1,
-                               s_cat >= 0 ? s_cat : -1,
-                               s_extra >= 0 ? s_extra - 50 : -1});
+    const int best = score_candidate(entry.title, entry.subtitle, entry.category, extra_match, query);
     if (best >= 0) {
       scored.push_back(ScoredEntry{.entry = std::move(entry), .score = best});
     }
@@ -237,61 +286,149 @@ std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap,
   }
 
   const std::size_t max_files = query.empty() ? 5U : 12U;
-  std::size_t files_added = 0U;
-  for (const WorkspaceFileEntry& file : snap.workspace_files) {
-    if (file.is_dir) {
-      continue;
-    }
-    const std::size_t prev_n = scored.size();
-    push_if_match(
-        PaletteEntry{
-            .id = "file." + file.rel_path,
-            .category = "File",
-            .title = file.name,
-            .subtitle = file.rel_path,
-            .icon = IconKind::file_code,
-            .companion = std::nullopt,
-            .action =
-                [cb = cbs.on_open_file, rel = file.rel_path]() {
-                  if (cb) {
-                    cb(rel);
-                  }
-                },
-        },
-        file.rel_path);
-    if (scored.size() > prev_n) {
-      ++files_added;
-      if (files_added >= max_files) {
-        break;
+  if (query.empty()) {
+    std::size_t default_files = 0U;
+    for (const WorkspaceFileEntry& file : snap.workspace_files) {
+      if (file.is_dir) {
+        continue;
       }
+      const std::string entry_id = "file." + file.rel_path;
+      const bool is_recent = std::ranges::contains(recent_ids, entry_id);
+      if (default_files >= max_files && !is_recent) {
+        continue;
+      }
+      if (!is_recent) {
+        ++default_files;
+      }
+      scored.push_back(ScoredEntry{
+          .entry =
+              PaletteEntry{
+                  .id = entry_id,
+                  .category = "File",
+                  .title = file.name,
+                  .subtitle = file.rel_path,
+                  .icon = IconKind::file_code,
+                  .companion = std::nullopt,
+                  .action =
+                      [cb = cbs.on_open_file, rel = file.rel_path]() {
+                        if (cb) {
+                          cb(rel);
+                        }
+                      },
+              },
+          .score = 0,
+      });
+    }
+  } else {
+    struct RankedFile {
+      const WorkspaceFileEntry* file;
+      int score;
+    };
+    std::vector<RankedFile> ranked_files;
+    ranked_files.reserve(std::min<std::size_t>(snap.workspace_files.size(), 64U));
+    for (const WorkspaceFileEntry& file : snap.workspace_files) {
+      if (file.is_dir) {
+        continue;
+      }
+      const int score = score_candidate(file.name, file.rel_path, "File", file.rel_path, query);
+      if (score >= 0) {
+        ranked_files.push_back(RankedFile{.file = &file, .score = score});
+      }
+    }
+    std::ranges::stable_sort(ranked_files,
+                             [](const RankedFile& a, const RankedFile& b) noexcept { return a.score > b.score; });
+    const std::size_t keep = std::min(max_files, ranked_files.size());
+    for (std::size_t i = 0U; i < keep; ++i) {
+      const WorkspaceFileEntry& file = *ranked_files[i].file;
+      scored.push_back(ScoredEntry{
+          .entry =
+              PaletteEntry{
+                  .id = "file." + file.rel_path,
+                  .category = "File",
+                  .title = file.name,
+                  .subtitle = file.rel_path,
+                  .icon = IconKind::file_code,
+                  .companion = std::nullopt,
+                  .action =
+                      [cb = cbs.on_open_file, rel = file.rel_path]() {
+                        if (cb) {
+                          cb(rel);
+                        }
+                      },
+              },
+          .score = ranked_files[i].score,
+      });
     }
   }
 
   const std::size_t max_notes = query.empty() ? 3U : 10U;
-  std::size_t notes_added = 0U;
-  for (const MemoryNoteView& note : snap.notes) {
-    const std::size_t prev_n = scored.size();
-    push_if_match(
-        PaletteEntry{
-            .id = "note." + note.id,
-            .category = "Memory",
-            .title = note.title,
-            .subtitle = note.scope == "shared" ? "Shared" : "Personal",
-            .icon = IconKind::memory,
-            .companion = std::nullopt,
-            .action =
-                [cb = cbs.on_open_memory_note, nid = note.id]() {
-                  if (cb) {
-                    cb(nid);
-                  }
-                },
-        },
-        note.body);
-    if (scored.size() > prev_n) {
-      ++notes_added;
-      if (notes_added >= max_notes) {
-        break;
+  if (query.empty()) {
+    std::size_t default_notes = 0U;
+    for (const MemoryNoteView& note : snap.notes) {
+      const std::string entry_id = "note." + note.id;
+      const bool is_recent = std::ranges::contains(recent_ids, entry_id);
+      if (default_notes >= max_notes && !is_recent) {
+        continue;
       }
+      if (!is_recent) {
+        ++default_notes;
+      }
+      scored.push_back(ScoredEntry{
+          .entry =
+              PaletteEntry{
+                  .id = entry_id,
+                  .category = "Memory",
+                  .title = note.title,
+                  .subtitle = note.scope == "shared" ? "Shared" : "Personal",
+                  .icon = IconKind::memory,
+                  .companion = std::nullopt,
+                  .action =
+                      [cb = cbs.on_open_memory_note, nid = note.id]() {
+                        if (cb) {
+                          cb(nid);
+                        }
+                      },
+              },
+          .score = 0,
+      });
+    }
+  } else {
+    struct RankedNote {
+      const MemoryNoteView* note;
+      int score;
+    };
+    std::vector<RankedNote> ranked_notes;
+    ranked_notes.reserve(std::min<std::size_t>(snap.notes.size(), 32U));
+    for (const MemoryNoteView& note : snap.notes) {
+      const std::string_view sub = note.scope == "shared" ? "Shared" : "Personal";
+      const int score = score_candidate(note.title, sub, "Memory", note.body, query);
+      if (score >= 0) {
+        ranked_notes.push_back(RankedNote{.note = &note, .score = score});
+      }
+    }
+    std::ranges::stable_sort(ranked_notes,
+                             [](const RankedNote& a, const RankedNote& b) noexcept { return a.score > b.score; });
+    const std::size_t keep = std::min(max_notes, ranked_notes.size());
+    for (std::size_t i = 0U; i < keep; ++i) {
+      const MemoryNoteView& note = *ranked_notes[i].note;
+      scored.push_back(ScoredEntry{
+          .entry =
+              PaletteEntry{
+                  .id = "note." + note.id,
+                  .category = "Memory",
+                  .title = note.title,
+                  .subtitle = note.scope == "shared" ? "Shared" : "Personal",
+                  .icon = IconKind::memory,
+                  .companion = std::nullopt,
+                  .action =
+                      [cb = cbs.on_open_memory_note, nid = note.id]() {
+                        if (cb) {
+                          cb(nid);
+                        }
+                      },
+              },
+          .score = ranked_notes[i].score,
+      });
     }
   }
 
@@ -317,17 +454,12 @@ std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap,
   }
 
   if (!query.empty()) {
-    std::ranges::stable_sort(scored, [](const ScoredEntry& a, const ScoredEntry& b) noexcept {
-      return a.score > b.score;
-    });
+    std::ranges::stable_sort(scored,
+                             [](const ScoredEntry& a, const ScoredEntry& b) noexcept { return a.score > b.score; });
   } else if (!recent_ids.empty()) {
     auto recency_rank = [&recent_ids](const std::string& id) noexcept -> std::size_t {
-      for (std::size_t i = 0U; i < recent_ids.size(); ++i) {
-        if (recent_ids[i] == id) {
-          return i;
-        }
-      }
-      return recent_ids.size();
+      const auto it = std::ranges::find(recent_ids, id);
+      return it != recent_ids.end() ? static_cast<std::size_t>(it - recent_ids.begin()) : recent_ids.size();
     };
     std::ranges::stable_sort(scored, [&recency_rank](const ScoredEntry& a, const ScoredEntry& b) noexcept {
       return recency_rank(a.entry.id) < recency_rank(b.entry.id);
@@ -346,10 +478,22 @@ void render_command_palette(UiCtx& ctx,
                             const AgentSnapshot& snap,
                             CommandPaletteState& state,
                             const CommandPaletteCallbacks& cbs) {
-  const float palette_t =
-      std::clamp(ctx.spring(kPaletteOpenId, state.open ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
+  const float palette_t = std::clamp(ctx.spring(kPaletteOpenId, state.open ? 1.0F : 0.0F, kSpringCrisp), 0.0F, 1.0F);
   if (!state.open && palette_t <= 0.005F) {
+    state.was_open = false;
+    state.last_mouse_x = -1.0F;
+    state.last_mouse_y = -1.0F;
+    state.cache_valid = false;
+    state.cached_entries.clear();
     return;
+  }
+
+  std::optional<ScopedSuppressOverlayInput> suppress_input;
+  if (!state.open) {
+    state.was_open = false;
+    state.last_mouse_x = -1.0F;
+    state.last_mouse_y = -1.0F;
+    suppress_input.emplace(ctx);
   }
 
   const Theme& th = ctx.theme;
@@ -357,7 +501,9 @@ void render_command_palette(UiCtx& ctx,
 
   ctx.dl.rect(full_win, 0.0F, Color{0.0F, 0.0F, 0.0F, (th.dark ? 0.42F : 0.22F) * palette_t});
   if (state.open) {
+    ctx.scroll_regions.clear();
     ctx.add_hit(full_win, cbs.on_close, CursorKind::arrow);
+    ctx.add_context_menu(full_win, []() { return std::vector<ContextMenuItem>{}; });
   }
 
   const std::string query = trim_copy(state.editor.text());
@@ -370,7 +516,20 @@ void render_command_palette(UiCtx& ctx,
     }
   }
 
-  std::vector<PaletteEntry> entries = build_palette_entries(snap, query, cbs, state.recent_ids);
+  const bool cache_hit = state.cache_valid && snap.revision != 0ULL && state.cached_revision == snap.revision &&
+                         state.cached_query == query && state.cached_dark_mode == cbs.dark_mode &&
+                         state.cached_settings_page == cbs.active_settings_page &&
+                         state.cached_recent_ids == state.recent_ids;
+  if (!cache_hit) {
+    state.cached_entries = build_palette_entries(snap, query, cbs, state.recent_ids);
+    state.cached_revision = snap.revision;
+    state.cached_query = query;
+    state.cached_dark_mode = cbs.dark_mode;
+    state.cached_settings_page = cbs.active_settings_page;
+    state.cached_recent_ids = state.recent_ids;
+    state.cache_valid = (snap.revision != 0ULL);
+  }
+  const std::vector<PaletteEntry>& entries = state.cached_entries;
   const int count = static_cast<int>(entries.size());
   state.selected_idx = count > 0 ? std::clamp(state.selected_idx, 0, count - 1) : 0;
 
@@ -455,10 +614,17 @@ void render_command_palette(UiCtx& ctx,
   }
   state.scroll.step(ctx.dt_sec);
 
-  const bool mouse_moved =
-      std::abs(ctx.mouse_x - state.last_mouse_x) > 0.5F || std::abs(ctx.mouse_y - state.last_mouse_y) > 0.5F;
-  state.last_mouse_x = ctx.mouse_x;
-  state.last_mouse_y = ctx.mouse_y;
+  bool mouse_moved = false;
+  if (state.open) {
+    if (!state.was_open) {
+      state.was_open = true;
+    } else if (state.last_mouse_x >= 0.0F && state.last_mouse_y >= 0.0F) {
+      mouse_moved =
+          std::abs(ctx.mouse_x - state.last_mouse_x) > 0.5F || std::abs(ctx.mouse_y - state.last_mouse_y) > 0.5F;
+    }
+    state.last_mouse_x = ctx.mouse_x;
+    state.last_mouse_y = ctx.mouse_y;
+  }
 
   ctx.push_clip(list_vp);
   if (count == 0) {
@@ -476,7 +642,10 @@ void render_command_palette(UiCtx& ctx,
     const float row_w = std::max(40.0F, list_vp.w - kRowInset - row_right_pad);
     const float target_sel_y = static_cast<float>(state.selected_idx) * (kRowH + kRowGap);
     const float anim_sel_y = ctx.spring(kPaletteSelYId, target_sel_y, kSpringSnappy);
-    const Rect sel_rect{list_vp.x + kRowInset, list_vp.y + kListPadY - state.scroll.scroll_y + anim_sel_y, row_w, kRowH};
+    const Rect sel_rect{list_vp.x + kRowInset,
+                        list_vp.y + kListPadY - state.scroll.scroll_y + anim_sel_y,
+                        row_w,
+                        kRowH};
     ctx.dl.rect(sel_rect, kRowRadius, th.accent.with_alpha(th.dark ? 0.16F : 0.10F));
 
     for (int i = 0; i < count; ++i) {
@@ -484,7 +653,7 @@ void render_command_palette(UiCtx& ctx,
       if (ry + kRowH < list_vp.y - 4.0F || ry > list_vp.y + list_vp.h + 4.0F) {
         continue;
       }
-      PaletteEntry& entry = entries[static_cast<std::size_t>(i)];
+      const PaletteEntry& entry = entries[static_cast<std::size_t>(i)];
       const Rect row{list_vp.x + kRowInset, ry, row_w, kRowH};
       const bool selected = (i == state.selected_idx);
       const bool hovered = state.open && ctx.is_hovered(row);
@@ -497,7 +666,13 @@ void render_command_palette(UiCtx& ctx,
       const float icon_cx = row.x + 19.0F;
       const float icon_cy = row.center_y();
       if (entry.companion.has_value() && entry.category != "Thread") {
-        draw_avatar_companion(ctx, icon_cx, icon_cy, 22.0F, *entry.companion, CompanionMood::idle, cbs.animate_companions);
+        draw_avatar_companion(ctx,
+                              icon_cx,
+                              icon_cy,
+                              22.0F,
+                              *entry.companion,
+                              CompanionMood::idle,
+                              cbs.animate_companions);
       } else {
         ctx.dl.icon(entry.icon, icon_cx, icon_cy, 15.0F, selected ? th.accent : th.subtext);
       }
@@ -506,14 +681,15 @@ void render_command_palette(UiCtx& ctx,
       const float cat_w = ctx.atlas.measure_text(entry.category, type::meta, FontStyle::medium) + 12.0F;
       const Rect cat_pill{right_edge - cat_w, row.center_y() - 9.5F, cat_w, 19.0F};
       ctx.dl.rect(cat_pill, 5.5F, selected ? th.surface : th.fill(1.0F));
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     cat_pill.x + 6.0F,
-                                     cat_pill.y,
-                                     cat_pill.h,
-                                     entry.category,
-                                     type::meta,
-                                     selected ? th.accent : th.muted,
-                                     FontStyle::medium);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           cat_pill.x + 6.0F,
+                           cat_pill.y,
+                           cat_pill.h,
+                           entry.category,
+                           type::meta,
+                           selected ? th.accent : th.muted,
+                           FontStyle::medium);
       right_edge = cat_pill.x - 8.0F;
 
       const float title_x = row.x + 38.0F;
@@ -526,39 +702,42 @@ void render_command_palette(UiCtx& ctx,
         const float max_sub_w = std::min(190.0F, total_text_w * 0.46F);
         const float nat_sub_w = ctx.atlas.measure_text(entry.subtitle, type::meta, sub_style);
         sub_w = std::min(nat_sub_w, max_sub_w);
-        draw_text_centered_y(ctx.dl, ctx.atlas,
-                                       right_edge - sub_w,
-                                       row.y,
-                                       row.h,
-                                       entry.subtitle,
-                                       type::meta,
-                                       th.muted,
-                                       sub_style,
-                                       sub_w,
-                                       true);
+        draw_text_centered_y(ctx.dl,
+                             ctx.atlas,
+                             right_edge - sub_w,
+                             row.y,
+                             row.h,
+                             entry.subtitle,
+                             type::meta,
+                             th.muted,
+                             sub_style,
+                             sub_w,
+                             true);
       }
 
       const float title_max_w = std::max(40.0F, total_text_w - (sub_w > 0.0F ? (sub_w + 12.0F) : 0.0F));
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     title_x,
-                                     row.y,
-                                     row.h,
-                                     entry.title,
-                                     type::ui,
-                                     selected ? th.selected_text : th.text,
-                                     selected ? FontStyle::semibold : FontStyle::medium,
-                                     title_max_w,
-                                     true);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           title_x,
+                           row.y,
+                           row.h,
+                           entry.title,
+                           type::ui,
+                           selected ? th.selected_text : th.text,
+                           selected ? FontStyle::semibold : FontStyle::medium,
+                           title_max_w,
+                           true);
 
       if (state.open) {
         ctx.add_hit(
             row,
-            [&state, eid = entry.id, on_close = cbs.on_close, act = std::move(entry.action)]() {
+            [&state, eid = entry.id, on_close = cbs.on_close, act = entry.action]() {
               std::erase(state.recent_ids, eid);
               state.recent_ids.insert(state.recent_ids.begin(), eid);
               if (state.recent_ids.size() > 6U) {
                 state.recent_ids.resize(6U);
               }
+              state.cache_valid = false;
               if (on_close) {
                 on_close();
               }
@@ -580,27 +759,28 @@ void render_command_palette(UiCtx& ctx,
   // Quiet tonal footer strip (no hard divider line)
   const Rect footer{card.x + 1.0F, list_vp.y + list_vp.h, card.w - 2.0F, kFooterH - 1.0F};
   ctx.dl.rect_radii(footer, 0.0F, 0.0F, kCardRadius - 1.0F, kCardRadius - 1.0F, th.fill(0.75F));
-  const std::string_view hint_lbl =
-      footer.w >= 380.0F ? std::string_view{"↑↓ Navigate · Enter Open · Esc Close"}
-                         : std::string_view{"↑↓ · Enter · Esc"};
-  draw_text_centered_y(ctx.dl, ctx.atlas,
-                                 footer.x + 14.0F,
-                                 footer.y,
-                                 footer.h,
-                                 hint_lbl,
-                                 type::meta,
-                                 th.muted,
-                                 FontStyle::regular);
+  const std::string_view hint_lbl = footer.w >= 380.0F ? std::string_view{"↑↓ Navigate · Enter Open · Esc Close"}
+                                                       : std::string_view{"↑↓ · Enter · Esc"};
+  draw_text_centered_y(ctx.dl,
+                       ctx.atlas,
+                       footer.x + 14.0F,
+                       footer.y,
+                       footer.h,
+                       hint_lbl,
+                       type::meta,
+                       th.muted,
+                       FontStyle::regular);
   const std::string count_lbl = std::format("{} {}", count, count == 1 ? "result" : "results");
   const float count_w = ctx.atlas.measure_text(count_lbl, type::meta, FontStyle::mono);
-  draw_text_centered_y(ctx.dl, ctx.atlas,
-                                 footer.x + footer.w - 14.0F - count_w,
-                                 footer.y,
-                                 footer.h,
-                                 count_lbl,
-                                 type::meta,
-                                 th.muted,
-                                 FontStyle::mono);
+  draw_text_centered_y(ctx.dl,
+                       ctx.atlas,
+                       footer.x + footer.w - 14.0F - count_w,
+                       footer.y,
+                       footer.h,
+                       count_lbl,
+                       type::meta,
+                       th.muted,
+                       FontStyle::mono);
 
   ctx.dl.set_opacity(prev_op);
 }

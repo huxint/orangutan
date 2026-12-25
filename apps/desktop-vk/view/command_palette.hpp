@@ -39,7 +39,16 @@ struct CommandPaletteState {
   std::uint64_t prev_focus_id{0ULL};
   float last_mouse_x{-1.0F};
   float last_mouse_y{-1.0F};
+  bool was_open{false};
   std::vector<std::string> recent_ids{};
+
+  bool cache_valid{false};
+  std::uint64_t cached_revision{0ULL};
+  std::string cached_query{};
+  bool cached_dark_mode{false};
+  SettingsPage cached_settings_page{SettingsPage::appearance};
+  std::vector<std::string> cached_recent_ids{};
+  std::vector<PaletteEntry> cached_entries{};
 };
 
 /// Actions wired from the shell into the Command Palette.
@@ -65,11 +74,10 @@ struct CommandPaletteCallbacks {
 [[nodiscard]] int palette_fuzzy_score(std::string_view text, std::string_view query) noexcept;
 
 /// Build ranked Command Palette entries across views, actions, conversations, threads, files, and settings.
-[[nodiscard]] std::vector<PaletteEntry>
-build_palette_entries(const AgentSnapshot& snap,
-                      std::string_view query,
-                      const CommandPaletteCallbacks& cbs,
-                      const std::vector<std::string>& recent_ids = {});
+[[nodiscard]] std::vector<PaletteEntry> build_palette_entries(const AgentSnapshot& snap,
+                                                              std::string_view query,
+                                                              const CommandPaletteCallbacks& cbs,
+                                                              const std::vector<std::string>& recent_ids = {});
 
 /// Render the borderless floating Command Palette modal (`Ctrl+K`).
 void render_command_palette(UiCtx& ctx,

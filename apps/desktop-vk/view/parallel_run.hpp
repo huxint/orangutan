@@ -1,16 +1,18 @@
 #pragma once
 
-#include <span>
 #include <string>
 #include <unordered_map>
 
 #include "model/intents.hpp"
 #include "model/types.hpp"
-#include "text/font_atlas.hpp"
-#include "ui/primitives.hpp"
-#include "ui/widgets.hpp"
+#include "ui/geometry.hpp"
+#include "view/trace_tree.hpp"
 
 namespace orangutan::vkui {
+
+class FontAtlas;
+class MotionStore;
+struct UiCtx;
 
 /// Persistent per-card animation and expand/collapse state for an inline parallel run tree.
 struct ParallelRunUiState {
@@ -22,6 +24,9 @@ struct ParallelRunUiState {
 
 /// Advances an active Replay clock before layout measurement so measure and render agree pixel-for-pixel.
 void step_parallel_run_ui(ParallelRunUiState& state, const ParallelRunView& run, float dt_sec) noexcept;
+
+/// Removes branch expand/toggle entries that no longer correspond to any branch in `run`.
+void prune_parallel_run_ui_state(ParallelRunUiState& state, const ParallelRunView& run);
 
 /// Measures the exact logical height of a nested parallel run card at the given logical width.
 [[nodiscard]] float measure_parallel_run_card(FontAtlas& atlas,
@@ -37,13 +42,5 @@ float render_parallel_run_card(UiCtx& ctx,
                                ParallelRunUiState& ui_state,
                                Rect area,
                                bool animate = true);
-
-/// Renders a collapsible rounded-elbow execution trace tree for Tasks and returns its consumed height.
-float render_trace_steps_tree(UiCtx& ctx,
-                              Rect area,
-                              std::span<const ParallelRunStep> steps,
-                              float elapsed_sec,
-                              CodingThreadStatus status,
-                              bool& expanded);
 
 }  // namespace orangutan::vkui

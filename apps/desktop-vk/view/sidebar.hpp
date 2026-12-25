@@ -28,8 +28,6 @@ struct SidebarState {
   TextEditor rename_editor{true};
   bool search_open{false};
   bool creating_channel{false};
-  bool channels_expanded{true};
-  std::array<bool, 6> new_channel_members{true, true, false, true, false, false};
   std::string renaming_conv_id{};
   std::array<float, kMascotShapeCount> pet_bounces{};
   bool account_menu_open{false};
@@ -62,7 +60,7 @@ struct SidebarCallbacks {
 /// Return the active TextEditor owned by SidebarState matching focus_id, or nullptr.
 [[nodiscard]] TextEditor* active_editor(SidebarState& state, std::uint64_t focus_id) noexcept;
 
-/// Render the unified Grove/Eta-inspired left sidebar: brand header, lead companion card, labeled nav,
+/// Render the unified left sidebar: brand header, lead companion card, labeled nav,
 /// conversations list with companion clusters, and pinned settings/theme footer.
 void render_sidebar(UiCtx& ctx,
                     IntentQueue& intents,

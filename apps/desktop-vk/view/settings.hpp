@@ -6,17 +6,19 @@
 #include <string>
 #include <string_view>
 
-#include "doc/markdown_render.hpp"
 #include "model/intents.hpp"
 #include "model/prefs.hpp"
 #include "model/renderer_info.hpp"
 #include "model/settings_registry.hpp"
 #include "model/types.hpp"
-#include "ui/primitives.hpp"
 #include "ui/text_editor.hpp"
-#include "ui/widgets.hpp"
+#include "ui/ui_ctx.hpp"
 
 namespace orangutan::vkui {
+
+namespace md {
+class MarkdownCache;
+}  // namespace md
 
 inline constexpr std::uint64_t kSettingsSearchFocusId = widget_id("settings.search");
 
@@ -30,6 +32,12 @@ struct SettingsSheetState {
   float highlight_timer{0.0F};
   bool model_dropdown_open{false};
   std::uint64_t last_seen_backup_seq{0U};
+
+  std::string last_search_query{};
+  bool pending_highlight_scroll{false};
+  std::string last_scrolled_highlight_id{};
+  std::string cached_diag_blob{};
+  std::uint64_t cached_diag_key{0ULL};
 };
 
 /// Host callbacks and live diagnostics passed into the Settings overlay sheet.
