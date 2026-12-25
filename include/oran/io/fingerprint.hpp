@@ -1,10 +1,8 @@
 // include/oran/io/fingerprint.hpp — cheap, byte-stable file identity.
 //
-// `FileFingerprint` is the lowest-cost identity primitive in `oran-io`:
-// size + ns-resolution mtime, plus a hook for an optional SHA-256 content
-// hash that a future slice will populate when callers opt in. Spec 0011
-// (file-view system) names this shape; the agent-loop ranges, change
-// detection, and `if_version` paths all consume it.
+// `FileFingerprint` pairs file size and nanosecond-resolution mtime with a
+// reserved optional SHA-256 field for opt-in content hashing. Range reads,
+// change detection, and version-token checks consume it.
 
 #pragma once
 
@@ -22,9 +20,8 @@ namespace orangutan::io {
 class ReadOnlyFile;
 
 /// Stable, byte-cheap file identity. `size_bytes` and `mtime_ns` are
-/// populated unconditionally; `sha256` is reserved for a future slice
-/// (`compute_file_fingerprint(path, ComputeFingerprintOptions{.compute_hash=true})`)
-/// and stays `nullopt` for now.
+/// populated unconditionally; `sha256` is reserved for opt-in content hashing
+/// and is currently always `std::nullopt`.
 struct FileFingerprint {
   std::uintmax_t size_bytes{0};
   std::uint64_t mtime_ns{0};

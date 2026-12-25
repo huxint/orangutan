@@ -3364,3 +3364,103 @@ TEST_CASE("ask publishes permission_ask_rendered and rejects when the operator v
     REQUIRE(metadata["permission_ask_decisions"][0]["reason"] == "operator_approved:false");
   });
 }
+
+TEST_CASE("Registry::dispatch completes safely if the tool is removed while suspended", "[unit][tool][registry]") {
+  test::run_async([](asio::io_context& io) -> async::Awaitable<void> {
+    tool::Registry registry;
+    REQUIRE(registry
+                .add(core::ToolDef::with_no_input("ephemeral", "ephemeral"),
+                     [](std::string_view input,
+                        tool::DispatchContext& ctx) -> async::Awaitable<core::Result<tool::Output>> {
+                       static_cast<void>(co_await async::sleep_for(ctx.executor, std::chrono::milliseconds{10}));
+                       co_return tool::Output::text_only(std::string{input});
+                     })
+                .has_value());
+
+    orangutan::hook::Bus bus;
+    bus.subscribe(
+        orangutan::hook::Sink{
+            .id = "remover",
+            .decide = [&registry](orangutan::hook::Event,
+                                  orangutan::hook::PayloadPtr) -> async::Awaitable<core::Result<orangutan::hook::HookDecision>> {
+              REQUIRE(registry.remove("ephemeral").has_value());
+              co_return orangutan::hook::HookDecision{};
+            },
+        },
+        {orangutan::hook::Event::tool_before});
+
+    auto rules = single_rule(permission::Rule{.verdict = permission::Verdict::allow, .tool_pattern = "ephemeral"});
+    permission::RecordingAuditSink audit;
+    auto ctx = make_ctx(io, rules, audit);
+    ctx.bus = &bus;
+
+    auto result = co_await registry.dispatch("ephemeral", R"({"ok":true})", ctx);
+    REQUIRE(result.has_value());
+    REQUIRE(result->text == R"({"ok":true})");
+    REQUIRE(registry.find("ephemeral") == nullptr);
+  });
+}
+
+TEST_CASE("Registry::dispatch publishes tool_after consistently when handler execution is cancelled",
+          "[unit][tool][registry][hook][cancellation]") {
+  asio::io_context io;
+  asio::cancellation_signal signal;
+  tool::Registry registry;
+  REQUIRE(registry
+              .add(core::ToolDef::with_no_input("slow", "slow"),
+                   [](std::string_view, tool::DispatchContext& ctx) -> async::Awaitable<core::Result<tool::Output>> {
+                     auto slept = co_await async::sleep_for(ctx.executor, std::chrono::seconds{5});
+                     if (!slept) {
+                       co_return std::unexpected(slept.error());
+                     }
+                     co_return tool::Output::text_only("done");
+                   })
+              .has_value());
+
+  std::size_t after_count = 0;
+  std::string after_error_kind;
+  orangutan::hook::Bus bus;
+  bus.subscribe(
+      orangutan::hook::Sink{
+          .id = "after-observer",
+          .observe = [&after_count, &after_error_kind](orangutan::hook::Event,
+                                                       orangutan::hook::PayloadPtr payload) -> async::Awaitable<void> {
+            const auto& after = std::get<orangutan::hook::ToolAfterPayload>(*payload);
+            ++after_count;
+            after_error_kind = after.error_kind;
+            co_return;
+          },
+      },
+      {orangutan::hook::Event::tool_after});
+
+  auto rules = single_rule(permission::Rule{.verdict = permission::Verdict::allow, .tool_pattern = "slow"});
+  permission::RecordingAuditSink audit;
+  auto ctx = make_ctx(io, rules, audit);
+  ctx.bus = &bus;
+
+  std::optional<core::Result<tool::Output>> result;
+  asio::co_spawn(
+      io,
+      [&registry, &ctx]() -> async::Awaitable<core::Result<tool::Output>> {
+        co_return co_await registry.dispatch("slow", "{}", ctx);
+      },
+      asio::bind_cancellation_slot(signal.slot(), [&result, &io](std::exception_ptr ep, core::Result<tool::Output> r) {
+        REQUIRE_FALSE(ep);
+        result = std::move(r);
+        io.stop();
+      }));
+
+  asio::steady_timer cancel_timer{io, std::chrono::milliseconds{20}};
+  cancel_timer.async_wait([&signal](std::error_code ec) {
+    if (!ec) {
+      signal.emit(asio::cancellation_type::terminal);
+    }
+  });
+  io.run();
+
+  REQUIRE(result.has_value());
+  REQUIRE_FALSE(result->has_value());
+  REQUIRE(result->error().kind() == core::ErrorKind::cancelled);
+  REQUIRE(after_count == 1);
+  REQUIRE(after_error_kind == "cancelled");
+}

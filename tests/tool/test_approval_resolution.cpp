@@ -12,6 +12,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <oran/async/sleep.hpp>
 #include <oran/hook/bus.hpp>
 #include <oran/hook/event.hpp>
 #include <oran/hook/sink.hpp>
@@ -211,5 +212,43 @@ TEST_CASE("approval resolution rejects proceed without operator identity", "[uni
     REQUIRE(resolved.rejection.has_value());
     REQUIRE(has_reason(*resolved.rejection, "operator_denied"));
     REQUIRE(resolved.trace.size() == 1);
+  });
+}
+
+TEST_CASE("approval resolution advances request clock by elapsed prompt wait", "[unit][tool][approval_resolution]") {
+  test::run_async([](asio::io_context& io) -> async::Awaitable<void> {
+    auto broker = make_broker();
+    const auto now = fixed_now();
+    const auto decision = ask_decision();
+    hook::Bus bus;
+    bus.subscribe(
+        hook::Sink{
+            .id = "slow-prompt",
+            .decide = [&io](hook::Event, hook::PayloadPtr) -> async::Awaitable<core::Result<hook::HookDecision>> {
+              static_cast<void>(co_await async::sleep_for(io.get_executor(), std::chrono::milliseconds{30}));
+              hook::HookDecision approved{};
+              approved.reason = "operator_approved:operator-1";
+              co_return approved;
+            },
+        },
+        {hook::Event::permission_ask_rendered});
+    auto token = permission::ApprovalToken{};
+
+    auto resolved = co_await detail::resolve_ask(detail::ApprovalRequest{
+        .tool_name = "Demo",
+        .input = R"({"x":1})",
+        .identity = "operator-1",
+        .decision = decision,
+        .now = now,
+        .broker = &broker,
+        .token_output = &token,
+        .bus = &bus,
+        .payload = payload(now),
+    });
+
+    REQUIRE(resolved.state == detail::ApprovalState::approved);
+    const auto base_expiry = core::Time{now.to_system_time_point() + decision.approval_ttl};
+    REQUIRE(token.expires_at.to_system_time_point() >=
+            base_expiry.to_system_time_point() + std::chrono::milliseconds{15});
   });
 }

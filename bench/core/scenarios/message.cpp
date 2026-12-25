@@ -17,6 +17,7 @@ namespace orangutan::bench {
 namespace {
 
 using core::Content;
+using core::ImageContent;
 using core::Message;
 using core::Role;
 using core::TextContent;
@@ -27,6 +28,9 @@ using core::ToolUseContent;
 struct TextLengthVisitor {
   std::size_t operator()(const TextContent& t) const noexcept {
     return t.text.size();
+  }
+  std::size_t operator()(const ImageContent&) const noexcept {
+    return 0;
   }
   std::size_t operator()(const ThinkingContent& t) const noexcept {
     return t.thinking.size();
@@ -97,15 +101,15 @@ struct TextLengthVisitor {
 void register_message_scenarios(ankerl::nanobench::Bench& bench) {
   const Message msg = make_mixed_message(32);
 
-  bench.run("core.content_visit_overloaded", [&] {
+  bench.run("core.content_visit_overloaded", [&msg] {
     auto n = walk_via_visit(msg);
     ankerl::nanobench::doNotOptimizeAway(n);
   });
-  bench.run("core.content_get_if_text", [&] {
+  bench.run("core.content_get_if_text", [&msg] {
     auto n = walk_via_get_if(msg);
     ankerl::nanobench::doNotOptimizeAway(n);
   });
-  bench.run("core.message_walk_blocks", [&] {
+  bench.run("core.message_walk_blocks", [&msg] {
     auto n = walk_via_visit(msg);
     ankerl::nanobench::doNotOptimizeAway(n);
   });

@@ -9,6 +9,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,11 +23,10 @@
 #include <asio/cancellation_state.hpp>
 #include <asio/cancellation_type.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/dispatch.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
-#include <asio/redirect_error.hpp>
-#include <asio/steady_timer.hpp>
+#include <asio/strand.hpp>
 #include <asio/this_coro.hpp>
-#include <asio/use_awaitable.hpp>
 
 #include <oran/async/awaitable_fwd.hpp>
 #include <oran/async/channel.hpp>
@@ -75,20 +75,25 @@ struct BatchState {
         child_cancels(calls.size()) {}
 };
 
+[[nodiscard]] asio::any_io_executor make_scheduler_executor(asio::any_io_executor executor) {
+  return executor ? asio::any_io_executor{asio::make_strand(std::move(executor))} : asio::any_io_executor{};
+}
+
 }  // namespace
 
 class ToolScheduler::Impl {
 public:
   struct SharedState {
     SharedState(asio::any_io_executor executor, tool::Registry& registry, ToolSchedulerOptions options)
-        : executor{std::move(executor)}, registry{&registry}, options{options} {}
+        : executor{make_scheduler_executor(std::move(executor))}, registry{&registry}, options{options} {}
 
     asio::any_io_executor executor;
     tool::Registry* registry;
     ToolSchedulerOptions options;
     tool::PathLocks locks;
+    std::mutex mutex;
     std::map<const tool::DispatchContext*, std::size_t> active_contexts;
-    std::vector<std::weak_ptr<asio::steady_timer>> idle_waiters;
+    std::vector<std::weak_ptr<async::Channel<std::monostate>>> idle_waiters;
   };
 
   Impl(asio::any_io_executor executor, tool::Registry& registry, ToolSchedulerOptions options)
@@ -101,13 +106,27 @@ public:
 
   async::Awaitable<core::Result<void>> wait_idle(const tool::DispatchContext* context) {
     auto state = state_;
+    auto has_active = [&state, context] {
+      return context ? state->active_contexts.contains(context) : !state->active_contexts.empty();
+    };
+    {
+      std::scoped_lock lock{state->mutex};
+      if (!has_active()) {
+        co_return core::Result<void>{};
+      }
+    }
     co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
-    while (context ? state->active_contexts.contains(context) : !state->active_contexts.empty()) {
-      auto waiter = std::make_shared<asio::steady_timer>(state->executor);
-      waiter->expires_at(asio::steady_timer::time_point::max());
-      state->idle_waiters.push_back(waiter);
-      std::error_code error;
-      co_await waiter->async_wait(asio::redirect_error(asio::use_awaitable, error));
+    while (true) {
+      std::shared_ptr<async::Channel<std::monostate>> waiter;
+      {
+        std::scoped_lock lock{state->mutex};
+        if (!has_active()) {
+          break;
+        }
+        waiter = std::make_shared<async::Channel<std::monostate>>(state->executor, 1);
+        state->idle_waiters.push_back(waiter);
+      }
+      static_cast<void>(co_await waiter->receive());
     }
     co_return core::Result<void>{};
   }
@@ -179,8 +198,11 @@ private:
       reported[i] = true;
       ++completed;
     }
-    for (std::size_t i = 0; i < admitted; ++i)
-      state->child_cancels[i].emit(asio::cancellation_type::all);
+    asio::dispatch(shared->executor, [state, admitted] {
+      for (std::size_t i = 0; i < admitted; ++i) {
+        state->child_cancels[i].emit(asio::cancellation_type::all);
+      }
+    });
     co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
 
     // Wait out the cancellation grace window for the remaining calls. A cancel-aware
@@ -212,7 +234,10 @@ private:
                          const std::shared_ptr<SharedState>& shared,
                          std::size_t index,
                          tool::DispatchContext& prototype) {
-    ++shared->active_contexts[&prototype];
+    {
+      std::scoped_lock lock{shared->mutex};
+      ++shared->active_contexts[&prototype];
+    }
     asio::co_spawn(shared->executor,
                    run_call(state, shared, index, prototype),
                    asio::bind_cancellation_slot(
@@ -222,12 +247,22 @@ private:
                          if (exception)
                            output = std::unexpected(core::Error::internal("tool dispatch failed unexpectedly"));
                          state->results[index] = std::move(output);
-                         if (--shared->active_contexts[context] == 0)
-                           shared->active_contexts.erase(context);
-                         for (auto& weak : shared->idle_waiters)
-                           if (auto waiter = weak.lock())
-                             waiter->cancel();
-                         shared->idle_waiters.clear();
+                         std::vector<std::shared_ptr<async::Channel<std::monostate>>> waiters;
+                         {
+                           std::scoped_lock lock{shared->mutex};
+                           if (--shared->active_contexts[context] == 0)
+                             shared->active_contexts.erase(context);
+                           waiters.reserve(shared->idle_waiters.size());
+                           for (auto& weak : shared->idle_waiters) {
+                             if (auto waiter = weak.lock()) {
+                               waiters.push_back(std::move(waiter));
+                             }
+                           }
+                           shared->idle_waiters.clear();
+                         }
+                         for (auto& waiter : waiters) {
+                           static_cast<void>(waiter->try_send(std::monostate{}));
+                         }
                          // Report only after the dispatch frame and context are released.
                          static_cast<void>(state->completion.try_send(index));
                        }));

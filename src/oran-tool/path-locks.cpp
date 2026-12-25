@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +28,19 @@ PathLocks::PathLocks() : table_{std::make_unique<detail::PathLockTable>()} {}
 PathLocks::~PathLocks() = default;
 
 namespace detail {
+
+namespace {
+
+void notify_wakes(std::span<const std::shared_ptr<async::Channel<std::monostate>>> wakes) noexcept {
+  for (const auto& channel : wakes) {
+    // The channel is sized 1 and never sent to before this point, so
+    // `try_send` cannot back-pressure. A cancelled waiter's channel still
+    // accepts the permit; the cancellation arm in `acquire` reconciles.
+    static_cast<void>(channel->try_send(std::monostate{}));
+  }
+}
+
+}  // namespace
 
 PathLockGuard::PathLockGuard(PathLockTable& table, std::string path, PathLockMode mode) noexcept
     : table_{&table}, path_{std::move(path)}, mode_{mode} {}
@@ -63,6 +78,7 @@ PathLockTable::acquire(asio::any_io_executor exec, std::string path, PathLockMod
   std::shared_ptr<async::Channel<std::monostate>> wake;
 
   {
+    std::scoped_lock lock{mutex_};
     auto& entry = entries_.try_emplace(path).first->second;
     const bool can_take_now =
         entry.waiters.empty() && !entry.writer && (mode == PathLockMode::shared || entry.readers == 0);
@@ -85,23 +101,27 @@ PathLockTable::acquire(asio::any_io_executor exec, std::string path, PathLockMod
     receive_result = std::unexpected(core::Error::cancelled());
   }
 
-  // Inserts during suspension can invalidate iterators. A queued waiter or
-  // its reserved reader/writer permit keeps this entry alive until we resume.
-  auto it = entries_.find(path);
-  if (it == entries_.end()) {
-    co_return std::unexpected(core::Error::internal("path_lock_table: entry vanished while waiting"));
-  }
-
   if (!receive_result) {
-    const auto erased =
-        std::erase_if(it->second.waiters, [&wake](const Waiter& waiter) { return waiter.wake == wake; });
-    if (erased == 0) {
-      // A permit was reserved while the cancelled receive's completion was
-      // queued. Return that reservation before handing the path onward.
-      release(path, mode);
-    } else {
-      advance(it);
+    Wakes wakes;
+    {
+      std::scoped_lock lock{mutex_};
+      // Inserts during suspension can invalidate iterators. A queued waiter or
+      // its reserved reader/writer permit keeps this entry alive until we resume.
+      auto it = entries_.find(path);
+      if (it == entries_.end()) {
+        co_return std::unexpected(core::Error::internal("path_lock_table: entry vanished while waiting"));
+      }
+      const auto erased =
+          std::erase_if(it->second.waiters, [&wake](const Waiter& waiter) { return waiter.wake == wake; });
+      if (erased == 0) {
+        // A permit was reserved while the cancelled receive's completion was
+        // queued. Return that reservation before handing the path onward.
+        release_locked(path, mode, wakes);
+      } else {
+        advance_locked(it, wakes);
+      }
     }
+    notify_wakes(wakes);
     co_return std::unexpected(std::move(receive_result).error());
   }
 
@@ -109,6 +129,15 @@ PathLockTable::acquire(asio::any_io_executor exec, std::string path, PathLockMod
 }
 
 void PathLockTable::release(std::string_view path, PathLockMode mode) {
+  Wakes wakes;
+  {
+    std::scoped_lock lock{mutex_};
+    release_locked(path, mode, wakes);
+  }
+  notify_wakes(wakes);
+}
+
+void PathLockTable::release_locked(std::string_view path, PathLockMode mode, Wakes& wakes) {
   auto it = entries_.find(path);
   if (it == entries_.end()) {
     return;
@@ -122,10 +151,10 @@ void PathLockTable::release(std::string_view path, PathLockMode mode) {
   } else {
     entry.writer = false;
   }
-  advance(it);
+  advance_locked(it, wakes);
 }
 
-void PathLockTable::advance(Entries::iterator it) {
+void PathLockTable::advance_locked(Entries::iterator it, Wakes& wakes) {
   auto& entry = it->second;
   while (!entry.waiters.empty()) {
     const auto& front = entry.waiters.front();
@@ -147,10 +176,7 @@ void PathLockTable::advance(Entries::iterator it) {
       entry.writer = true;
     }
 
-    // The channel is sized 1 and never sent to before this point, so
-    // `try_send` cannot back-pressure. A cancelled waiter's channel still
-    // accepts the permit; the cancellation arm in `acquire` reconciles.
-    [[maybe_unused]] auto sent = channel->try_send(std::monostate{});
+    wakes.push_back(std::move(channel));
 
     if (mode == PathLockMode::exclusive) {
       break;

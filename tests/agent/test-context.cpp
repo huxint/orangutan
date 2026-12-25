@@ -195,3 +195,61 @@ TEST_CASE("Image compaction preserves original bytes while keeping handoffs text
     CHECK(image_marker);
   });
 }
+
+TEST_CASE("Tool result token estimation avoids double-counting data_json when output is present", "[agent][context]") {
+  provider::Request text_only;
+  text_only.messages.push_back(core::Message{
+      .role = core::Role::tool,
+      .blocks = {core::ToolResultContent{.tool_use_id = "call-1",
+                                         .output = "file contents",
+                                         .data_json = std::nullopt}},
+      .created_at = std::nullopt,
+  });
+
+  provider::Request with_duplicate_data = text_only;
+  std::get<core::ToolResultContent>(with_duplicate_data.messages.front().blocks.front()).data_json =
+      std::string(8192, 'j');
+
+  // Wire encoding omits `data_json` when `output` is non-empty, so token
+  // estimation must not double-count structured payload bytes.
+  CHECK(agent::estimate_input_tokens(with_duplicate_data) == agent::estimate_input_tokens(text_only));
+
+  provider::Request data_only;
+  data_only.messages.push_back(core::Message{
+      .role = core::Role::tool,
+      .blocks = {core::ToolResultContent{.tool_use_id = "call-1",
+                                         .output = "",
+                                         .data_json = std::string(1000, 'd')}},
+      .created_at = std::nullopt,
+  });
+  provider::Request empty_result;
+  empty_result.messages.push_back(core::Message{
+      .role = core::Role::tool,
+      .blocks = {core::ToolResultContent{.tool_use_id = "call-1", .output = "", .data_json = std::nullopt}},
+      .created_at = std::nullopt,
+  });
+  CHECK(agent::estimate_input_tokens(data_only) == agent::estimate_input_tokens(empty_result) + 1000U);
+}
+
+TEST_CASE("Context compaction prompt omits duplicate data_json when tool output is non-empty", "[agent][context]") {
+  test::run_async([](asio::io_context&) -> async::Awaitable<void> {
+    SummarizingProvider backend;
+    agent::Loop loop{backend, route()};
+    auto messages = history();
+    messages.front().blocks.emplace_back(core::ToolResultContent{
+        .tool_use_id = "dup-1",
+        .output = "visible-tool-output",
+        .data_json = R"({"secret_duplicate":"ONLY_IN_DATA_JSON"})",
+    });
+    messages.push_back(core::Message::user_text("Continue"));
+    agent::RunTurnInputs inputs{.system_preamble = "Agent", .conversation_tail = messages};
+    inputs.context = {.max_tokens = 16384, .summary_max_bytes = 512};
+    inputs.max_tokens = 512;
+    auto result = co_await loop.run_turn(inputs);
+    REQUIRE(result);
+    REQUIRE(backend.requests.size() >= 2);
+    const auto& prompt_text = std::get<core::TextContent>(backend.requests.front().messages.front().blocks.front()).text;
+    CHECK(prompt_text.contains("visible-tool-output"));
+    CHECK_FALSE(prompt_text.contains("ONLY_IN_DATA_JSON"));
+  });
+}

@@ -2,6 +2,7 @@
 
 #include "_impl/approval_resolution.hpp"
 
+#include <chrono>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -89,8 +90,12 @@ async::Awaitable<ApprovalResolution> resolve_ask(ApprovalRequest request) {
     co_return ApprovalResolution{};
   }
 
+  const auto prompt_started = std::chrono::steady_clock::now();
   auto ask_decision =
       co_await request.bus->publish_blocking<hook::Event::permission_ask_rendered>(std::move(request.payload));
+  request.now = core::Time{request.now.to_system_time_point() +
+                           std::chrono::duration_cast<core::Time::clock::duration>(
+                               std::chrono::steady_clock::now() - prompt_started)};
   if (!ask_decision) {
     co_return rejected(std::move(ask_decision).error(), "operator_denied");
   }

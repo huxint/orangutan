@@ -9,6 +9,7 @@
 #include <expected>
 #include <limits>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -35,13 +36,16 @@ constexpr std::uintmax_t kMidReadRetryThresholdBytes = 64U * 1024U;
 }
 
 [[nodiscard]] core::Result<std::size_t>
-read_chunk(const ReadOnlyFile& file, std::uintmax_t offset, std::span<char> destination) {
+read_chunk(const ReadOnlyFile& file, std::uintmax_t offset, std::span<char> destination, std::stop_token stop) {
   if (offset > static_cast<std::uintmax_t>(std::numeric_limits<off_t>::max())) {
     return std::unexpected(
         core::Error::invalid_argument("file read offset is too large").with("path", std::string{file.display_path()}));
   }
 
   while (true) {
+    if (stop.stop_requested()) {
+      return std::unexpected(core::Error::cancelled().with("path", std::string{file.display_path()}));
+    }
     errno = 0;
     const auto count =
         ::pread(file.native_handle(), destination.data(), destination.size(), static_cast<off_t>(offset));
@@ -93,6 +97,17 @@ constexpr std::size_t kChunkSize = 8192U;
   return {head, end};
 }
 
+void trim_to_utf8_boundaries(std::string& text) noexcept {
+  if (text.empty()) {
+    return;
+  }
+  const auto [head, end] = align_to_utf8_boundaries(text);
+  text.erase(end);
+  if (head > 0) {
+    text.erase(0, head);
+  }
+}
+
 [[nodiscard]] core::Result<void> validate_range(const FileRange& range) {
   const bool has_lines = range.lines.has_value();
   const bool has_bytes = range.bytes.has_value();
@@ -105,8 +120,8 @@ constexpr std::size_t kChunkSize = 8192U;
     }
     return {};
   }
-  if (range.bytes->offset_bytes == 0 || range.bytes->length_bytes == 0) {
-    return std::unexpected(core::Error::invalid_argument("byte range fields must be non-zero"));
+  if (range.bytes->length_bytes == 0) {
+    return std::unexpected(core::Error::invalid_argument("byte range length_bytes must be non-zero"));
   }
   return {};
 }
@@ -120,7 +135,7 @@ constexpr std::size_t kChunkSize = 8192U;
 }
 
 [[nodiscard]] core::Result<std::string>
-read_bytes(const ReadOnlyFile& file, std::uintmax_t offset, std::uintmax_t length) {
+read_bytes(const ReadOnlyFile& file, std::uintmax_t offset, std::uintmax_t length, std::stop_token stop) {
   std::string text;
   // Tool input can control `length`; cap eager allocation and let actual
   // bytes read drive any later growth.
@@ -129,8 +144,8 @@ read_bytes(const ReadOnlyFile& file, std::uintmax_t offset, std::uintmax_t lengt
   while (static_cast<std::uintmax_t>(text.size()) < length) {
     const auto remaining = length - static_cast<std::uintmax_t>(text.size());
     const auto requested = static_cast<std::size_t>(std::min<std::uintmax_t>(buffer.size(), remaining));
-    auto count =
-        read_chunk(file, offset + static_cast<std::uintmax_t>(text.size()), std::span<char>{buffer.data(), requested});
+    auto count = read_chunk(
+        file, offset + static_cast<std::uintmax_t>(text.size()), std::span<char>{buffer.data(), requested}, stop);
     if (!count) {
       return std::unexpected(std::move(count).error());
     }
@@ -143,9 +158,9 @@ read_bytes(const ReadOnlyFile& file, std::uintmax_t offset, std::uintmax_t lengt
 }
 
 [[nodiscard]] core::Result<ReadTextResult>
-read_whole(const ReadOnlyFile& file, std::uintmax_t file_size, std::uintmax_t max_bytes) {
+read_whole(const ReadOnlyFile& file, std::uintmax_t file_size, std::uintmax_t max_bytes, std::stop_token stop) {
   const auto requested = std::min(file_size, max_bytes);
-  auto text = read_bytes(file, 0U, requested);
+  auto text = read_bytes(file, 0U, requested, stop);
   if (!text) {
     return std::unexpected(std::move(text).error());
   }
@@ -153,9 +168,8 @@ read_whole(const ReadOnlyFile& file, std::uintmax_t file_size, std::uintmax_t ma
   ReadTextResult result;
   result.text = std::move(*text);
   result.truncated = file_size > max_bytes;
-  if (result.truncated && !result.text.empty()) {
-    const auto [head, end] = align_to_utf8_boundaries(result.text);
-    result.text = result.text.substr(head, end - head);
+  if (result.truncated) {
+    trim_to_utf8_boundaries(result.text);
   }
   result.returned_bytes = static_cast<std::uintmax_t>(result.text.size());
   result.start_line = 1;
@@ -164,7 +178,7 @@ read_whole(const ReadOnlyFile& file, std::uintmax_t file_size, std::uintmax_t ma
 }
 
 [[nodiscard]] core::Result<ReadTextResult>
-read_lines(const ReadOnlyFile& file, FileRange::LineSpan lines, std::uintmax_t max_bytes) {
+read_lines(const ReadOnlyFile& file, FileRange::LineSpan lines, std::uintmax_t max_bytes, std::stop_token stop) {
   ReadTextResult result;
   result.start_line = lines.start_line;
   result.end_line = lines.start_line - 1U;
@@ -174,7 +188,7 @@ read_lines(const ReadOnlyFile& file, FileRange::LineSpan lines, std::uintmax_t m
   std::uintmax_t offset = 0;
   std::array<char, kChunkSize> buffer{};
   while (emitted_lines < lines.line_count) {
-    auto count = read_chunk(file, offset, buffer);
+    auto count = read_chunk(file, offset, buffer, stop);
     if (!count) {
       return std::unexpected(std::move(count).error());
     }
@@ -183,21 +197,35 @@ read_lines(const ReadOnlyFile& file, FileRange::LineSpan lines, std::uintmax_t m
     }
     offset += *count;
 
-    for (std::size_t index = 0; index < *count; ++index) {
-      const char ch = buffer[index];
-      const bool in_range = current_line >= lines.start_line && emitted_lines < lines.line_count;
-      if (in_range) {
-        if (static_cast<std::uintmax_t>(result.text.size()) >= max_bytes) {
-          result.truncated = true;
-          break;
-        }
-        result.text.push_back(ch);
+    const std::string_view chunk{buffer.data(), *count};
+    std::size_t pos = 0;
+    while (current_line < lines.start_line && pos < chunk.size()) {
+      const auto nl = chunk.find('\n', pos);
+      if (nl == std::string_view::npos) {
+        pos = chunk.size();
+        break;
       }
-      if (ch == '\n') {
-        if (in_range) {
-          ++emitted_lines;
-          result.end_line = lines.start_line + emitted_lines - 1U;
+      ++current_line;
+      pos = nl + 1U;
+    }
+
+    while (pos < chunk.size() && emitted_lines < lines.line_count) {
+      const auto nl = chunk.find('\n', pos);
+      const bool has_nl = nl != std::string_view::npos;
+      const auto slice_len = has_nl ? (nl - pos + 1U) : (chunk.size() - pos);
+      const auto room = max_bytes - static_cast<std::uintmax_t>(result.text.size());
+      if (slice_len > room) {
+        if (room > 0U) {
+          result.text.append(chunk.data() + pos, static_cast<std::size_t>(room));
         }
+        result.truncated = true;
+        break;
+      }
+      result.text.append(chunk.data() + pos, slice_len);
+      pos += slice_len;
+      if (has_nl) {
+        ++emitted_lines;
+        result.end_line = lines.start_line + emitted_lines - 1U;
         ++current_line;
       }
     }
@@ -210,18 +238,17 @@ read_lines(const ReadOnlyFile& file, FileRange::LineSpan lines, std::uintmax_t m
     ++emitted_lines;
     result.end_line = lines.start_line + emitted_lines - 1U;
   }
-  if (result.truncated && !result.text.empty()) {
-    const auto [head, end] = align_to_utf8_boundaries(result.text);
-    result.text = result.text.substr(head, end - head);
+  if (result.truncated) {
+    trim_to_utf8_boundaries(result.text);
   }
   result.returned_bytes = static_cast<std::uintmax_t>(result.text.size());
   return result;
 }
 
 [[nodiscard]] core::Result<ReadTextResult>
-read_bytes_range(const ReadOnlyFile& file, FileRange::ByteSpan bytes, std::uintmax_t max_bytes) {
+read_bytes_range(const ReadOnlyFile& file, FileRange::ByteSpan bytes, std::uintmax_t max_bytes, std::stop_token stop) {
   const auto requested = std::min(bytes.length_bytes, max_bytes);
-  auto text = read_bytes(file, bytes.offset_bytes, requested);
+  auto text = read_bytes(file, bytes.offset_bytes, requested, stop);
   if (!text) {
     return std::unexpected(std::move(text).error());
   }
@@ -229,26 +256,29 @@ read_bytes_range(const ReadOnlyFile& file, FileRange::ByteSpan bytes, std::uintm
   ReadTextResult result;
   result.text = std::move(*text);
   result.truncated = max_bytes < bytes.length_bytes && result.text.size() >= max_bytes;
-  if (!result.text.empty()) {
-    const auto [head, end] = align_to_utf8_boundaries(result.text);
-    result.text = result.text.substr(head, end - head);
-  }
+  trim_to_utf8_boundaries(result.text);
   result.returned_bytes = static_cast<std::uintmax_t>(result.text.size());
   return result;
 }
 
-[[nodiscard]] core::Result<ReadTextResult>
-dispatch_read(const ReadOnlyFile& file, const ReadTextOptions& options, const FileFingerprint& fingerprint) {
+[[nodiscard]] core::Result<ReadTextResult> dispatch_read(const ReadOnlyFile& file,
+                                                         const ReadTextOptions& options,
+                                                         const FileFingerprint& fingerprint,
+                                                         std::stop_token stop) {
   if (!options.range) {
-    return read_whole(file, fingerprint.size_bytes, options.max_bytes);
+    return read_whole(file, fingerprint.size_bytes, options.max_bytes, stop);
   }
   if (options.range->lines) {
-    return read_lines(file, *options.range->lines, options.max_bytes);
+    return read_lines(file, *options.range->lines, options.max_bytes, stop);
   }
-  return read_bytes_range(file, *options.range->bytes, options.max_bytes);
+  return read_bytes_range(file, *options.range->bytes, options.max_bytes, stop);
 }
 
-[[nodiscard]] core::Result<ReadTextResult> read_file(const ReadOnlyFile& file, const ReadTextOptions& options) {
+[[nodiscard]] core::Result<ReadTextResult>
+read_file(const ReadOnlyFile& file, const ReadTextOptions& options, std::stop_token stop) {
+  if (stop.stop_requested()) {
+    return std::unexpected(core::Error::cancelled().with("path", std::string{file.display_path()}));
+  }
   if (options.max_bytes == 0U) {
     return std::unexpected(core::Error::invalid_argument("max_bytes must be greater than zero")
                                .with("path", std::string{file.display_path()}));
@@ -264,7 +294,7 @@ dispatch_read(const ReadOnlyFile& file, const ReadTextOptions& options, const Fi
     return std::unexpected(std::move(pre).error());
   }
 
-  auto result = dispatch_read(file, options, *pre);
+  auto result = dispatch_read(file, options, *pre, stop);
   if (!result) {
     return std::unexpected(std::move(result).error());
   }
@@ -282,9 +312,12 @@ dispatch_read(const ReadOnlyFile& file, const ReadTextOptions& options, const Fi
                                  .with("size_before", std::to_string(pre->size_bytes))
                                  .with("size_after", std::to_string(post->size_bytes)));
     }
+    if (stop.stop_requested()) {
+      return std::unexpected(core::Error::cancelled().with("path", std::string{file.display_path()}));
+    }
 
     pre = post;
-    result = dispatch_read(file, options, *pre);
+    result = dispatch_read(file, options, *pre, stop);
     if (!result) {
       return std::unexpected(std::move(result).error());
     }
@@ -322,20 +355,24 @@ read_text_file(asio::any_io_executor executor, std::string path, ReadTextOptions
 
 async::Awaitable<core::Result<ReadTextResult>>
 read_text_file_ranged(asio::any_io_executor executor, std::string path, ReadTextOptions options) {
-  co_return co_await run_blocking(std::move(executor),
-                                  [path = std::move(path), options](std::stop_token) -> core::Result<ReadTextResult> {
-                                    auto file = ReadOnlyFile::open_trusted(path);
-                                    if (!file) {
-                                      return std::unexpected(std::move(file).error());
-                                    }
-                                    return read_file(*file, options);
-                                  });
+  co_return co_await run_blocking(
+      std::move(executor),
+      [path = std::move(path), options](std::stop_token stop) -> core::Result<ReadTextResult> {
+        if (stop.stop_requested()) {
+          return std::unexpected(core::Error::cancelled().with("path", path));
+        }
+        auto file = ReadOnlyFile::open_trusted(path);
+        if (!file) {
+          return std::unexpected(std::move(file).error());
+        }
+        return read_file(*file, options, stop);
+      });
 }
 
 async::Awaitable<core::Result<ReadTextResult>>
 read_text_file_ranged(asio::any_io_executor executor, ReadOnlyFile file, ReadTextOptions options) {
-  co_return co_await run_blocking(std::move(executor), [file = std::move(file), options](std::stop_token) {
-    return read_file(file, options);
+  co_return co_await run_blocking(std::move(executor), [file = std::move(file), options](std::stop_token stop) {
+    return read_file(file, options, stop);
   });
 }
 
@@ -344,7 +381,10 @@ write_text_file(asio::any_io_executor executor, FileMutation mutation, std::stri
   co_return co_await run_blocking(
       std::move(executor),
       [mutation = std::move(mutation), contents = std::move(contents), options = std::move(options)](
-          std::stop_token) mutable {
+          std::stop_token stop) mutable {
+        if (stop.stop_requested()) {
+          return core::Result<void>{std::unexpected(core::Error::cancelled())};
+        }
         try {
           return mutation.write_text(contents, std::move(options));
         } catch (const std::exception& error) {

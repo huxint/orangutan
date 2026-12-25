@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -11,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include <asio/cancellation_state.hpp>
+#include <asio/cancellation_type.hpp>
 #include <asio/this_coro.hpp>
 
 #include <oran/async/awaitable_fwd.hpp>
@@ -108,7 +111,7 @@ namespace {
 
 [[nodiscard]] bool has_context(const core::Error& error, std::string_view key, std::string_view value) noexcept {
   return std::ranges::any_of(error.context(),
-                             [&](const auto& entry) { return entry.first == key && entry.second == value; });
+                             [key, value](const auto& entry) { return entry.first == key && entry.second == value; });
 }
 
 [[nodiscard]] std::string error_kind_label(const core::Error& error) {
@@ -248,14 +251,15 @@ core::Result<void> Registry::add(core::ToolDef def, Handler handler) {
   if (!handler) {
     return std::unexpected(core::Error::invalid_argument("tool handler must not be empty").with("tool", def.name));
   }
-  auto prepare = [handler = std::move(handler),
+  auto shared_handler = std::make_shared<Handler>(std::move(handler));
+  auto prepare = [shared_handler = std::move(shared_handler),
                   name = def.name,
                   lockable = detail::path_lock_direction(def.required_capabilities).has_value()](
                      std::string_view input) -> core::Result<PreparedCall> {
     return PreparedCall{
         .path = lockable ? detail::prepare_lock_path(name, input) : std::nullopt,
-        // Dispatch retains both the registered handler and final input bytes.
-        .execute = [&handler, input](DispatchContext& ctx) { return handler(input, ctx); },
+        // Retain the handler independently of the registry entry across co_await.
+        .execute = [shared_handler, input](DispatchContext& ctx) { return (*shared_handler)(input, ctx); },
     };
   };
   return add_prepared(std::move(def), std::move(prepare));
@@ -326,7 +330,11 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
   if (it == entries_.end()) {
     co_return std::unexpected(make_lookup_error(name));
   }
-  const auto& entry = it->second;
+  // Snapshot entry fields before the first suspension point so concurrent
+  // registry mutation cannot invalidate references held across co_await.
+  const auto policy = it->second.policy;
+  const auto prepare = it->second.prepare;
+  const auto required_capabilities = it->second.def.required_capabilities;
 
   const auto started_at = core::time::now_utc();
   std::optional<std::string> rewritten_input;
@@ -362,7 +370,7 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
           break;
         case hook::HookDecisionKind::require_approval:
           hook_reason = hook_decision_reason(hook_decision, "hook require_approval");
-          if (entry.policy == DispatchPolicy::runtime) {
+          if (policy == DispatchPolicy::runtime) {
             hook_blocked = true;
             hook_reason = "runtime tools do not support approval escalation";
           }
@@ -372,7 +380,8 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
   }
 
   const bool hook_rewrote = rewritten_input.has_value();
-  const auto with_hook_facts = [&](std::string metadata) {
+  const auto with_hook_facts = [hook_blocked, hook_rewrote, &hook_decision, input_json, effective_input](
+                                   std::string metadata) {
     if (!hook_blocked && !hook_rewrote && hook_decision.trace.empty()) {
       return metadata;
     }
@@ -385,17 +394,17 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
 
   core::Result<PreparedCall> prepared;
   if (!blocking_publish_error && !hook_blocked) {
-    prepared = entry.prepare(effective_input);
+    prepared = prepare(effective_input);
     if (prepared && !prepared->execute) {
       prepared = std::unexpected(core::Error::internal("tool preparation returned no executor"));
     }
-    if (prepared && prepared->path && entry.policy == DispatchPolicy::runtime)
+    if (prepared && prepared->path && policy == DispatchPolicy::runtime)
       prepared = std::unexpected(core::Error::invalid_argument("runtime tools cannot request filesystem authority"));
   }
 
   core::Result<detail::PathLockGuard> path_lock;
   if (prepared && prepared->path && ctx.workspace != nullptr && ctx.path_locks != nullptr) {
-    if (auto direction = detail::path_lock_direction(entry.def.required_capabilities)) {
+    if (auto direction = detail::path_lock_direction(required_capabilities)) {
       if (auto key = ctx.workspace->lock_key(prepared->path->path, *direction)) {
         const auto mode =
             *direction == LockDirection::read ? detail::PathLockMode::shared : detail::PathLockMode::exclusive;
@@ -410,9 +419,6 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
   core::Result<Output> result = std::unexpected(core::Error::internal("dispatch did not produce a result"));
   if (!path_lock) {
     result = std::unexpected(std::move(path_lock).error().with("tool", std::string{name}));
-    // A cancelled lock wait has no authority or approval to release. Finish
-    // only its observations before returning to the scheduler's cleanup join.
-    co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
   } else if (blocking_publish_error.has_value()) {
     result = std::unexpected(std::move(*blocking_publish_error).with("tool", std::string{name}));
   } else if (hook_blocked) {
@@ -446,14 +452,14 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
                                : detail::PathResolutionReport{};
     ctx.resolved_path = std::move(path_resolution.path);
     auto decision = permission::Decision{.verdict = permission::Verdict::allow, .reason = "runtime_tool"};
-    if (entry.policy == DispatchPolicy::permissioned) {
-      decision = permission::evaluate(ctx.rules, name, effective_input, entry.def.required_capabilities, ctx.mode);
+    if (policy == DispatchPolicy::permissioned) {
+      decision = permission::evaluate(ctx.rules, name, effective_input, required_capabilities, ctx.mode);
     }
-    if (entry.policy == DispatchPolicy::permissioned && ctx.parent_policy) {
+    if (policy == DispatchPolicy::permissioned && ctx.parent_policy) {
       auto parent = permission::evaluate(ctx.parent_policy->rules,
                                          name,
                                          effective_input,
-                                         entry.def.required_capabilities,
+                                         required_capabilities,
                                          ctx.parent_policy->mode);
       decision = permission::intersect(std::move(parent), std::move(decision));
     }
@@ -535,6 +541,12 @@ Registry::dispatch(std::string_view name, std::string_view input_json, DispatchC
   }
 
   if (ctx.bus != nullptr) {
+    // Finish advisory completion observations consistently even when dispatch
+    // exited due to cancellation (in path lock, hooks, approval, or handler).
+    if (const auto cancellation = co_await asio::this_coro::cancellation_state;
+        cancellation.cancelled() != asio::cancellation_type::none) {
+      co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
+    }
     co_await ctx.bus->publish_advisory(
         hook::Event::tool_after,
         build_after_payload(name, effective_input, ctx, started_at, core::time::now_utc(), result));

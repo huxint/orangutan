@@ -30,51 +30,14 @@
 #include <oran/core/error.hpp>
 #include <oran/io/file.hpp>
 
+#include "_impl/fd_utils.hpp"
+
 namespace orangutan::io {
 namespace {
 
+using detail::UniqueFd;
+
 constexpr std::size_t kResolutionRaceRetries = 3U;
-
-class UniqueFd {
-public:
-  explicit UniqueFd(int fd = -1) noexcept : fd_{fd} {}
-
-  UniqueFd(const UniqueFd&) = delete;
-  UniqueFd& operator=(const UniqueFd&) = delete;
-
-  UniqueFd(UniqueFd&& other) noexcept : fd_{other.release()} {}
-
-  UniqueFd& operator=(UniqueFd&& other) noexcept {
-    if (this != &other) {
-      reset(other.release());
-    }
-    return *this;
-  }
-
-  ~UniqueFd() {
-    reset();
-  }
-
-  [[nodiscard]] int get() const noexcept {
-    return fd_;
-  }
-
-  [[nodiscard]] int release() noexcept {
-    const auto fd = fd_;
-    fd_ = -1;
-    return fd;
-  }
-
-  void reset(int next = -1) noexcept {
-    if (fd_ >= 0) {
-      static_cast<void>(::close(fd_));
-    }
-    fd_ = next;
-  }
-
-private:
-  int fd_{-1};
-};
 
 [[nodiscard]] core::Error
 path_error(std::string message, std::string_view root, std::string_view relative_path, std::string_view reason) {
@@ -86,7 +49,7 @@ path_error(std::string message, std::string_view root, std::string_view relative
 
 [[nodiscard]] core::Error
 errno_error(std::string message, std::string_view root, std::string_view relative_path, int error_number) {
-  auto with_context = [&](core::Error error) {
+  auto with_context = [root, relative_path, error_number](core::Error error) {
     return std::move(error)
         .with("root", std::string{root})
         .with("path", std::string{relative_path})
@@ -363,15 +326,10 @@ core::Result<void> write_all(int fd, std::string_view contents, std::string_view
 }
 
 [[nodiscard]] core::Result<void> sync_fd(int fd, std::string_view path, std::string message) {
-  while (true) {
-    errno = 0;
-    if (::fsync(fd) == 0) {
-      return {};
-    }
-    if (errno != EINTR) {
-      return std::unexpected(errno_error(std::move(message), {}, path, errno));
-    }
+  if (const int err = detail::sync_fd(fd); err != 0) {
+    return std::unexpected(errno_error(std::move(message), {}, path, err));
   }
+  return {};
 }
 
 class SiblingTempFile {

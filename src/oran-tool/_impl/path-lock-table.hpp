@@ -5,10 +5,12 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include <asio/any_io_executor.hpp>
 
@@ -47,8 +49,8 @@ private:
   PathLockMode mode_{PathLockMode::shared};
 };
 
-/// Strand-confined FIFO read/write locks. Only live holders and waiters retain
-/// an entry; consecutive shared waiters may acquire together.
+/// Thread-safe FIFO read/write locks. Only live holders and waiters retain an
+/// entry; consecutive shared waiters may acquire together.
 class PathLockTable {
 public:
   PathLockTable() = default;
@@ -62,6 +64,7 @@ public:
   acquire(asio::any_io_executor exec, std::string path, PathLockMode mode);
 
   [[nodiscard]] std::size_t size() const noexcept {
+    std::scoped_lock lock{mutex_};
     return entries_.size();
   }
 
@@ -92,10 +95,13 @@ private:
   };
 
   using Entries = std::unordered_map<std::string, Entry, TransparentStringHash, std::equal_to<>>;
+  using Wakes = std::vector<std::shared_ptr<async::Channel<std::monostate>>>;
 
   void release(std::string_view path, PathLockMode mode);
-  void advance(Entries::iterator entry);
+  void release_locked(std::string_view path, PathLockMode mode, Wakes& wakes);
+  void advance_locked(Entries::iterator entry, Wakes& wakes);
 
+  mutable std::mutex mutex_;
   Entries entries_;
 };
 

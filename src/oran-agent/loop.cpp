@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <asio/cancellation_state.hpp>
+#include <asio/strand.hpp>
 #include <asio/this_coro.hpp>
 
 #include <oran/agent/scheduler.hpp>
@@ -60,7 +62,7 @@ void append_text_block(std::string& output, std::string_view text) {
 }
 
 [[nodiscard]] core::Error unsupported_response(std::string reason) {
-  return core::Error::internal("agent loop: response requires a later loop slice").with("reason", std::move(reason));
+  return core::Error::internal("agent loop: unexpected tool_use response").with("reason", std::move(reason));
 }
 
 [[nodiscard]] core::Error iteration_cap_error(std::uint32_t max_iterations) {
@@ -77,9 +79,9 @@ void append_text_block(std::string& output, std::string_view text) {
 }
 
 enum class ProviderPhase {
-  initial,
-  stream,
-  complete,
+  provider_initial,
+  provider_stream,
+  provider_complete,
 };
 
 class ProviderPhaseSink final : public provider::EventSink {
@@ -87,15 +89,7 @@ public:
   explicit ProviderPhaseSink(provider::EventSink* inner) noexcept : inner_{inner} {}
 
   [[nodiscard]] std::string_view cancellation_phase() const noexcept {
-    switch (phase_) {
-      case ProviderPhase::initial:
-        return "provider_initial";
-      case ProviderPhase::stream:
-        return "provider_stream";
-      case ProviderPhase::complete:
-        return "provider_complete";
-    }
-    return "provider_initial";
+    return core::enum_name(phase_);
   }
 
   void on_text_delta(std::string_view delta) override {
@@ -127,7 +121,7 @@ public:
   }
 
   void on_done(core::StopReason stop_reason) override {
-    phase_ = ProviderPhase::complete;
+    phase_ = ProviderPhase::provider_complete;
     if (inner_ != nullptr) {
       inner_->on_done(stop_reason);
     }
@@ -135,13 +129,13 @@ public:
 
 private:
   void mark_streaming() noexcept {
-    if (phase_ == ProviderPhase::initial) {
-      phase_ = ProviderPhase::stream;
+    if (phase_ == ProviderPhase::provider_initial) {
+      phase_ = ProviderPhase::provider_stream;
     }
   }
 
   provider::EventSink* inner_;
-  ProviderPhase phase_{ProviderPhase::initial};
+  ProviderPhase phase_{ProviderPhase::provider_initial};
 };
 
 [[nodiscard]] std::vector<core::ToolUseContent> tool_uses_in(std::span<const core::Content> blocks) {
@@ -363,7 +357,8 @@ public:
     // stream private handoff text to the host's answer sink.
     std::uint32_t context_iteration = 0;
     const detail::SummarySender summarize =
-        [&](provider::Request request) -> async::Awaitable<core::Result<provider::Response>> {
+        [this, &observer, &context_iteration, &last_target, &total_usage](
+            provider::Request request) -> async::Awaitable<core::Result<provider::Response>> {
       auto summary_route = route_;
       summary_route.primary.thinking_budget.reset();
       for (auto& target : summary_route.fallbacks)
@@ -388,6 +383,17 @@ public:
       co_return std::move(outcome.response);
     };
     auto loaded = inputs.checkpoint.covered_sequence;
+    const std::size_t frame_tokens = detail::estimate_frame_tokens(budget_frame);
+    const std::size_t reserve_tokens =
+        static_cast<std::size_t>(budget_frame.max_tokens.value_or(4096)) + budget_frame.thinking_budget.value_or(0);
+    const auto recalculate_estimated_input = [&view, frame_tokens] {
+      std::size_t total = frame_tokens + detail::estimate_summary_tokens(view.checkpoint.summary);
+      for (const auto& message : view.messages) {
+        total += detail::estimate_message_tokens(message);
+      }
+      return total;
+    };
+    std::size_t estimated_input = frame_tokens + detail::estimate_summary_tokens(view.checkpoint.summary);
     while (loaded < inputs.history_end) {
       if (!inputs.history_loader)
         co_return std::unexpected(co_await observer.fail(core::Error::invalid_argument("missing history reader"),
@@ -398,17 +404,34 @@ public:
         auto error = page ? core::Error::storage("incomplete context history page") : page.error();
         co_return std::unexpected(co_await observer.fail(std::move(error), "context", {total_usage, 0, last_target}));
       }
+      if (const auto cancellation = co_await asio::this_coro::cancellation_state;
+          cancellation.cancelled() != asio::cancellation_type::none) {
+        co_return std::unexpected(
+            co_await observer.fail(core::Error::cancelled(), "context", {total_usage, 0, last_target}));
+      }
       for (auto& message : *page) {
+        const std::size_t msg_tokens = inputs.context.count_tokens ? 0U : detail::estimate_message_tokens(message);
         view.messages.push_back(std::move(message));
         ++loaded;
+        if (!inputs.context.count_tokens) {
+          estimated_input += msg_tokens;
+          const std::size_t current = std::min(estimated_input, inputs.context.max_tokens + 1) + reserve_tokens;
+          const bool hard = current > inputs.context.max_tokens;
+          if (current <= inputs.context.max_tokens * 3 / 4 || (view.deferred && !hard)) {
+            continue;
+          }
+        }
         if (auto fitted = co_await detail::fit_context(view, budget_frame, inputs.context, summarize); !fitted)
           co_return std::unexpected(co_await observer.fail(fitted.error(), "context", {total_usage, 0, last_target}));
+        if (!inputs.context.count_tokens) {
+          estimated_input = recalculate_estimated_input();
+        }
       }
     }
     view.messages.insert(view.messages.end(), transcript.begin(), transcript.end());
 
     for (std::uint32_t iteration = 1; iteration <= options_.max_iterations; ++iteration) {
-      const auto progress = [&] {
+      const auto progress = [&total_usage, iteration, &last_target] {
         return detail::TurnProgress{.usage = total_usage, .iterations = iteration, .target = last_target};
       };
       context_iteration = iteration;
@@ -505,7 +528,9 @@ public:
         ToolScheduler* scheduler = inputs.scheduler;
         if (scheduler == nullptr) {
           if (!owned_scheduler.has_value()) {
-            owned_scheduler.emplace(inputs.dispatch_context->executor, *inputs.tools, ToolSchedulerOptions{});
+            owned_scheduler.emplace(asio::make_strand(co_await asio::this_coro::executor),
+                                    *inputs.tools,
+                                    ToolSchedulerOptions{});
           }
           scheduler = &*owned_scheduler;
         }
@@ -522,11 +547,24 @@ public:
 
         core::Result<std::vector<ToolBatchResult>> batch_result =
             std::unexpected(core::Error::internal("agent loop: scheduler produced no batch result"));
+        std::exception_ptr batch_exception;
         {
           ScopedDispatchContext dispatch_context{*inputs.dispatch_context,
                                                  dispatch_parent_turn_id(inputs),
                                                  inputs.active_tools};
-          batch_result = co_await scheduler->run_batch(std::move(batch), *inputs.dispatch_context);
+          try {
+            batch_result = co_await scheduler->run_batch(std::move(batch), *inputs.dispatch_context);
+          } catch (...) {
+            batch_exception = std::current_exception();
+          }
+          if (owned_scheduler.has_value()) {
+            // Drain any lagging calls before restoring dispatch_context or returning
+            // so nothing can outlive the fallback scheduler or caller-borrowed services.
+            static_cast<void>(co_await owned_scheduler->wait_idle(inputs.dispatch_context));
+          }
+        }
+        if (batch_exception) {
+          std::rethrow_exception(batch_exception);
         }
 
         // A batch-level error is parent cancellation. A per-call infrastructure
@@ -534,6 +572,9 @@ public:
         // a model-repairable error becomes an error tool_result block.
         auto tool_results = collect_tool_results(std::move(batch_result));
         if (!tool_results) {
+          if (tool_results.error().kind() == core::ErrorKind::cancelled) {
+            co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
+          }
           co_return std::unexpected(
               co_await observer.fail(with_cancellation_phase(std::move(tool_results).error(), "tools"),
                                      "tools",

@@ -112,15 +112,16 @@ core::Result<void> ApprovalBroker::check(const ApprovalToken& token,
   // The authority owns expiry / tool / identity / input / MAC checks and
   // attaches its own `reason` context entries on failure (see
   // `approval.cpp`). Propagating the authority's error preserves those
-  // entries verbatim, which the audit slice will rely on.
+  // entries verbatim, which audit sinks record.
   if (auto verified = authority_.verify(token, tool_name, input, identity, now); !verified) {
     return std::unexpected(std::move(verified.error()));
   }
 
+  // `authority_.verify` already checked `token.input_hash` against `input`.
   const Key probe{
       .tool_name = std::string{tool_name},
       .identity = std::string{identity},
-      .input_hash = ApprovalAuthority::input_hash(input),
+      .input_hash = token.input_hash,
   };
   const auto it = grants_.find(probe);
   if (it == grants_.end()) {

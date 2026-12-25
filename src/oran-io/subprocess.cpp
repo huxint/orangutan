@@ -23,52 +23,21 @@
 #include <oran/core/error.hpp>
 #include <oran/io/blocking.hpp>
 
+#include "_impl/fd_utils.hpp"
+
 namespace orangutan::io {
 namespace {
+
+using detail::UniqueFd;
 
 constexpr std::size_t kMaxCommandBytes = 32U * 1024U;
 constexpr std::size_t kMinOutputBytes = 256U;
 constexpr std::size_t kMaxOutputBytes = 16U * 1024U * 1024U;
+constexpr std::size_t kDrainChunkBudget = 64U * 1024U;
 constexpr auto kMaxTimeout = std::chrono::milliseconds{300'000};
-constexpr auto kKillGrace = std::chrono::milliseconds{150};
-
-class UniqueFd {
-public:
-  explicit UniqueFd(int fd = -1) noexcept : fd_{fd} {}
-  UniqueFd(const UniqueFd&) = delete;
-  UniqueFd& operator=(const UniqueFd&) = delete;
-  UniqueFd(UniqueFd&& other) noexcept : fd_{other.release()} {}
-  UniqueFd& operator=(UniqueFd&& other) noexcept {
-    if (this != &other) {
-      reset(other.release());
-    }
-    return *this;
-  }
-  ~UniqueFd() {
-    reset();
-  }
-
-  [[nodiscard]] int get() const noexcept {
-    return fd_;
-  }
-  [[nodiscard]] bool valid() const noexcept {
-    return fd_ >= 0;
-  }
-  [[nodiscard]] int release() noexcept {
-    const int fd = fd_;
-    fd_ = -1;
-    return fd;
-  }
-  void reset(int next = -1) noexcept {
-    if (fd_ >= 0) {
-      static_cast<void>(::close(fd_));
-    }
-    fd_ = next;
-  }
-
-private:
-  int fd_{-1};
-};
+// Kept below ToolScheduler::kCancellationGrace (100 ms) so SIGTERM-ignoring
+// children escalate to SIGKILL and settle without triggering cancellation_lag.
+constexpr auto kKillGrace = std::chrono::milliseconds{50};
 
 [[nodiscard]] core::Error errno_error(std::string message, int err) {
   return core::Error::io(std::move(message))
@@ -128,15 +97,22 @@ void trim_trailing_incomplete_utf8(std::string& text) noexcept {
   }
 }
 
-void drain_pipe(UniqueFd& fd, std::string& out, bool& truncated, std::size_t max_bytes) {
+void drain_pipe(UniqueFd& fd,
+                std::string& out,
+                bool& truncated,
+                std::size_t max_bytes,
+                std::size_t max_drain_bytes) {
   if (!fd.valid()) {
     return;
   }
   std::array<char, 4096> buffer{};
-  while (true) {
-    const auto n = ::read(fd.get(), buffer.data(), buffer.size());
+  std::size_t drained = 0;
+  while (drained < max_drain_bytes) {
+    const auto chunk = std::min(buffer.size(), max_drain_bytes - drained);
+    const auto n = ::read(fd.get(), buffer.data(), chunk);
     if (n > 0) {
       const auto count = static_cast<std::size_t>(n);
+      drained += count;
       if (out.size() < max_bytes) {
         const auto room = max_bytes - out.size();
         const auto take = std::min(room, count);
@@ -170,13 +146,19 @@ void terminate_process_group(pid_t pid, bool& reaped, int& raw_status) noexcept 
   }
   static_cast<void>(::kill(-pid, SIGTERM));
   const auto grace_end = std::chrono::steady_clock::now() + kKillGrace;
-  while (std::chrono::steady_clock::now() < grace_end) {
+  while (true) {
     const pid_t w = ::waitpid(pid, &raw_status, WNOHANG);
     if (w == pid || (w < 0 && errno == ECHILD)) {
       reaped = true;
       return;
     }
-    ::poll(nullptr, 0, 15);
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= grace_end) {
+      break;
+    }
+    const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(grace_end - now).count();
+    const int wait_ms = static_cast<int>(std::clamp<long long>(remaining_ms, 1, 5));
+    ::poll(nullptr, 0, wait_ms);
   }
   static_cast<void>(::kill(-pid, SIGKILL));
   while (true) {
@@ -300,8 +282,9 @@ void terminate_process_group(pid_t pid, bool& reaped, int& raw_status) noexcept 
     if (now >= deadline) {
       result.timed_out = true;
       terminate_process_group(pid, reaped, raw_status);
-      drain_pipe(stdout_pipe->first, result.stdout_text, result.stdout_truncated, options.max_output_bytes);
-      drain_pipe(stderr_pipe->first, result.stderr_text, result.stderr_truncated, options.max_output_bytes);
+      const auto final_drain = std::max(options.max_output_bytes, kDrainChunkBudget);
+      drain_pipe(stdout_pipe->first, result.stdout_text, result.stdout_truncated, options.max_output_bytes, final_drain);
+      drain_pipe(stderr_pipe->first, result.stderr_text, result.stderr_truncated, options.max_output_bytes, final_drain);
       break;
     }
 
@@ -316,12 +299,20 @@ void terminate_process_group(pid_t pid, bool& reaped, int& raw_status) noexcept 
 
     const auto remaining_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-    const int wait_ms = static_cast<int>(std::clamp<long long>(remaining_ms, 1, 25));
+    const int wait_ms = static_cast<int>(std::clamp<long long>(remaining_ms, 1, 15));
     if (count > 0) {
       const int ready = ::poll(pfds.data(), count, wait_ms);
       if (ready > 0) {
-        drain_pipe(stdout_pipe->first, result.stdout_text, result.stdout_truncated, options.max_output_bytes);
-        drain_pipe(stderr_pipe->first, result.stderr_text, result.stderr_truncated, options.max_output_bytes);
+        drain_pipe(stdout_pipe->first,
+                   result.stdout_text,
+                   result.stdout_truncated,
+                   options.max_output_bytes,
+                   kDrainChunkBudget);
+        drain_pipe(stderr_pipe->first,
+                   result.stderr_text,
+                   result.stderr_truncated,
+                   options.max_output_bytes,
+                   kDrainChunkBudget);
       }
     } else {
       ::poll(nullptr, 0, wait_ms);
@@ -331,8 +322,16 @@ void terminate_process_group(pid_t pid, bool& reaped, int& raw_status) noexcept 
       const pid_t w = ::waitpid(pid, &raw_status, WNOHANG);
       if (w == pid) {
         reaped = true;
-        drain_pipe(stdout_pipe->first, result.stdout_text, result.stdout_truncated, options.max_output_bytes);
-        drain_pipe(stderr_pipe->first, result.stderr_text, result.stderr_truncated, options.max_output_bytes);
+        drain_pipe(stdout_pipe->first,
+                   result.stdout_text,
+                   result.stdout_truncated,
+                   options.max_output_bytes,
+                   kDrainChunkBudget);
+        drain_pipe(stderr_pipe->first,
+                   result.stderr_text,
+                   result.stderr_truncated,
+                   options.max_output_bytes,
+                   kDrainChunkBudget);
       } else if (w < 0 && errno != EINTR) {
         reaped = true;
       }

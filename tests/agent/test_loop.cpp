@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -20,8 +21,11 @@
 #include <asio/bind_cancellation_slot.hpp>
 #include <asio/cancellation_signal.hpp>
 #include <asio/co_spawn.hpp>
+#include <asio/detached.hpp>
 #include <asio/post.hpp>
+#include <asio/steady_timer.hpp>
 #include <asio/this_coro.hpp>
+#include <asio/use_awaitable.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -1367,7 +1371,7 @@ TEST_CASE("Loop rejects tool-use responses without dispatch services", "[unit][a
 
     REQUIRE_FALSE(result.has_value());
     REQUIRE(result.error().kind() == core::ErrorKind::internal);
-    REQUIRE(result.error().message() == "agent loop: response requires a later loop slice");
+    REQUIRE(result.error().message() == "agent loop: unexpected tool_use response");
   });
 }
 
@@ -1414,7 +1418,7 @@ TEST_CASE("Loop persists loop-boundary error trace rows", "[unit][agent][loop][t
 
     REQUIRE_FALSE(result.has_value());
     REQUIRE(result.error().kind() == core::ErrorKind::internal);
-    REQUIRE(result.error().message() == "agent loop: response requires a later loop slice");
+    REQUIRE(result.error().message() == "agent loop: unexpected tool_use response");
 
     auto row = co_await trace.get_turn(turn_id_with(0x44));
     REQUIRE(row.has_value());
@@ -2706,4 +2710,177 @@ TEST_CASE("Loop with no iterations makes no provider request or trace row", "[un
     REQUIRE(row.has_value());
     CHECK_FALSE(row->has_value());
   });
+}
+
+TEST_CASE("Loop fallback owned_scheduler runs parallel batches safely on multi-threaded executors",
+          "[unit][agent][loop][scheduler]") {
+  async::Runtime runtime{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 4}};
+  REQUIRE(runtime.start().has_value());
+
+  std::optional<core::Result<agent::RunTurnResult>> turn_result;
+  std::exception_ptr failure;
+  std::atomic<int> calls{0};
+
+  asio::co_spawn(
+      runtime.executor(),
+      [&runtime, &turn_result, &calls]() -> async::Awaitable<void> {
+        RecordingSequenceProvider provider{std::vector<provider::Response>{
+            provider::Response{
+                .blocks =
+                    {
+                        core::ToolUseContent{.id = "c1", .name = "WriteWork", .input_json = R"({"path":"same.txt"})"},
+                        core::ToolUseContent{.id = "c2", .name = "WriteWork", .input_json = R"({"path":"same.txt"})"},
+                        core::ToolUseContent{.id = "c3", .name = "WriteWork", .input_json = R"({"path":"other.txt"})"},
+                        core::ToolUseContent{.id = "c4", .name = "WriteWork", .input_json = R"({"path":"third.txt"})"},
+                    },
+                .stop_reason = core::StopReason::tool_use,
+                .usage = {},
+                .model_used = std::nullopt,
+            },
+            provider::Response{
+                .blocks = {core::TextContent{.text = "all done"}},
+                .stop_reason = core::StopReason::end_turn,
+                .usage = {},
+                .model_used = std::nullopt,
+            },
+        }};
+        agent::Loop loop{provider, default_route()};
+        tool::Registry registry;
+        core::ToolDef def{
+            .name = "WriteWork",
+            .description = "write test tool",
+            .input_schema_json = R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})",
+            .required_capabilities = {core::Capability::write_file},
+        };
+        REQUIRE(registry
+                    .add(std::move(def),
+                         [&calls](std::string_view input,
+                                  tool::DispatchContext& ctx) -> async::Awaitable<core::Result<tool::Output>> {
+                           const auto slept = co_await async::sleep_for(ctx.executor, 15ms);
+                           if (!slept) {
+                             co_return std::unexpected(slept.error());
+                           }
+                           calls.fetch_add(1, std::memory_order_relaxed);
+                           co_return tool::Output::text_only(std::string{input});
+                         })
+                    .has_value());
+
+        const auto tmp_dir = std::filesystem::temp_directory_path() /
+                             ("oran-loop-mt-sched-" +
+                              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(tmp_dir);
+        auto workspace = tool::Workspace::create(tmp_dir.string());
+        REQUIRE(workspace.has_value());
+
+        auto rules = allow_all_rules();
+        permission::RecordingAuditSink audit;
+        tool::DispatchContext ctx = tool::DispatchContext::for_now(
+            runtime.cpu_executor(), rules, audit, "scope-mt", "coder", "operator-mt");
+        ctx.workspace = &*workspace;
+
+        const auto catalog = registry.catalog();
+        const std::vector<core::Message> tail{core::Message::user_text("run parallel writes")};
+        auto inputs = base_inputs(catalog, tail);
+        inputs.tools = &registry;
+        inputs.dispatch_context = &ctx;
+        inputs.scheduler = nullptr;  // Exercise fallback owned_scheduler path.
+
+        turn_result = co_await loop.run_turn(inputs);
+        std::error_code ec;
+        std::filesystem::remove_all(tmp_dir, ec);
+        runtime.stop();
+      },
+      [&failure, &runtime](std::exception_ptr ep) {
+        failure = ep;
+        if (ep) {
+          runtime.stop();
+        }
+      });
+
+  REQUIRE(runtime.join().has_value());
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+  REQUIRE(turn_result.has_value());
+  REQUIRE(turn_result->has_value());
+  REQUIRE((*turn_result)->text == "all done");
+  REQUIRE(calls.load(std::memory_order_relaxed) == 4);
+}
+
+TEST_CASE("Loop fallback owned_scheduler joins lagging tools before returning on cancellation",
+          "[unit][agent][loop][scheduler][cancellation]") {
+  asio::io_context io;
+  asio::cancellation_signal signal;
+  std::atomic<bool> tool_started{false};
+  std::atomic<bool> tool_finished{false};
+  bool finished_before_return = false;
+
+  RecordingSequenceProvider provider{std::vector<provider::Response>{
+      provider::Response{
+          .blocks = {core::ToolUseContent{.id = "lag1", .name = "LagTool", .input_json = "{}"}},
+          .stop_reason = core::StopReason::tool_use,
+          .usage = {},
+          .model_used = std::nullopt,
+      },
+  }};
+  agent::Loop loop{provider, default_route()};
+  tool::Registry registry;
+  REQUIRE(registry
+              .add(canned_tool_def("LagTool"),
+                   [&tool_started, &tool_finished](
+                       std::string_view, tool::DispatchContext& ctx) -> async::Awaitable<core::Result<tool::Output>> {
+                     tool_started.store(true, std::memory_order_release);
+                     // Ignore cancellation and outlive ToolScheduler's 100 ms grace window.
+                     co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
+                     static_cast<void>(co_await async::sleep_for(ctx.executor, 180ms));
+                     tool_finished.store(true, std::memory_order_release);
+                     co_return tool::Output::text_only("lagged");
+                   })
+              .has_value());
+
+  auto rules = allow_all_rules();
+  permission::RecordingAuditSink audit;
+  auto ctx = dispatch_context(io, rules, audit);
+  const auto catalog = registry.catalog();
+  const std::vector<core::Message> tail{core::Message::user_text("cancel lagging fallback tool")};
+  auto inputs = base_inputs(catalog, tail);
+  inputs.tools = &registry;
+  inputs.dispatch_context = &ctx;
+  inputs.scheduler = nullptr;  // Exercise fallback owned_scheduler path.
+
+  std::optional<core::Result<agent::RunTurnResult>> result;
+  std::exception_ptr failure;
+  asio::co_spawn(
+      io,
+      [&loop, &inputs]() -> async::Awaitable<core::Result<agent::RunTurnResult>> {
+        co_return co_await loop.run_turn(inputs);
+      },
+      asio::bind_cancellation_slot(
+          signal.slot(),
+          [&failure, &result, &tool_finished, &finished_before_return, &io](
+              std::exception_ptr ep, core::Result<agent::RunTurnResult> r) {
+            failure = ep;
+            finished_before_return = tool_finished.load(std::memory_order_acquire);
+            result = std::move(r);
+            io.stop();
+          }));
+
+  asio::steady_timer cancel_timer{io, 20ms};
+  cancel_timer.async_wait([&signal](std::error_code ec) {
+    if (!ec) {
+      signal.emit(asio::cancellation_type::terminal);
+    }
+  });
+  io.run();
+
+  if (failure) {
+    std::rethrow_exception(failure);
+  }
+  REQUIRE(tool_started.load(std::memory_order_acquire));
+  REQUIRE(finished_before_return);
+  REQUIRE(result.has_value());
+  REQUIRE_FALSE(result->has_value());
+  REQUIRE(result->error().kind() == core::ErrorKind::cancelled);
+  REQUIRE(contains_context(result->error(), "reason", "parent_cancelled"));
+  REQUIRE(contains_context(result->error(), "cancellation_phase", "tools"));
 }

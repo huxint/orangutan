@@ -462,13 +462,27 @@ TEST_CASE("read_text_file_ranged trims a byte range that splits a UTF-8 code poi
 
   test::run_async([&](asio::io_context& context) -> async::Awaitable<void> {
     io::ReadTextOptions options;
-    // Ask for the first two bytes of the multi-byte character — the helper
-    // should adjust the tail back to the previous code-point boundary.
-    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 1, .length_bytes = 2}};
+    // Ask for the first two bytes of the multi-byte character (0-based offset 0)
+    // — the helper adjusts the tail back to the previous code-point boundary.
+    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 0, .length_bytes = 2}};
     auto result = co_await io::read_text_file_ranged(context.get_executor(), file.string(), options);
     REQUIRE(result.has_value());
     REQUIRE(result->text.empty());
     REQUIRE(result->returned_bytes == 0);
+
+    // Byte 0 is readable when the requested span covers the full code point.
+    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 0, .length_bytes = 3}};
+    auto full_char = co_await io::read_text_file_ranged(context.get_executor(), file.string(), options);
+    REQUIRE(full_char.has_value());
+    REQUIRE(full_char->text == "\xE4\xB8\xAD");
+    REQUIRE(full_char->returned_bytes == 3);
+
+    // Starting mid-code-point skips leading continuation bytes and keeps trailing ASCII.
+    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 1, .length_bytes = 3}};
+    auto mid_char = co_await io::read_text_file_ranged(context.get_executor(), file.string(), options);
+    REQUIRE(mid_char.has_value());
+    REQUIRE(mid_char->text == "x");
+    REQUIRE(mid_char->returned_bytes == 1);
   });
 }
 
@@ -515,7 +529,7 @@ TEST_CASE("read_text_file_ranged rejects zero range fields", "[unit][io][range]"
     REQUIRE_FALSE(zero_start.has_value());
     REQUIRE(zero_start.error().kind() == core::ErrorKind::invalid_argument);
 
-    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 1, .length_bytes = 0}};
+    options.range = io::FileRange{.bytes = io::FileRange::ByteSpan{.offset_bytes = 0, .length_bytes = 0}};
     auto zero_length = co_await io::read_text_file_ranged(context.get_executor(), file.string(), options);
     REQUIRE_FALSE(zero_length.has_value());
     REQUIRE(zero_length.error().kind() == core::ErrorKind::invalid_argument);

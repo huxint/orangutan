@@ -13,31 +13,15 @@
 
 #include <oran/core/turn_id.hpp>
 
+#include "_impl/fd_utils.hpp"
+
 namespace orangutan::io {
 namespace {
 
-class Descriptor {
-public:
-  explicit Descriptor(int value) : value_{value} {}
-  ~Descriptor() {
-    if (value_ >= 0)
-      ::close(value_);
-  }
-  Descriptor(const Descriptor&) = delete;
-  Descriptor& operator=(const Descriptor&) = delete;
-  int get() const noexcept {
-    return value_;
-  }
-  int release() noexcept {
-    return std::exchange(value_, -1);
-  }
+using detail::UniqueFd;
 
-private:
-  int value_;
-};
-
-core::Error failure(std::string message) {
-  return core::Error::io(std::move(message)).with("cause", std::error_code{errno, std::generic_category()}.message());
+core::Error failure(std::string message, int err = errno) {
+  return core::Error::io(std::move(message)).with("cause", std::error_code{err, std::generic_category()}.message());
 }
 
 bool valid_name(std::string_view name) {
@@ -97,7 +81,7 @@ core::Result<PrivateDirectory> PrivateDirectory::open(std::string path) {
   const bool created = std::filesystem::create_directories(path, error);
   if (error)
     return std::unexpected(core::Error::io("cannot create application directory").with("cause", error.message()));
-  Descriptor descriptor{::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
+  UniqueFd descriptor{::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)};
   if (descriptor.get() < 0)
     return std::unexpected(failure("cannot open application directory"));
   if (created && ::fchmod(descriptor.get(), 0700) != 0)
@@ -115,7 +99,7 @@ core::Result<std::optional<std::string>> PrivateDirectory::read(std::string_view
   if (!valid_name(name) || max_bytes == 0)
     return std::unexpected(core::Error::invalid_argument("invalid private file read"));
   const std::string filename{name};
-  Descriptor file{::openat(descriptor_, filename.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+  UniqueFd file{::openat(descriptor_, filename.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
   if (file.get() < 0) {
     if (errno == ENOENT)
       return std::nullopt;
@@ -149,7 +133,7 @@ core::Result<void> PrivateDirectory::write(std::string_view name, std::string_vi
     return std::unexpected(std::move(id).error());
   const auto temporary = ".write-" + core::format_turn_id_hex(*id);
   const std::string filename{name};
-  Descriptor file{::openat(descriptor_, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
+  UniqueFd file{::openat(descriptor_, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)};
   if (file.get() < 0)
     return std::unexpected(failure("cannot create private application file"));
   core::Result<void> result;
@@ -163,8 +147,10 @@ core::Result<void> PrivateDirectory::write(std::string_view name, std::string_vi
     }
     offset += static_cast<std::size_t>(count);
   }
-  if (result && ::fsync(file.get()) != 0)
-    result = std::unexpected(failure("cannot sync application file"));
+  if (result) {
+    if (const int err = detail::sync_fd(file.get()); err != 0)
+      result = std::unexpected(failure("cannot sync application file", err));
+  }
   if (result && ::renameat(descriptor_, temporary.c_str(), descriptor_, filename.c_str()) != 0) {
     result = std::unexpected(failure("cannot replace application file"));
   }
@@ -172,8 +158,8 @@ core::Result<void> PrivateDirectory::write(std::string_view name, std::string_vi
     ::unlinkat(descriptor_, temporary.c_str(), 0);
     return result;
   }
-  if (::fsync(descriptor_) != 0)
-    return std::unexpected(failure("cannot sync application directory"));
+  if (const int err = detail::sync_fd(descriptor_); err != 0)
+    return std::unexpected(failure("cannot sync application directory", err));
   return {};
 }
 
@@ -181,7 +167,7 @@ core::Result<FileLock> PrivateDirectory::lock(std::string_view name) const {
   if (!valid_name(name))
     return std::unexpected(core::Error::invalid_argument("invalid application lock name"));
   const std::string filename{name};
-  Descriptor file{
+  UniqueFd file{
       ::openat(descriptor_, filename.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)};
   if (file.get() < 0)
     return std::unexpected(failure("cannot open application lock"));
