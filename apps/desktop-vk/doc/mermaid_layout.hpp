@@ -1,11 +1,10 @@
 #pragma once
 
-#include <array>
-#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "doc/mermaid_ast.hpp"
+#include "doc/scene_primitives.hpp"
 #include "text/text_types.hpp"
 #include "ui/geometry.hpp"
 #include "ui/theme.hpp"
@@ -41,41 +40,6 @@ struct DiagramPalette {
   [[nodiscard]] static DiagramPalette for_theme(bool dark, bool on_accent, Color accent, Color canvas) noexcept;
 };
 
-/// A single GPU-ready vector primitive in diagram-local coordinates.
-/// `rect` is ALWAYS a positive axis-aligned bounding box so viewport culling and translation work uniformly.
-struct DiagramPrimitive {
-  enum class Kind : std::uint8_t {
-    rect = 0,
-    circle,
-    line,
-    dashed_line,
-    triangle,
-    arc,
-  };
-
-  Kind kind{Kind::rect};
-  Rect rect{};
-  /// Coordinates relative to (rect.x, rect.y):
-  /// - line:        (x0, y0, x1, y1, 0, 0)
-  /// - dashed_line: (x0, y0, x1, y1, dash_len, gap_len)
-  /// - triangle:    (x0, y0, x1, y1, x2, y2)
-  /// - arc:         (start_rad, sweep_rad, 0, 0, 0, 0) centered at rect.center()
-  std::array<float, 6> aux{};
-  float radius{0.0F};
-  Color fill{};
-  Color border{};
-  float border_w{0.0F};
-};
-
-struct DiagramLabel {
-  Rect box{};
-  float baseline{0.0F};
-  float pt{type::label};
-  FontStyle font{FontStyle::medium};
-  Color color{};
-  std::string text{};
-};
-
 /// Laid-out bounding box of a diagram node or participant (exposed for geometric tests).
 struct DiagramNodeBox {
   std::string id{};
@@ -89,17 +53,19 @@ struct DiagramContainerBox {
   Rect rect{};
 };
 
+/// Pure vector layout output in scene-local coordinates with origin `(0, 0)`.
+/// `primitives` and `labels` follow the shared `doc/scene_primitives.hpp` contracts.
 struct DiagramScene {
   float width{0.0F};
   float height{0.0F};
-  std::vector<DiagramPrimitive> primitives{};
-  std::vector<DiagramLabel> labels{};
+  std::vector<ScenePrimitive> primitives{};
+  std::vector<SceneLabel> labels{};
   std::vector<DiagramNodeBox> node_boxes{};
   std::vector<DiagramContainerBox> container_boxes{};
 };
 
 /// Pure value layout: transforms a parsed `MermaidDiagram` into exact vector primitives & positioned labels.
-/// When `max_width > 0` and the natural width exceeds `max_width` moderately (up to ~1.28x), scales vector
+/// When `max_width > 0` and the natural width exceeds `max_width` moderately (up to ~1.30x), scales vector
 /// coordinates & typography cleanly to fit without horizontal clipping; wider diagrams remain scrollable.
 [[nodiscard]] DiagramScene layout_mermaid(const MermaidDiagram& diagram,
                                           const DiagramPalette& palette,

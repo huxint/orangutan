@@ -3408,7 +3408,7 @@ TEST_CASE(
     check_scene_well_formed(cyc);
     REQUIRE(cyc.container_boxes.size() == 1U);
     const Rect sg_box = cyc.container_boxes[0].rect;
-    const auto cache_lbl = std::ranges::find_if(cyc.labels, [](const DiagramLabel& l) { return l.text == "cache"; });
+    const auto cache_lbl = std::ranges::find_if(cyc.labels, [](const SceneLabel& l) { return l.text == "cache"; });
     REQUIRE(cache_lbl != cyc.labels.end());
     REQUIRE(cache_lbl->box.y + cache_lbl->box.h <= sg_box.y + 2.0F);
     REQUIRE(find_box(cyc, "A").center_y() == Catch::Approx(find_box(cyc, "E").center_y()).margin(6.0F));
@@ -3461,11 +3461,11 @@ TEST_CASE(
     REQUIRE(seq.container_boxes.size() == 1U);
     REQUIRE(seq.container_boxes[0].rect.h > 60.0F);
     // Dashed lifelines + activation bars + triangles emitted cleanly.
-    REQUIRE(std::ranges::any_of(seq.primitives, [](const DiagramPrimitive& p) {
-      return p.kind == DiagramPrimitive::Kind::dashed_line;
+    REQUIRE(std::ranges::any_of(seq.primitives, [](const ScenePrimitive& p) {
+      return p.kind == ScenePrimitiveKind::dashed_line;
     }));
     REQUIRE(std::ranges::any_of(seq.primitives,
-                                [](const DiagramPrimitive& p) { return p.kind == DiagramPrimitive::Kind::triangle; }));
+                                [](const ScenePrimitive& p) { return p.kind == ScenePrimitiveKind::triangle; }));
   }
 }
 
@@ -6306,5 +6306,217 @@ TEST_CASE("Math engine hardening covers matrix DoS caps, delimiter recovery, pha
                     measurer);
     REQUIRE(tall10.body.glyphs.size() > tall4.body.glyphs.size() + 6U);
     REQUIRE(tall10.body.height() > tall4.body.height() * 2.0F);
+  }
+}
+
+TEST_CASE("Mermaid parser and layout regressions: DoS caps, scale_scene borderless, -x IDs, quotes, loops, sequence",
+          "[unit][desktop-core][mermaid][regression]") {
+  using namespace orangutan::vkui;
+  using namespace orangutan::vkui::mermaid;
+
+  FixedAdvanceMeasurer measurer;
+  const DiagramPalette pal = DiagramPalette::for_theme(false, false, hex(0x5A67D8), hex(0xF7F8FC));
+
+  SECTION("Flowchart edge-explosion, subgraph, sequence step, iterative DFS, and Sugiyama dummy caps stay bounded") {
+    std::string explode = "flowchart LR\n  ";
+    for (int i = 0; i < 300; ++i) {
+      if (i > 0) {
+        explode.append(" & ");
+      }
+      explode.append("L" + std::to_string(i));
+    }
+    explode.append(" --> ");
+    for (int i = 0; i < 300; ++i) {
+      if (i > 0) {
+        explode.append(" & ");
+      }
+      explode.append("R" + std::to_string(i));
+    }
+    explode.push_back('\n');
+
+    const MermaidDiagram exp_diag = parse_mermaid(explode);
+    REQUIRE(exp_diag.valid());
+    const auto* exp_fc = std::get_if<FlowchartDiagram>(&exp_diag.data);
+    REQUIRE(exp_fc != nullptr);
+    REQUIRE(exp_fc->nodes.size() <= 256U);
+    REQUIRE(exp_fc->edges.size() <= 1024U);
+
+    // Direct 1500-node deep chain + long skip edges + cycle back-edge proves iterative DFS & dummy node capping.
+    FlowchartDiagram deep{};
+    deep.kind = DiagramKind::flowchart;
+    deep.direction = FlowDirection::td;
+    constexpr std::size_t kChainLen = 1500U;
+    deep.nodes.reserve(kChainLen);
+    for (std::size_t i = 0U; i < kChainLen; ++i) {
+      deep.nodes.push_back(FlowNode{.id = "N" + std::to_string(i), .label = "N" + std::to_string(i)});
+    }
+    for (std::size_t i = 0U; i + 1U < kChainLen; ++i) {
+      deep.edges.push_back(FlowEdge{.from = "N" + std::to_string(i), .to = "N" + std::to_string(i + 1U)});
+    }
+    for (std::size_t i = 0U; i < 20U; ++i) {
+      deep.edges.push_back(FlowEdge{.from = "N" + std::to_string(i), .to = "N" + std::to_string(kChainLen - 1U - i)});
+    }
+    deep.edges.push_back(FlowEdge{.from = "N1499", .to = "N0"});
+    const DiagramScene deep_scene =
+        layout_mermaid(MermaidDiagram{.kind = DiagramKind::flowchart, .data = std::move(deep)}, pal, measurer);
+    REQUIRE(deep_scene.node_boxes.size() == kChainLen);
+    REQUIRE(std::isfinite(deep_scene.width));
+    REQUIRE(std::isfinite(deep_scene.height));
+
+    // Subgraph cap (64) and sequence step cap (512).
+    std::string many_sg = "flowchart TD\n";
+    for (int i = 0; i < 80; ++i) {
+      many_sg.append("  subgraph SG" + std::to_string(i) + "\n    A" + std::to_string(i) + "\n  end\n");
+    }
+    const MermaidDiagram sg_diag = parse_mermaid(many_sg);
+    REQUIRE(sg_diag.valid());
+    REQUIRE(std::get<FlowchartDiagram>(sg_diag.data).subgraphs.size() == 64U);
+
+    std::string many_seq = "sequenceDiagram\n";
+    for (int i = 0; i < 600; ++i) {
+      many_seq.append("  A->>B: msg " + std::to_string(i) + "\n");
+    }
+    const MermaidDiagram seq_diag = parse_mermaid(many_seq);
+    REQUIRE(seq_diag.valid());
+    REQUIRE(std::get<SequenceDiagram>(seq_diag.data).steps.size() == 512U);
+  }
+
+  SECTION("scale_scene preserves borderless primitives without inflating border_w from 0 to 0.85") {
+    const MermaidDiagram diag = parse_mermaid("flowchart LR\n  A[Alpha] -->|ok| B[Beta] --> C[Gamma] --> D[Delta]\n");
+    REQUIRE(diag.valid());
+
+    const DiagramScene unscaled = layout_mermaid(diag, pal, measurer, 0.0F);
+    const auto borderless_before =
+        std::ranges::count_if(unscaled.primitives, [](const ScenePrimitive& p) { return p.border_w == 0.0F; });
+    REQUIRE(borderless_before > 0);
+
+    const float target_w = unscaled.width * 0.85F;
+    const DiagramScene scaled = layout_mermaid(diag, pal, measurer, target_w);
+    REQUIRE(scaled.width == Catch::Approx(target_w).margin(1.0F));
+    const auto borderless_after =
+        std::ranges::count_if(scaled.primitives, [](const ScenePrimitive& p) { return p.border_w == 0.0F; });
+    REQUIRE(borderless_after == borderless_before);
+    REQUIRE(std::ranges::all_of(scaled.primitives,
+                                [](const ScenePrimitive& p) { return p.border_w == 0.0F || p.border_w >= 0.85F; }));
+  }
+
+  SECTION("Hyphenated sequence participant IDs containing -x do not hijack sequence arrow matching") {
+    const MermaidDiagram diag = parse_mermaid("sequenceDiagram\n"
+                                              "  service-x ->> DB: query\n"
+                                              "  service-x -x DB: timeout\n"
+                                              "  my-x-svc -->> target-x: reply\n"
+                                              "  A--xU: cancelled\n");
+    REQUIRE(diag.valid());
+    const auto* seq = std::get_if<SequenceDiagram>(&diag.data);
+    REQUIRE(seq != nullptr);
+    REQUIRE(seq->steps.size() == 4U);
+
+    const auto& m0 = std::get<SeqMessage>(seq->steps[0]);
+    REQUIRE(seq->participants[m0.from].id == "service-x");
+    REQUIRE(seq->participants[m0.to].id == "DB");
+    REQUIRE(m0.end_arrow == ArrowHead::normal);
+    REQUIRE_FALSE(m0.dashed);
+    REQUIRE(m0.label == "query");
+
+    const auto& m1 = std::get<SeqMessage>(seq->steps[1]);
+    REQUIRE(seq->participants[m1.from].id == "service-x");
+    REQUIRE(seq->participants[m1.to].id == "DB");
+    REQUIRE(m1.end_arrow == ArrowHead::cross);
+    REQUIRE_FALSE(m1.dashed);
+    REQUIRE(m1.label == "timeout");
+
+    const auto& m2 = std::get<SeqMessage>(seq->steps[2]);
+    REQUIRE(seq->participants[m2.from].id == "my-x-svc");
+    REQUIRE(seq->participants[m2.to].id == "target-x");
+    REQUIRE(m2.end_arrow == ArrowHead::normal);
+    REQUIRE(m2.dashed);
+
+    const auto& m3 = std::get<SeqMessage>(seq->steps[3]);
+    REQUIRE(seq->participants[m3.from].id == "A");
+    REQUIRE(seq->participants[m3.to].id == "U");
+    REQUIRE(m3.end_arrow == ArrowHead::cross);
+    REQUIRE(m3.dashed);
+  }
+
+  SECTION("Escaped quotes, duplicate subgraph IDs, bidirectional/stacked self-loops, and sequence edge cases") {
+    // Escaped trailing backslash before closing quote (`\\"`) does not eat trailing comments or `;` statements.
+    const MermaidDiagram q_diag = parse_mermaid("flowchart LR\n  A[\"dir\\\\\"] %% strip me\n  A[\"x\\\\\"]; B[ok]\n");
+    REQUIRE(q_diag.valid());
+    const auto* q_fc = std::get_if<FlowchartDiagram>(&q_diag.data);
+    REQUIRE(q_fc != nullptr);
+    REQUIRE(q_fc->nodes.size() == 2U);
+    REQUIRE(q_fc->nodes[0].label == "x\\");
+    REQUIRE(q_fc->nodes[1].id == "B");
+    REQUIRE(q_fc->nodes[1].label == "ok");
+
+    // Duplicate nested and sibling subgraph IDs are disambiguated without parent cycles.
+    const MermaidDiagram dup_diag = parse_mermaid("flowchart TD\n"
+                                                  "  subgraph G[Outer]\n"
+                                                  "    A[One]\n"
+                                                  "    subgraph G[Inner]\n"
+                                                  "      B[Two]\n"
+                                                  "    end\n"
+                                                  "  end\n"
+                                                  "  subgraph G[Sibling]\n"
+                                                  "    C[Three]\n"
+                                                  "  end\n"
+                                                  "  A --> B --> C\n");
+    REQUIRE(dup_diag.valid());
+    const auto* dup_fc = std::get_if<FlowchartDiagram>(&dup_diag.data);
+    REQUIRE(dup_fc != nullptr);
+    REQUIRE(dup_fc->subgraphs.size() == 3U);
+    REQUIRE(dup_fc->subgraphs[0].id != dup_fc->subgraphs[1].id);
+    REQUIRE(dup_fc->subgraphs[1].id != dup_fc->subgraphs[2].id);
+    REQUIRE(dup_fc->subgraphs[1].parent_id == dup_fc->subgraphs[0].id);
+    const DiagramScene dup_scene = layout_mermaid(dup_diag, pal, measurer);
+    REQUIRE(dup_scene.container_boxes.size() == 3U);
+    REQUIRE(dup_scene.container_boxes[0].rect.x <= dup_scene.container_boxes[1].rect.x);
+    REQUIRE(dup_scene.container_boxes[0].rect.y <= dup_scene.container_boxes[1].rect.y);
+
+    // Stacked self-loops separate cleanly and honor start_arrow.
+    const MermaidDiagram loop_diag = parse_mermaid("flowchart TD\n"
+                                                   "  A[Node] <-->|first| A\n"
+                                                   "  A -.->|second| A\n");
+    REQUIRE(loop_diag.valid());
+    const DiagramScene loop_scene = layout_mermaid(loop_diag, pal, measurer);
+    const auto tri_count = std::ranges::count_if(loop_scene.primitives, [](const ScenePrimitive& p) {
+      return p.kind == ScenePrimitiveKind::triangle;
+    });
+    REQUIRE(tri_count >= 3);
+    const auto lbl1 = std::ranges::find_if(loop_scene.labels, [](const SceneLabel& l) { return l.text == "first"; });
+    const auto lbl2 = std::ranges::find_if(loop_scene.labels, [](const SceneLabel& l) { return l.text == "second"; });
+    REQUIRE(lbl1 != loop_scene.labels.end());
+    REQUIRE(lbl2 != loop_scene.labels.end());
+    REQUIRE_FALSE(lbl1->box.intersects(lbl2->box));
+
+    // Deeply nested sequence fragments never invert width; Note over widens adjacent gaps; nested activations align.
+    std::string deep_seq = "sequenceDiagram\n  participant A\n  participant B\n  participant C\n";
+    for (int d = 0; d < 12; ++d) {
+      deep_seq.append("  opt level " + std::to_string(d) + "\n");
+    }
+    deep_seq.append("    A->>+B: first\n");
+    deep_seq.append("    activate B\n");
+    deep_seq.append("    Note over B: Long single participant note text\n");
+    deep_seq.append("    B->>C: forward\n");
+    deep_seq.append("    deactivate B\n");
+    deep_seq.append("    B-->>-A: done\n");
+    for (int d = 0; d < 12; ++d) {
+      deep_seq.append("  end\n");
+    }
+    const MermaidDiagram dseq_diag = parse_mermaid(deep_seq);
+    REQUIRE(dseq_diag.valid());
+    const DiagramScene dseq_scene = layout_mermaid(dseq_diag, pal, measurer);
+    REQUIRE(dseq_scene.container_boxes.size() == 12U);
+    for (const auto& cb : dseq_scene.container_boxes) {
+      REQUIRE(cb.rect.w >= 120.0F);
+      REQUIRE(cb.rect.x >= 0.0F);
+      REQUIRE(cb.rect.x + cb.rect.w <= dseq_scene.width + 1.5F);
+    }
+    // Check Note over B pushed B away from A and C so adjacent gaps are wider than default (122px).
+    REQUIRE(dseq_scene.node_boxes.size() == 3U);
+    const float gap_ab = dseq_scene.node_boxes[1].rect.center_x() - dseq_scene.node_boxes[0].rect.center_x();
+    const float gap_bc = dseq_scene.node_boxes[2].rect.center_x() - dseq_scene.node_boxes[1].rect.center_x();
+    REQUIRE(gap_ab >= 122.0F);
+    REQUIRE(gap_bc >= 122.0F);
   }
 }

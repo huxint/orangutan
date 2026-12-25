@@ -1588,26 +1588,42 @@ struct BlockLayoutCtx {
         .fill = p.fill,
         .border = p.border,
         .border_w = p.border_w,
+        .icon = p.icon,
         .scroll_group = sg,
     };
     switch (p.kind) {
-      case mermaid::DiagramPrimitive::Kind::rect:
+      case ScenePrimitiveKind::rect:
         d.kind = LaidDecor::Kind::rect;
         break;
-      case mermaid::DiagramPrimitive::Kind::circle:
+      case ScenePrimitiveKind::rect_gradient:
+        d.kind = LaidDecor::Kind::rect_gradient;
+        break;
+      case ScenePrimitiveKind::rect_hatched:
+        d.kind = LaidDecor::Kind::rect_hatched;
+        break;
+      case ScenePrimitiveKind::divider:
+        d.kind = LaidDecor::Kind::divider;
+        break;
+      case ScenePrimitiveKind::circle:
         d.kind = LaidDecor::Kind::circle;
         break;
-      case mermaid::DiagramPrimitive::Kind::line:
+      case ScenePrimitiveKind::ring:
+        d.kind = LaidDecor::Kind::ring;
+        break;
+      case ScenePrimitiveKind::line:
         d.kind = LaidDecor::Kind::line;
         break;
-      case mermaid::DiagramPrimitive::Kind::dashed_line:
+      case ScenePrimitiveKind::dashed_line:
         d.kind = LaidDecor::Kind::dashed_line;
         break;
-      case mermaid::DiagramPrimitive::Kind::triangle:
+      case ScenePrimitiveKind::triangle:
         d.kind = LaidDecor::Kind::triangle;
         break;
-      case mermaid::DiagramPrimitive::Kind::arc:
+      case ScenePrimitiveKind::arc:
         d.kind = LaidDecor::Kind::arc;
+        break;
+      case ScenePrimitiveKind::icon:
+        d.kind = LaidDecor::Kind::icon;
         break;
     }
     out.decor.push_back(d);
