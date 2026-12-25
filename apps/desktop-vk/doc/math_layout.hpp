@@ -14,9 +14,10 @@ namespace orangutan::vkui::math {
 /// A single positioned OpenType MATH glyph (rendered from embedded STIX Two Math via `FontAtlas::draw_math_glyph`).
 struct MathGlyphItem {
   std::uint32_t glyph_id{0U};
-  float x{0.0F};           ///< Horizontal pen position relative to box left.
-  float baseline_y{0.0F};  ///< Baseline Y relative to box baseline (0 = box baseline, negative = above, positive = below).
-  float pt{14.0F};         ///< Logical point size.
+  float x{0.0F};  ///< Horizontal pen position relative to box left.
+  float baseline_y{
+      0.0F};        ///< Baseline Y relative to box baseline (0 = box baseline, negative = above, positive = below).
+  float pt{14.0F};  ///< Logical point size.
 };
 
 /// A positioned prose/fallback/error text run inside a math box (rendered via `FontAtlas::draw_text_baseline`).
@@ -55,8 +56,9 @@ struct MathBox {
   /// Translate all drawing primitives inside this box by `(dx, dy)` (Y-down screen coordinates).
   void shift(float dx, float dy) noexcept;
 
-  /// Append all primitives from `other` translated by `(dx, dy)` into this box (does not mutate width/ascent/descent).
-  void merge_from(const MathBox& other, float dx, float dy);
+  /// Move-append all primitives from `other` translated by `(dx, dy)` into this box (does not mutate
+  /// width/ascent/descent).
+  void merge_from(MathBox&& other, float dx, float dy);
 };
 
 /// Complete laid-out math expression with optional extracted `\tag{...}` equation number.

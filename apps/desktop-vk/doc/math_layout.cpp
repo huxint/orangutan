@@ -1,10 +1,13 @@
 #include "doc/math_layout.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
-#include <limits>
+#include <memory>
+#include <optional>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include "text/text_shaping.hpp"
@@ -33,30 +36,74 @@ void MathBox::shift(float dx, float dy) noexcept {
   }
 }
 
-void MathBox::merge_from(const MathBox& other, float dx, float dy) {
-  glyphs.reserve(glyphs.size() + other.glyphs.size());
-  for (MathGlyphItem g : other.glyphs) {
-    g.x += dx;
-    g.baseline_y += dy;
-    glyphs.push_back(g);
+void MathBox::merge_from(MathBox&& other, float dx, float dy) {
+  const bool shifted = (dx != 0.0F || dy != 0.0F);
+  if (glyphs.empty()) {
+    glyphs = std::move(other.glyphs);
+    if (shifted) {
+      for (auto& g : glyphs) {
+        g.x += dx;
+        g.baseline_y += dy;
+      }
+    }
+  } else if (!other.glyphs.empty()) {
+    glyphs.reserve(glyphs.size() + other.glyphs.size());
+    for (MathGlyphItem& g : other.glyphs) {
+      g.x += dx;
+      g.baseline_y += dy;
+      glyphs.push_back(g);
+    }
   }
-  text_runs.reserve(text_runs.size() + other.text_runs.size());
-  for (MathTextItem t : other.text_runs) {
-    t.x += dx;
-    t.baseline_y += dy;
-    text_runs.push_back(std::move(t));
+
+  if (text_runs.empty()) {
+    text_runs = std::move(other.text_runs);
+    if (shifted) {
+      for (auto& t : text_runs) {
+        t.x += dx;
+        t.baseline_y += dy;
+      }
+    }
+  } else if (!other.text_runs.empty()) {
+    text_runs.reserve(text_runs.size() + other.text_runs.size());
+    for (MathTextItem& t : other.text_runs) {
+      t.x += dx;
+      t.baseline_y += dy;
+      text_runs.push_back(std::move(t));
+    }
   }
-  rules.reserve(rules.size() + other.rules.size());
-  for (Rect r : other.rules) {
-    r.x += dx;
-    r.y += dy;
-    rules.push_back(r);
+
+  if (rules.empty()) {
+    rules = std::move(other.rules);
+    if (shifted) {
+      for (auto& r : rules) {
+        r.x += dx;
+        r.y += dy;
+      }
+    }
+  } else if (!other.rules.empty()) {
+    rules.reserve(rules.size() + other.rules.size());
+    for (Rect& r : other.rules) {
+      r.x += dx;
+      r.y += dy;
+      rules.push_back(r);
+    }
   }
-  wavy_lines.reserve(wavy_lines.size() + other.wavy_lines.size());
-  for (Rect w : other.wavy_lines) {
-    w.x += dx;
-    w.y += dy;
-    wavy_lines.push_back(w);
+
+  if (wavy_lines.empty()) {
+    wavy_lines = std::move(other.wavy_lines);
+    if (shifted) {
+      for (auto& w : wavy_lines) {
+        w.x += dx;
+        w.y += dy;
+      }
+    }
+  } else if (!other.wavy_lines.empty()) {
+    wavy_lines.reserve(wavy_lines.size() + other.wavy_lines.size());
+    for (Rect& w : other.wavy_lines) {
+      w.x += dx;
+      w.y += dy;
+      wavy_lines.push_back(w);
+    }
   }
 }
 
@@ -136,7 +183,7 @@ struct StretchedGlyph {
 [[nodiscard]] constexpr float inter_atom_mu(AtomClass prev, AtomClass next, bool is_script_style) noexcept {
   // Space table: 0 = none, 3 = thin, 4 = med, 5 = thick; negative encodes "only in display/text style".
   // Indices: ord=0, op=1, bin=2, rel=3, open=4, close=5, punct=6, inner=7
-  constexpr int kTable[8][8] = {
+  constexpr std::array<std::array<int, 8>, 8> kTable{{
       //        ord  op  bin  rel open close punct inner
       /* ord */ {0, 3, -4, -5, 0, 0, 0, -3},
       /* op  */ {3, 3, 0, -5, 0, 0, 0, -3},
@@ -146,7 +193,7 @@ struct StretchedGlyph {
       /* cls */ {0, 3, -4, -5, 0, 0, 0, -3},
       /* pct */ {-3, -3, 0, -3, -3, 0, -3, -3},
       /* inn */ {-3, 3, -4, -5, -3, 0, -3, -3},
-  };
+  }};
   const int v = kTable[static_cast<std::size_t>(prev)][static_cast<std::size_t>(next)];
   if (v < 0) {
     return is_script_style ? 0.0F : static_cast<float>(-v);
@@ -163,11 +210,11 @@ struct StretchedGlyph {
         } else if constexpr (std::is_same_v<T, OperatorNameNode>) {
           return AtomClass::op;
         } else if constexpr (std::is_same_v<T, FractionNode> || std::is_same_v<T, DelimitedNode> ||
-                             std::is_same_v<T, MatrixNode>) {
+                             std::is_same_v<T, std::unique_ptr<MatrixNode>>) {
           return AtomClass::inner;
-        } else if constexpr (std::is_same_v<T, ScriptNode>) {
-          if (n.base.size() == 1U) {
-            return node_atom_class(n.base[0]);
+        } else if constexpr (std::is_same_v<T, std::unique_ptr<ScriptNode>>) {
+          if (n != nullptr && n->base.size() == 1U) {
+            return node_atom_class(n->base[0]);
           }
           return AtomClass::ord;
         } else if constexpr (std::is_same_v<T, StyleNode>) {
@@ -182,7 +229,8 @@ struct StretchedGlyph {
       node.value);
 }
 
-[[nodiscard]] bool base_wants_vertical_limits(const std::vector<MathNode>& base, int limits_mode, StyleCtx ctx) noexcept {
+[[nodiscard]] bool
+base_wants_vertical_limits(const std::vector<MathNode>& base, int limits_mode, StyleCtx ctx) noexcept {
   if (limits_mode > 0) {
     return true;
   }
@@ -209,6 +257,57 @@ struct StretchedGlyph {
   return false;
 }
 
+void append_flattened(std::vector<const MathNode*>& flat, std::span<const MathNode> nodes) {
+  for (const auto& n : nodes) {
+    if (const auto* row = n.as<RowNode>(); row != nullptr) {
+      for (const auto& child : row->items) {
+        flat.push_back(&child);
+      }
+    } else {
+      flat.push_back(&n);
+    }
+  }
+}
+
+struct AssemblySpan {
+  float min_span{0.0F};
+  float max_span{0.0F};
+  std::size_t count{0U};
+};
+
+/// Compute the min/max assembled span for `parts` with `rep` copies of each extender in O(parts.size()) without
+/// allocating.
+[[nodiscard]] AssemblySpan
+measure_assembly_rep(std::span<const MathGlyphPart> parts, int rep, float min_conn) noexcept {
+  AssemblySpan span{};
+  const MathGlyphPart* prev = nullptr;
+  for (const auto& p : parts) {
+    const int copies = p.is_extender ? rep : 1;
+    if (copies <= 0) {
+      continue;
+    }
+    span.count += static_cast<std::size_t>(copies);
+    const float adv = p.full_advance * static_cast<float>(copies);
+    span.min_span += adv;
+    span.max_span += adv;
+    if (prev != nullptr) {
+      const float max_ov = std::min(prev->end_connector, p.start_connector);
+      const float min_ov = std::min(max_ov, min_conn);
+      span.min_span -= max_ov;
+      span.max_span -= min_ov;
+    }
+    if (copies > 1) {
+      const float self_max_ov = std::min(p.end_connector, p.start_connector);
+      const float self_min_ov = std::min(self_max_ov, min_conn);
+      const float internal = static_cast<float>(copies - 1);
+      span.min_span -= internal * self_max_ov;
+      span.max_span -= internal * self_min_ov;
+    }
+    prev = &p;
+  }
+  return span;
+}
+
 class MathLayouter {
 public:
   MathLayouter(float base_pt, TextMeasurer& measurer)
@@ -228,14 +327,14 @@ public:
       if (doc.tag_starred) {
         res.tag = layout_seq(doc.tag, tag_ctx);
       } else {
-        std::vector<MathNode> wrapped;
-        wrapped.reserve(doc.tag.size() + 2U);
-        wrapped.push_back(MathNode{.value = SymbolNode{.codepoint = U'(', .atom_class = AtomClass::open}});
-        for (const auto& n : doc.tag) {
-          wrapped.push_back(n);
-        }
-        wrapped.push_back(MathNode{.value = SymbolNode{.codepoint = U')', .atom_class = AtomClass::close}});
-        res.tag = layout_seq(wrapped, tag_ctx);
+        const MathNode open_paren{.value = SymbolNode{.codepoint = U'(', .atom_class = AtomClass::open}};
+        const MathNode close_paren{.value = SymbolNode{.codepoint = U')', .atom_class = AtomClass::close}};
+        std::vector<const MathNode*> flat;
+        flat.reserve(doc.tag.size() + 2U);
+        flat.push_back(&open_paren);
+        append_flattened(flat, doc.tag);
+        flat.push_back(&close_paren);
+        res.tag = layout_flat(flat, tag_ctx);
       }
     }
     return res;
@@ -281,23 +380,12 @@ private:
       out.x_max = gm.x_max;
       return out;
     }
+    if (fallback_cp == 0) {
+      return out;
+    }
     // Fallback: encode codepoint as UTF-8 in regular UI font (e.g. CJK characters written outside \text{}).
     std::string utf8;
-    if (fallback_cp < 0x80U) {
-      utf8.push_back(static_cast<char>(fallback_cp));
-    } else if (fallback_cp < 0x800U) {
-      utf8.push_back(static_cast<char>(0xC0U | (fallback_cp >> 6U)));
-      utf8.push_back(static_cast<char>(0x80U | (fallback_cp & 0x3FU)));
-    } else if (fallback_cp < 0x10000U) {
-      utf8.push_back(static_cast<char>(0xE0U | (fallback_cp >> 12U)));
-      utf8.push_back(static_cast<char>(0x80U | ((fallback_cp >> 6U) & 0x3FU)));
-      utf8.push_back(static_cast<char>(0x80U | (fallback_cp & 0x3FU)));
-    } else {
-      utf8.push_back(static_cast<char>(0xF0U | (fallback_cp >> 18U)));
-      utf8.push_back(static_cast<char>(0x80U | ((fallback_cp >> 12U) & 0x3FU)));
-      utf8.push_back(static_cast<char>(0x80U | ((fallback_cp >> 6U) & 0x3FU)));
-      utf8.push_back(static_cast<char>(0x80U | (fallback_cp & 0x3FU)));
-    }
+    append_utf8_codepoint(utf8, fallback_cp);
     const FontMetrics fm = measurer_.metrics(pt, FontStyle::regular);
     const float adv = measurer_.advance(utf8, pt, FontStyle::regular);
     out.box.width = adv;
@@ -305,8 +393,12 @@ private:
     out.box.descent = fm.descent;
     out.box.top_accent_x = adv * 0.5F;
     out.box.is_single_char = true;
-    out.box.text_runs.push_back(
-        MathTextItem{.utf8 = std::move(utf8), .x = 0.0F, .baseline_y = 0.0F, .pt = pt, .width = adv, .style = FontStyle::regular});
+    out.box.text_runs.push_back(MathTextItem{.utf8 = std::move(utf8),
+                                             .x = 0.0F,
+                                             .baseline_y = 0.0F,
+                                             .pt = pt,
+                                             .width = adv,
+                                             .style = FontStyle::regular});
     out.ink_top = out.box.ascent;
     out.ink_bottom = -out.box.descent;
     out.x_min = 0.0F;
@@ -344,110 +436,126 @@ private:
       const bool has_extender =
           std::ranges::any_of(assembly.parts, [](const MathGlyphPart& p) { return p.is_extender; });
 
-      std::vector<MathGlyphPart> chosen;
-      float chosen_min_span = 0.0F;
-      float chosen_max_span = 0.0F;
-
-      const int max_rep = has_extender ? 64 : 0;
-      for (int rep = 0; rep <= max_rep; ++rep) {
-        std::vector<MathGlyphPart> seq;
-        seq.reserve(assembly.parts.size() + static_cast<std::size_t>(rep) * 2U);
-        for (const auto& p : assembly.parts) {
-          if (p.is_extender) {
-            for (int r = 0; r < rep; ++r) {
-              seq.push_back(p);
+      constexpr int kMaxExtenderRep = 64;
+      const AssemblySpan span0 = measure_assembly_rep(assembly.parts, 0, min_conn);
+      int best_rep = -1;
+      if (!has_extender) {
+        if (span0.count > 0U) {
+          best_rep = 0;
+        }
+      } else if (span0.count > 0U && span0.max_span >= target_span) {
+        best_rep = 0;
+      } else {
+        const AssemblySpan span1 = measure_assembly_rep(assembly.parts, 1, min_conn);
+        if (span1.max_span >= target_span) {
+          best_rep = 1;
+        } else {
+          // For rep >= 1, each extra repetition adds a constant per-extender step.
+          float step_max_span = 0.0F;
+          for (const auto& p : assembly.parts) {
+            if (p.is_extender) {
+              const float self_max_ov = std::min(p.end_connector, p.start_connector);
+              const float self_min_ov = std::min(self_max_ov, min_conn);
+              step_max_span += p.full_advance - self_min_ov;
+            }
+          }
+          if (step_max_span > 1e-4F) {
+            const float needed = std::ceil((target_span - span1.max_span) / step_max_span);
+            if (needed >= static_cast<float>(kMaxExtenderRep - 1)) {
+              best_rep = kMaxExtenderRep;
+            } else if (needed > 0.0F) {
+              best_rep = 1 + static_cast<int>(needed);
+            } else {
+              best_rep = 1;
+            }
+            if (best_rep < kMaxExtenderRep &&
+                measure_assembly_rep(assembly.parts, best_rep, min_conn).max_span < target_span) {
+              ++best_rep;
             }
           } else {
-            seq.push_back(p);
+            best_rep = 1;
           }
-        }
-        if (seq.empty()) {
-          continue;
-        }
-        float sum_adv = 0.0F;
-        float sum_min_ov = 0.0F;
-        float sum_max_ov = 0.0F;
-        for (std::size_t i = 0; i < seq.size(); ++i) {
-          sum_adv += seq[i].full_advance;
-          if (i + 1 < seq.size()) {
-            const float max_ov = std::min(seq[i].end_connector, seq[i + 1].start_connector);
-            const float min_ov = std::min(max_ov, min_conn);
-            sum_min_ov += min_ov;
-            sum_max_ov += max_ov;
-          }
-        }
-        const float max_span = sum_adv - sum_min_ov;
-        const float min_span = sum_adv - sum_max_ov;
-        chosen = std::move(seq);
-        chosen_min_span = min_span;
-        chosen_max_span = max_span;
-        if (max_span >= target_span) {
-          break;
         }
       }
 
-      if (!chosen.empty()) {
-        const float slack = std::max(0.0F, chosen_max_span - chosen_min_span);
-        const float excess = std::clamp(chosen_max_span - target_span, 0.0F, slack);
-        const float ratio = slack > 0.001F ? (excess / slack) : 0.0F;
-
-        StretchedGlyph out{};
-        out.box.italic_correction = assembly.italic_correction;
-        float pen = 0.0F;
-        float max_w = 0.0F;
-        float ink_top = -1e9F;
-        float ink_bot = 1e9F;
-        float x_min = 1e9F;
-        float x_max = -1e9F;
-
-        for (std::size_t i = 0; i < chosen.size(); ++i) {
-          const MathGlyphMetrics gm = measurer_.math_glyph_metrics(chosen[i].glyph_id, pt);
-          if (vertical) {
-            // Vertical parts stack bottom-to-top: pen increases upward -> baseline_y = -pen in Y-down coords.
-            out.box.glyphs.push_back(MathGlyphItem{
-                .glyph_id = chosen[i].glyph_id,
-                .x = 0.0F,
-                .baseline_y = -pen,
-                .pt = pt,
-            });
-            max_w = std::max(max_w, gm.advance);
-            ink_top = std::max(ink_top, pen + gm.ink_top);
-            ink_bot = std::min(ink_bot, pen + gm.ink_bottom);
-            x_min = std::min(x_min, gm.x_min);
-            x_max = std::max(x_max, gm.x_max);
+      if (best_rep >= 0) {
+        const AssemblySpan chosen_span = measure_assembly_rep(assembly.parts, best_rep, min_conn);
+        std::vector<MathGlyphPart> chosen;
+        chosen.reserve(chosen_span.count);
+        for (const auto& p : assembly.parts) {
+          if (p.is_extender) {
+            for (int r = 0; r < best_rep; ++r) {
+              chosen.push_back(p);
+            }
           } else {
-            // Horizontal parts stack left-to-right.
-            out.box.glyphs.push_back(MathGlyphItem{
-                .glyph_id = chosen[i].glyph_id,
-                .x = pen,
-                .baseline_y = 0.0F,
-                .pt = pt,
-            });
-            ink_top = std::max(ink_top, gm.ink_top);
-            ink_bot = std::min(ink_bot, gm.ink_bottom);
-            x_min = std::min(x_min, pen + gm.x_min);
-            x_max = std::max(x_max, pen + gm.x_max);
-          }
-
-          if (i + 1 < chosen.size()) {
-            const float max_ov = std::min(chosen[i].end_connector, chosen[i + 1].start_connector);
-            const float min_ov = std::min(max_ov, min_conn);
-            const float ov = min_ov + ratio * (max_ov - min_ov);
-            pen += chosen[i].full_advance - ov;
-          } else {
-            pen += chosen[i].full_advance;
+            chosen.push_back(p);
           }
         }
 
-        out.box.width = vertical ? max_w : pen;
-        out.ink_top = ink_top > -1e8F ? ink_top : pen;
-        out.ink_bottom = ink_bot < 1e8F ? ink_bot : 0.0F;
-        out.box.ascent = std::max(0.0F, out.ink_top);
-        out.box.descent = std::max(0.0F, -out.ink_bottom);
-        out.x_min = x_min < 1e8F ? x_min : 0.0F;
-        out.x_max = x_max > -1e8F ? x_max : out.box.width;
-        out.box.top_accent_x = out.box.width * 0.5F;
-        return out;
+        if (!chosen.empty()) {
+          const float slack = std::max(0.0F, chosen_span.max_span - chosen_span.min_span);
+          const float excess = std::clamp(chosen_span.max_span - target_span, 0.0F, slack);
+          const float ratio = slack > 0.001F ? (excess / slack) : 0.0F;
+
+          StretchedGlyph out{};
+          out.box.italic_correction = assembly.italic_correction;
+          out.box.glyphs.reserve(chosen.size());
+          float pen = 0.0F;
+          float max_w = 0.0F;
+          float ink_top = -1e9F;
+          float ink_bot = 1e9F;
+          float x_min = 1e9F;
+          float x_max = -1e9F;
+
+          for (std::size_t i = 0; i < chosen.size(); ++i) {
+            const MathGlyphMetrics gm = measurer_.math_glyph_metrics(chosen[i].glyph_id, pt);
+            if (vertical) {
+              // Vertical parts stack bottom-to-top: pen increases upward -> baseline_y = -pen in Y-down coords.
+              out.box.glyphs.push_back(MathGlyphItem{
+                  .glyph_id = chosen[i].glyph_id,
+                  .x = 0.0F,
+                  .baseline_y = -pen,
+                  .pt = pt,
+              });
+              max_w = std::max(max_w, gm.advance);
+              ink_top = std::max(ink_top, pen + gm.ink_top);
+              ink_bot = std::min(ink_bot, pen + gm.ink_bottom);
+              x_min = std::min(x_min, gm.x_min);
+              x_max = std::max(x_max, gm.x_max);
+            } else {
+              // Horizontal parts stack left-to-right.
+              out.box.glyphs.push_back(MathGlyphItem{
+                  .glyph_id = chosen[i].glyph_id,
+                  .x = pen,
+                  .baseline_y = 0.0F,
+                  .pt = pt,
+              });
+              ink_top = std::max(ink_top, gm.ink_top);
+              ink_bot = std::min(ink_bot, gm.ink_bottom);
+              x_min = std::min(x_min, pen + gm.x_min);
+              x_max = std::max(x_max, pen + gm.x_max);
+            }
+
+            if (i + 1 < chosen.size()) {
+              const float max_ov = std::min(chosen[i].end_connector, chosen[i + 1].start_connector);
+              const float min_ov = std::min(max_ov, min_conn);
+              const float ov = min_ov + ratio * (max_ov - min_ov);
+              pen += chosen[i].full_advance - ov;
+            } else {
+              pen += chosen[i].full_advance;
+            }
+          }
+
+          out.box.width = vertical ? max_w : pen;
+          out.ink_top = ink_top > -1e8F ? ink_top : pen;
+          out.ink_bottom = ink_bot < 1e8F ? ink_bot : 0.0F;
+          out.box.ascent = std::max(0.0F, out.ink_top);
+          out.box.descent = std::max(0.0F, -out.ink_bottom);
+          out.x_min = x_min < 1e8F ? x_min : 0.0F;
+          out.x_max = x_max > -1e8F ? x_max : out.box.width;
+          out.box.top_accent_x = out.box.width * 0.5F;
+          return out;
+        }
       }
     }
 
@@ -480,25 +588,28 @@ private:
     MathBox out{};
     float pen_x = 0.0F;
     if (left_d != 0) {
-      const MathBox lb = make_centered_delimiter(left_d, target_h, pt, mc.axis_height);
-      out.merge_from(lb, pen_x, 0.0F);
+      MathBox lb = make_centered_delimiter(left_d, target_h, pt, mc.axis_height);
+      const float lb_w = lb.width;
       out.ascent = std::max(out.ascent, lb.ascent);
       out.descent = std::max(out.descent, lb.descent);
-      pen_x += lb.width + pad;
+      out.merge_from(std::move(lb), pen_x, 0.0F);
+      pen_x += lb_w + pad;
     }
 
-    out.merge_from(inner, pen_x, 0.0F);
+    const float inner_w = inner.width;
     out.ascent = std::max(out.ascent, inner.ascent);
     out.descent = std::max(out.descent, inner.descent);
-    pen_x += inner.width;
+    out.merge_from(std::move(inner), pen_x, 0.0F);
+    pen_x += inner_w;
 
     if (right_d != 0) {
       pen_x += pad;
-      const MathBox rb = make_centered_delimiter(right_d, target_h, pt, mc.axis_height);
-      out.merge_from(rb, pen_x, 0.0F);
+      MathBox rb = make_centered_delimiter(right_d, target_h, pt, mc.axis_height);
+      const float rb_w = rb.width;
       out.ascent = std::max(out.ascent, rb.ascent);
       out.descent = std::max(out.descent, rb.descent);
-      pen_x += rb.width;
+      out.merge_from(std::move(rb), pen_x, 0.0F);
+      pen_x += rb_w;
     }
     out.width = pen_x;
     out.top_accent_x = pen_x * 0.5F;
@@ -506,23 +617,18 @@ private:
   }
 
   [[nodiscard]] MathBox layout_seq(std::span<const MathNode> nodes, StyleCtx ctx) {
-    MathBox out{};
     if (nodes.empty()) {
-      return out;
+      return MathBox{};
     }
-
     // Flatten immediate RowNodes so inter-atom spacing and unary-minus resolution work across braces seamlessly.
     std::vector<const MathNode*> flat;
     flat.reserve(nodes.size());
-    for (const auto& n : nodes) {
-      if (const auto* row = n.as<RowNode>(); row != nullptr) {
-        for (const auto& child : row->items) {
-          flat.push_back(&child);
-        }
-      } else {
-        flat.push_back(&n);
-      }
-    }
+    append_flattened(flat, nodes);
+    return layout_flat(flat, ctx);
+  }
+
+  [[nodiscard]] MathBox layout_flat(std::span<const MathNode* const> flat, StyleCtx ctx) {
+    MathBox out{};
     if (flat.empty()) {
       return out;
     }
@@ -573,8 +679,8 @@ private:
       if (last_class.has_value()) {
         pen_x += inter_atom_mu(*last_class, classes[i], ctx.is_script()) * mu;
       }
-      const MathBox child = layout_node(*flat[i], ctx);
-      out.merge_from(child, pen_x, 0.0F);
+      MathBox child = layout_node(*flat[i], ctx);
+      const float child_w = child.width;
       out.ascent = std::max(out.ascent, child.ascent);
       out.descent = std::max(out.descent, child.descent);
       if (flat.size() == 1U) {
@@ -584,7 +690,8 @@ private:
       } else {
         out.italic_correction = child.italic_correction;
       }
-      pen_x += child.width;
+      out.merge_from(std::move(child), pen_x, 0.0F);
+      pen_x += child_w;
       last_class = classes[i];
     }
 
@@ -598,7 +705,7 @@ private:
 
   [[nodiscard]] MathBox layout_node(const MathNode& node, StyleCtx ctx) {
     return std::visit(
-        [&](const auto& n) -> MathBox {
+        [this, ctx](const auto& n) -> MathBox {
           using T = std::decay_t<decltype(n)>;
           if constexpr (std::is_same_v<T, SymbolNode>) {
             return layout_symbol(n, ctx);
@@ -614,19 +721,23 @@ private:
             return layout_fraction(n, ctx);
           } else if constexpr (std::is_same_v<T, RadicalNode>) {
             return layout_radical(n, ctx);
-          } else if constexpr (std::is_same_v<T, ScriptNode>) {
-            return layout_script(n, ctx);
+          } else if constexpr (std::is_same_v<T, std::unique_ptr<ScriptNode>>) {
+            return (n != nullptr) ? layout_script(*n, ctx) : MathBox{};
           } else if constexpr (std::is_same_v<T, DelimitedNode>) {
             return layout_delimited(n, ctx);
           } else if constexpr (std::is_same_v<T, AccentNode>) {
             return layout_accent(n, ctx);
-          } else if constexpr (std::is_same_v<T, MatrixNode>) {
-            return layout_matrix(n, ctx);
+          } else if constexpr (std::is_same_v<T, std::unique_ptr<MatrixNode>>) {
+            return (n != nullptr) ? layout_matrix(*n, ctx) : MathBox{};
           } else if constexpr (std::is_same_v<T, StyleNode>) {
             return layout_seq(n.body, StyleCtx{.style = n.style, .cramped = ctx.cramped});
           } else if constexpr (std::is_same_v<T, PhantomNode>) {
             const MathBox inner = layout_seq(n.body, ctx);
-            return MathBox{.width = inner.width, .ascent = inner.ascent, .descent = inner.descent};
+            return MathBox{
+                .width = n.keep_width ? inner.width : 0.0F,
+                .ascent = n.keep_height ? inner.ascent : 0.0F,
+                .descent = n.keep_height ? inner.descent : 0.0F,
+            };
           } else if constexpr (std::is_same_v<T, ErrorNode>) {
             return layout_error(n, ctx);
           }
@@ -685,11 +796,12 @@ private:
         continue;
       }
       const std::uint32_t gid = measurer_.math_glyph_for_codepoint(cp, ctx.script_level());
-      const StretchedGlyph sg = make_glyph_box(gid, pt, cp);
-      out.merge_from(sg.box, pen_x, 0.0F);
+      StretchedGlyph sg = make_glyph_box(gid, pt, cp);
+      const float gw = sg.box.width;
       out.ascent = std::max(out.ascent, sg.box.ascent);
       out.descent = std::max(out.descent, sg.box.descent);
-      pen_x += sg.box.width;
+      out.merge_from(std::move(sg.box), pen_x, 0.0F);
+      pen_x += gw;
     }
     out.width = pen_x;
     out.top_accent_x = pen_x * 0.5F;
@@ -753,8 +865,8 @@ private:
     const MathConstants mc = constants_for(frac_ctx);
     const bool disp = frac_ctx.is_display();
 
-    const MathBox num = layout_seq(fn.num, frac_ctx.for_numerator());
-    const MathBox denom = layout_seq(fn.denom, frac_ctx.for_denominator());
+    MathBox num = layout_seq(fn.num, frac_ctx.for_numerator());
+    MathBox denom = layout_seq(fn.denom, frac_ctx.for_denominator());
 
     const float axis = mc.axis_height;
     const float theta = fn.has_bar ? mc.fraction_rule_thickness : 0.0F;
@@ -783,19 +895,23 @@ private:
     }
 
     const float side_pad = fn.has_bar ? pt * 0.10F : 0.0F;
-    const float content_w = std::max(num.width, denom.width);
+    const float num_w = num.width;
+    const float num_asc = num.ascent;
+    const float denom_w = denom.width;
+    const float denom_desc = denom.descent;
+    const float content_w = std::max(num_w, denom_w);
     const float bar_w = content_w + side_pad * 2.0F;
     const float outer_pad = fn.has_bar ? pt * 0.08F : 0.0F;
 
     MathBox out{};
-    out.merge_from(num, outer_pad + (bar_w - num.width) * 0.5F, -u);
-    out.merge_from(denom, outer_pad + (bar_w - denom.width) * 0.5F, +v);
+    out.merge_from(std::move(num), outer_pad + (bar_w - num_w) * 0.5F, -u);
+    out.merge_from(std::move(denom), outer_pad + (bar_w - denom_w) * 0.5F, +v);
     if (fn.has_bar) {
       out.rules.push_back(Rect{outer_pad, -bar_top_up, bar_w, theta});
     }
     out.width = bar_w + outer_pad * 2.0F;
-    out.ascent = std::max(bar_top_up, u + num.ascent);
-    out.descent = std::max(-bar_bot_up, v + denom.descent);
+    out.ascent = std::max(bar_top_up, u + num_asc);
+    out.descent = std::max(-bar_bot_up, v + denom_desc);
     out.top_accent_x = out.width * 0.5F;
 
     if (fn.left_delim != 0 || fn.right_delim != 0) {
@@ -807,43 +923,48 @@ private:
   [[nodiscard]] MathBox layout_radical(const RadicalNode& rn, StyleCtx ctx) {
     const float pt = pt_for(ctx);
     const MathConstants mc = constants_for(ctx);
-    const MathBox body = layout_seq(rn.body, ctx.as_cramped());
+    MathBox body = layout_seq(rn.body, ctx.as_cramped());
 
+    const float body_w = body.width;
+    const float body_asc = body.ascent;
+    const float body_desc = body.descent;
     const float gap = ctx.is_display() ? mc.radical_display_vertical_gap : mc.radical_vertical_gap;
     const float rule_t = mc.radical_rule_thickness;
-    const float min_inner_h = body.ascent + body.descent + gap + rule_t;
+    const float min_inner_h = body_asc + body_desc + gap + rule_t;
 
     StretchedGlyph rad = build_stretched_glyph(U'\u221A', min_inner_h, pt, /*vertical=*/true, ctx.script_level());
+    const float rad_w = rad.box.width;
     const float rad_h = std::max(min_inner_h, rad.ink_top - rad.ink_bottom);
     const float extra = std::max(0.0F, rad_h - min_inner_h);
-    const float vinculum_top_up = body.ascent + gap + rule_t + extra * 0.5F;
+    const float vinculum_top_up = body_asc + gap + rule_t + extra * 0.5F;
     const float rad_shift_up = vinculum_top_up - rad.ink_top;
     const float rad_bottom_up = rad.ink_bottom + rad_shift_up;
 
     MathBox out{};
     float rad_x = 0.0F;
     if (!rn.degree.empty()) {
-      const MathBox deg = layout_seq(rn.degree, StyleCtx{.style = MathDisplayStyle::script_script, .cramped = false});
+      MathBox deg = layout_seq(rn.degree, StyleCtx{.style = MathDisplayStyle::script_script, .cramped = false});
       const float deg_x = std::max(0.0F, mc.radical_kern_before_degree);
       const float deg_bottom_up = rad_bottom_up + rad_h * mc.radical_degree_bottom_raise_percent;
       const float deg_base_up = deg_bottom_up + deg.descent;
-      out.merge_from(deg, deg_x, -deg_base_up);
+      const float deg_w = deg.width;
       out.ascent = std::max(out.ascent, deg_base_up + deg.ascent);
       out.descent = std::max(out.descent, -(deg_base_up - deg.descent));
-      rad_x = std::max(0.0F, deg_x + deg.width + mc.radical_kern_after_degree);
+      out.merge_from(std::move(deg), deg_x, -deg_base_up);
+      rad_x = std::max(0.0F, deg_x + deg_w + mc.radical_kern_after_degree);
     }
 
     const float body_pad = pt * 0.08F;
-    out.merge_from(rad.box, rad_x, -rad_shift_up);
-    out.merge_from(body, rad_x + rad.box.width + body_pad * 0.5F, 0.0F);
+    out.merge_from(std::move(rad.box), rad_x, -rad_shift_up);
+    out.merge_from(std::move(body), rad_x + rad_w + body_pad * 0.5F, 0.0F);
     // Join vinculum bar seamlessly into the top-right corner of the radical sign.
-    const float bar_x = rad_x + rad.box.width - rule_t * 0.5F;
-    const float bar_w = body.width + body_pad + rule_t * 0.5F;
+    const float bar_x = rad_x + rad_w - rule_t * 0.5F;
+    const float bar_w = body_w + body_pad + rule_t * 0.5F;
     out.rules.push_back(Rect{bar_x, -vinculum_top_up, bar_w, rule_t});
 
-    out.width = rad_x + rad.box.width + body.width + body_pad;
-    out.ascent = std::max({out.ascent, vinculum_top_up + mc.radical_extra_ascender, body.ascent + gap + rule_t});
-    out.descent = std::max({out.descent, body.descent, std::max(0.0F, -rad_bottom_up)});
+    out.width = rad_x + rad_w + body_w + body_pad;
+    out.ascent = std::max({out.ascent, vinculum_top_up + mc.radical_extra_ascender, body_asc + gap + rule_t});
+    out.descent = std::max({out.descent, body_desc, std::max(0.0F, -rad_bottom_up)});
     out.top_accent_x = out.width * 0.5F;
     return out;
   }
@@ -852,39 +973,52 @@ private:
     const float pt = pt_for(ctx);
     const MathConstants mc = constants_for(ctx);
 
-    const MathBox base = layout_seq(sn.base, ctx);
+    MathBox base = layout_seq(sn.base, ctx);
     const bool has_sub = !sn.sub.empty();
     const bool has_sup = !sn.sup.empty();
     if (!has_sub && !has_sup) {
       return base;
     }
 
-    const MathBox sub = has_sub ? layout_seq(sn.sub, ctx.for_sub()) : MathBox{};
-    const MathBox sup = has_sup ? layout_seq(sn.sup, ctx.for_sup()) : MathBox{};
+    MathBox sub = has_sub ? layout_seq(sn.sub, ctx.for_sub()) : MathBox{};
+    MathBox sup = has_sup ? layout_seq(sn.sup, ctx.for_sup()) : MathBox{};
+
+    const float base_w = base.width;
+    const float base_asc = base.ascent;
+    const float base_desc = base.descent;
+    const float base_ic = base.italic_correction;
+    const float base_top_acc = base.top_accent_x;
+    const bool base_single = base.is_single_char;
+    const float sup_w = sup.width;
+    const float sup_asc = sup.ascent;
+    const float sup_desc = sup.descent;
+    const float sub_w = sub.width;
+    const float sub_asc = sub.ascent;
+    const float sub_desc = sub.descent;
 
     // Case 1: Vertically stacked limits (`\sum_{k=1}^n`, `\lim_{x\to 0}`, `\overset`, `\overbrace^{...}`).
     if (base_wants_vertical_limits(sn.base, sn.limits_mode, ctx)) {
-      const float total_w = std::max({base.width, sup.width, sub.width});
+      const float total_w = std::max({base_w, sup_w, sub_w});
       MathBox out{};
-      const float bx = (total_w - base.width) * 0.5F;
-      out.merge_from(base, bx, 0.0F);
-      out.ascent = base.ascent;
-      out.descent = base.descent;
+      const float bx = (total_w - base_w) * 0.5F;
+      out.merge_from(std::move(base), bx, 0.0F);
+      out.ascent = base_asc;
+      out.descent = base_desc;
 
-      const float ic_shift = base.italic_correction * 0.5F;
+      const float ic_shift = base_ic * 0.5F;
       if (has_sup) {
         const float u_shift =
-            std::max(base.ascent + mc.upper_limit_gap_min + sup.descent, base.ascent + mc.upper_limit_baseline_rise_min);
-        const float ux = std::clamp((total_w - sup.width) * 0.5F + ic_shift, 0.0F, std::max(0.0F, total_w - sup.width));
-        out.merge_from(sup, ux, -u_shift);
-        out.ascent = std::max(out.ascent, u_shift + sup.ascent);
+            std::max(base_asc + mc.upper_limit_gap_min + sup_desc, base_asc + mc.upper_limit_baseline_rise_min);
+        const float ux = std::clamp((total_w - sup_w) * 0.5F + ic_shift, 0.0F, std::max(0.0F, total_w - sup_w));
+        out.merge_from(std::move(sup), ux, -u_shift);
+        out.ascent = std::max(out.ascent, u_shift + sup_asc);
       }
       if (has_sub) {
         const float l_shift =
-            std::max(base.descent + mc.lower_limit_gap_min + sub.ascent, base.descent + mc.lower_limit_baseline_drop_min);
-        const float lx = std::clamp((total_w - sub.width) * 0.5F - ic_shift, 0.0F, std::max(0.0F, total_w - sub.width));
-        out.merge_from(sub, lx, +l_shift);
-        out.descent = std::max(out.descent, l_shift + sub.descent);
+            std::max(base_desc + mc.lower_limit_gap_min + sub_asc, base_desc + mc.lower_limit_baseline_drop_min);
+        const float lx = std::clamp((total_w - sub_w) * 0.5F - ic_shift, 0.0F, std::max(0.0F, total_w - sub_w));
+        out.merge_from(std::move(sub), lx, +l_shift);
+        out.descent = std::max(out.descent, l_shift + sub_desc);
       }
       out.width = total_w;
       out.top_accent_x = total_w * 0.5F;
@@ -894,24 +1028,24 @@ private:
     // Case 2: Side superscript / subscript (OpenType MATH / TeXbook Rule 18).
     float u = 0.0F;
     float v = 0.0F;
-    if (!base.is_single_char) {
-      u = std::max(0.0F, base.ascent - mc.sup_baseline_drop_max);
-      v = std::max(0.0F, base.descent + mc.sub_baseline_drop_min);
+    if (!base_single) {
+      u = std::max(0.0F, base_asc - mc.sup_baseline_drop_max);
+      v = std::max(0.0F, base_desc + mc.sub_baseline_drop_min);
     }
 
     if (has_sup) {
       const float u_min = ctx.cramped ? mc.sup_shift_up_cramped : mc.sup_shift_up;
-      u = std::max({u, u_min, sup.descent + mc.sup_bottom_min});
+      u = std::max({u, u_min, sup_desc + mc.sup_bottom_min});
     }
     if (has_sub) {
-      v = std::max({v, mc.sub_shift_down, sub.ascent - mc.sub_top_max});
+      v = std::max({v, mc.sub_shift_down, sub_asc - mc.sub_top_max});
     }
 
     if (has_sup && has_sub) {
-      const float gap = (u - sup.descent) - (sub.ascent - v);
+      const float gap = (u - sup_desc) - (sub_asc - v);
       if (gap < mc.sub_sup_gap_min) {
         float deficit = mc.sub_sup_gap_min - gap;
-        const float room_up = std::max(0.0F, mc.sup_bottom_max_with_sub - (u - sup.descent));
+        const float room_up = std::max(0.0F, mc.sup_bottom_max_with_sub - (u - sup_desc));
         const float push_up = std::min(deficit, room_up);
         u += push_up;
         deficit -= push_up;
@@ -921,30 +1055,29 @@ private:
 
     const bool base_is_large_op =
         (sn.base.size() == 1U && sn.base[0].is<SymbolNode>() && sn.base[0].as<SymbolNode>()->is_large_op);
-    const float sup_x = base.width + base.italic_correction;
-    const float sub_x =
-        base_is_large_op ? std::max(0.0F, base.width - std::min(base.italic_correction * 0.5F, pt * 0.14F)) : base.width;
+    const float sup_x = base_w + base_ic;
+    const float sub_x = base_is_large_op ? std::max(0.0F, base_w - std::min(base_ic * 0.5F, pt * 0.14F)) : base_w;
 
     MathBox out{};
-    out.merge_from(base, 0.0F, 0.0F);
-    out.ascent = base.ascent;
-    out.descent = base.descent;
-    float max_x = base.width;
+    out.merge_from(std::move(base), 0.0F, 0.0F);
+    out.ascent = base_asc;
+    out.descent = base_desc;
+    float max_x = base_w;
 
     if (has_sup) {
-      out.merge_from(sup, sup_x, -u);
-      out.ascent = std::max(out.ascent, u + sup.ascent);
-      out.descent = std::max(out.descent, std::max(0.0F, sup.descent - u));
-      max_x = std::max(max_x, sup_x + sup.width);
+      out.merge_from(std::move(sup), sup_x, -u);
+      out.ascent = std::max(out.ascent, u + sup_asc);
+      out.descent = std::max(out.descent, std::max(0.0F, sup_desc - u));
+      max_x = std::max(max_x, sup_x + sup_w);
     }
     if (has_sub) {
-      out.merge_from(sub, sub_x, +v);
-      out.ascent = std::max(out.ascent, std::max(0.0F, sub.ascent - v));
-      out.descent = std::max(out.descent, v + sub.descent);
-      max_x = std::max(max_x, sub_x + sub.width);
+      out.merge_from(std::move(sub), sub_x, +v);
+      out.ascent = std::max(out.ascent, std::max(0.0F, sub_asc - v));
+      out.descent = std::max(out.descent, v + sub_desc);
+      max_x = std::max(max_x, sub_x + sub_w);
     }
     out.width = max_x + mc.space_after_script;
-    out.top_accent_x = base.top_accent_x;
+    out.top_accent_x = base_top_acc;
     return out;
   }
 
@@ -961,13 +1094,13 @@ private:
   [[nodiscard]] MathBox layout_accent(const AccentNode& acc, StyleCtx ctx) {
     const float pt = pt_for(ctx);
     const MathConstants mc = constants_for(ctx);
-    const MathBox base = layout_seq(acc.base, acc.is_under ? ctx : ctx.as_cramped());
+    MathBox base = layout_seq(acc.base, acc.is_under ? ctx : ctx.as_cramped());
 
     if (acc.is_overbar) {
       const float rule_t = mc.overbar_rule_thickness;
       const float top_up = base.ascent + mc.overbar_vertical_gap + rule_t;
-      MathBox out = base;
-      out.rules.push_back(Rect{0.0F, -top_up, base.width, rule_t});
+      MathBox out = std::move(base);
+      out.rules.push_back(Rect{0.0F, -top_up, out.width, rule_t});
       out.ascent = top_up + mc.overbar_extra_ascender;
       return out;
     }
@@ -975,22 +1108,32 @@ private:
     if (acc.is_underbar) {
       const float rule_t = mc.underbar_rule_thickness;
       const float top_down = base.descent + mc.underbar_vertical_gap;
-      MathBox out = base;
-      out.rules.push_back(Rect{0.0F, top_down, base.width, rule_t});
+      MathBox out = std::move(base);
+      out.rules.push_back(Rect{0.0F, top_down, out.width, rule_t});
       out.descent = top_down + rule_t + mc.underbar_extra_descender;
       return out;
     }
 
+    const float base_w = base.width;
+    const float base_asc = base.ascent;
+    const float base_desc = base.descent;
+    const float base_ic = base.italic_correction;
+    const float base_top_acc = base.top_accent_x;
+
     StretchedGlyph ag{};
     if (acc.stretchable) {
-      ag = build_stretched_glyph(acc.accent_cp, std::max(base.width, pt * 0.50F), pt, /*vertical=*/false, ctx.script_level());
+      ag = build_stretched_glyph(acc.accent_cp,
+                                 std::max(base_w, pt * 0.50F),
+                                 pt,
+                                 /*vertical=*/false,
+                                 ctx.script_level());
     } else {
       const std::uint32_t gid = measurer_.math_glyph_for_codepoint(acc.accent_cp, ctx.script_level());
       ag = make_glyph_box(gid, pt, acc.accent_cp);
     }
 
     const float acc_ink_center = (ag.x_min + ag.x_max) * 0.5F;
-    const float base_anchor = acc.stretchable ? (base.width * 0.5F) : base.top_accent_x;
+    const float base_anchor = acc.stretchable ? (base_w * 0.5F) : base_top_acc;
     float ax = base_anchor - acc_ink_center;
     float base_dx = 0.0F;
     if (ax + ag.x_min < 0.0F) {
@@ -999,32 +1142,32 @@ private:
     }
 
     MathBox out{};
-    out.merge_from(base, base_dx, 0.0F);
-    out.ascent = base.ascent;
-    out.descent = base.descent;
-    out.italic_correction = base.italic_correction;
+    out.merge_from(std::move(base), base_dx, 0.0F);
+    out.ascent = base_asc;
+    out.descent = base_desc;
+    out.italic_correction = base_ic;
 
     if (acc.is_under) {
       // Underbrace / under-accent: place ink top cleanly below base.descent + gap.
       const float gap = pt * 0.14F;
-      const float dy = base.descent + gap + ag.ink_top;
-      out.merge_from(ag.box, ax, dy);
+      const float dy = base_desc + gap + ag.ink_top;
+      out.merge_from(std::move(ag.box), ax, dy);
       out.descent = std::max(out.descent, dy - ag.ink_bottom + pt * 0.06F);
     } else {
       float shift_up = 0.0F;
       if (!acc.stretchable && ag.ink_bottom > pt * 0.25F) {
         // Non-stretching combining diacritic designed at accentBaseHeight (e.g. \hat, \tilde, \bar, \vec).
-        shift_up = std::max(0.0F, base.ascent - mc.accent_base_height);
+        shift_up = std::max(0.0F, base_asc - mc.accent_base_height);
       } else {
         // Wide/stretching top accent or arrow (\widehat, \overrightarrow, \overbrace): position ink bottom above base.
         const float gap = pt * 0.12F;
-        shift_up = (base.ascent + gap) - ag.ink_bottom;
+        shift_up = (base_asc + gap) - ag.ink_bottom;
       }
-      out.merge_from(ag.box, ax, -shift_up);
+      out.merge_from(std::move(ag.box), ax, -shift_up);
       out.ascent = std::max(out.ascent, ag.ink_top + shift_up + pt * 0.04F);
     }
 
-    out.width = std::max(base_dx + base.width, ax + ag.x_max);
+    out.width = std::max(base_dx + base_w, ax + ag.x_max);
     out.top_accent_x = base_dx + base_anchor;
     return out;
   }
@@ -1054,53 +1197,57 @@ private:
       return MathBox{};
     }
 
+    // Keep each row sparse (`mat.rows[r].size()`) instead of dense `col_count` allocation.
     std::vector<std::vector<MathBox>> cells(row_count);
     std::vector<float> col_w(col_count, 0.0F);
     std::vector<float> row_asc(row_count, pt * 0.72F);
     std::vector<float> row_desc(row_count, pt * 0.28F);
 
     for (std::size_t r = 0; r < row_count; ++r) {
-      cells[r].resize(col_count);
-      for (std::size_t c = 0; c < mat.rows[r].size(); ++c) {
-        cells[r][c] = layout_seq(mat.rows[r][c], cell_ctx);
-        col_w[c] = std::max(col_w[c], cells[r][c].width);
-        row_asc[r] = std::max(row_asc[r], cells[r][c].ascent);
-        row_desc[r] = std::max(row_desc[r], cells[r][c].descent);
+      const std::size_t rcols = mat.rows[r].size();
+      cells[r].reserve(rcols);
+      for (std::size_t c = 0; c < rcols; ++c) {
+        MathBox box = layout_seq(mat.rows[r][c], cell_ctx);
+        col_w[c] = std::max(col_w[c], box.width);
+        row_asc[r] = std::max(row_asc[r], box.ascent);
+        row_desc[r] = std::max(row_desc[r], box.descent);
+        cells[r].push_back(std::move(box));
       }
     }
 
-    const float row_gap = (mat.kind == MatrixKind::smallmatrix)
-                              ? (pt * 0.22F)
-                              : ((mat.kind == MatrixKind::cases || mat.kind == MatrixKind::dcases ||
-                                  mat.kind == MatrixKind::aligned)
-                                     ? (pt * 0.48F)
-                                     : (pt * 0.36F));
+    const float row_gap =
+        (mat.kind == MatrixKind::smallmatrix)
+            ? (pt * 0.22F)
+            : ((mat.kind == MatrixKind::cases || mat.kind == MatrixKind::dcases || mat.kind == MatrixKind::aligned)
+                   ? (pt * 0.48F)
+                   : (pt * 0.36F));
 
-    auto col_gap_after = [&](std::size_t c) noexcept -> float {
+    const MatrixKind kind = mat.kind;
+    auto col_gap_after = [col_count, kind, pt](std::size_t c) noexcept -> float {
       if (c + 1 >= col_count) {
         return 0.0F;
       }
-      if (mat.kind == MatrixKind::smallmatrix) {
+      if (kind == MatrixKind::smallmatrix) {
         return pt * 0.45F;
       }
-      if (mat.kind == MatrixKind::cases || mat.kind == MatrixKind::dcases) {
+      if (kind == MatrixKind::cases || kind == MatrixKind::dcases) {
         return pt * 1.05F;
       }
-      if (mat.kind == MatrixKind::aligned) {
+      if (kind == MatrixKind::aligned) {
         // Pairwise (r, l) columns meet cleanly around `=`, while separate equation columns have wide gap.
         return ((c % 2U) == 0U) ? (pt * 0.26F) : (pt * 1.40F);
       }
       return pt * 0.85F;
     };
 
-    auto align_for_col = [&](std::size_t c) noexcept -> char {
+    auto align_for_col = [&mat, kind](std::size_t c) noexcept -> char {
       if (c < mat.col_aligns.size()) {
         return mat.col_aligns[c];
       }
-      if (mat.kind == MatrixKind::cases || mat.kind == MatrixKind::dcases) {
+      if (kind == MatrixKind::cases || kind == MatrixKind::dcases) {
         return 'l';
       }
-      if (mat.kind == MatrixKind::aligned) {
+      if (kind == MatrixKind::aligned) {
         return ((c % 2U) == 0U) ? 'r' : 'l';
       }
       return 'c';
@@ -1143,8 +1290,8 @@ private:
 
     for (std::size_t r = 0; r < row_count; ++r) {
       const float by = top_y + row_baseline_from_top[r];
-      for (std::size_t c = 0; c < col_count; ++c) {
-        const MathBox& cell = cells[r][c];
+      for (std::size_t c = 0; c < cells[r].size(); ++c) {
+        MathBox& cell = cells[r][c];
         const char al = align_for_col(c);
         float dx = col_x[c];
         if (al == 'c') {
@@ -1152,7 +1299,7 @@ private:
         } else if (al == 'r') {
           dx += (col_w[c] - cell.width);
         }
-        inner.merge_from(cell, dx, by);
+        inner.merge_from(std::move(cell), dx, by);
       }
     }
 

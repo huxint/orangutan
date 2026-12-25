@@ -1,14 +1,22 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
 #include "text/text_types.hpp"
 
 namespace orangutan::vkui::math {
+
+/// Hard bounds on parsed TeX matrix dimensions to prevent OOM from adversarial inputs.
+inline constexpr std::size_t kMaxMatrixRows = 64U;
+inline constexpr std::size_t kMaxMatrixCols = 64U;
+inline constexpr std::size_t kMaxMatrixCells = 1024U;
 
 /// TeX math atom classes driving inter-atom spacing (TeXbook Chapter 18).
 enum class AtomClass : std::uint8_t {
@@ -150,6 +158,8 @@ struct StyleNode {
 
 struct PhantomNode {
   std::vector<MathNode> body{};
+  bool keep_width{true};
+  bool keep_height{true};
   bool operator==(const PhantomNode&) const = default;
 };
 
@@ -166,26 +176,56 @@ using MathVariant = std::variant<SymbolNode,
                                  RowNode,
                                  FractionNode,
                                  RadicalNode,
-                                 ScriptNode,
+                                 std::unique_ptr<ScriptNode>,
                                  DelimitedNode,
                                  AccentNode,
-                                 MatrixNode,
+                                 std::unique_ptr<MatrixNode>,
                                  StyleNode,
                                  PhantomNode,
                                  ErrorNode>;
 
 struct MathNode {
   MathVariant value;
-  bool operator==(const MathNode&) const = default;
+
+  [[nodiscard]] bool operator==(const MathNode& other) const {
+    if (value.index() != other.value.index()) {
+      return false;
+    }
+    return std::visit(
+        [&other](const auto& lhs) -> bool {
+          using T = std::decay_t<decltype(lhs)>;
+          const auto& rhs = std::get<T>(other.value);
+          if constexpr (std::is_same_v<T, std::unique_ptr<ScriptNode>> ||
+                        std::is_same_v<T, std::unique_ptr<MatrixNode>>) {
+            if (!lhs || !rhs) {
+              return lhs == rhs;
+            }
+            return *lhs == *rhs;
+          } else {
+            return lhs == rhs;
+          }
+        },
+        value);
+  }
 
   template <typename T>
   [[nodiscard]] bool is() const noexcept {
-    return std::holds_alternative<T>(value);
+    if constexpr (std::is_same_v<T, ScriptNode> || std::is_same_v<T, MatrixNode>) {
+      const auto* ptr = std::get_if<std::unique_ptr<T>>(&value);
+      return ptr != nullptr && *ptr != nullptr;
+    } else {
+      return std::holds_alternative<T>(value);
+    }
   }
 
   template <typename T>
   [[nodiscard]] const T* as() const noexcept {
-    return std::get_if<T>(&value);
+    if constexpr (std::is_same_v<T, ScriptNode> || std::is_same_v<T, MatrixNode>) {
+      const auto* ptr = std::get_if<std::unique_ptr<T>>(&value);
+      return (ptr != nullptr) ? ptr->get() : nullptr;
+    } else {
+      return std::get_if<T>(&value);
+    }
   }
 };
 

@@ -6090,3 +6090,221 @@ TEST_CASE("iui_rich_text wraps CJK cleanly, reuses run widths, and avoids quadra
     }
   }
 }
+
+TEST_CASE("Math engine hardening covers matrix DoS caps, delimiter recovery, phantoms, escapes, and NUL guards",
+          "[unit][desktop-core][math][hardening]") {
+  using namespace orangutan::vkui;
+  using namespace orangutan::vkui::math;
+
+  FakeMathAssemblyMeasurer measurer;
+  constexpr float kPt = 16.0F;
+
+  SECTION("Adversarial massive matrix, substack, and array specs are bounded and laid out sparsely") {
+    std::string dos = "\\begin{matrix}";
+    dos.append(10000U, '&');
+    for (int i = 0; i < 10000; ++i) {
+      dos.append("\\\\");
+    }
+    dos.append("\\end{matrix}");
+
+    const MathDocument doc = parse_math(dos);
+    REQUIRE(doc.body.size() == 1U);
+    const auto* mat = doc.body[0].as<MatrixNode>();
+    REQUIRE(mat != nullptr);
+    REQUIRE(mat->rows.size() <= kMaxMatrixRows);
+    std::size_t total_cells = 0U;
+    for (const auto& row : mat->rows) {
+      REQUIRE(row.size() <= kMaxMatrixCols);
+      total_cells += row.size();
+    }
+    REQUIRE(total_cells <= kMaxMatrixCells);
+
+    // Sparse layout handles extreme ragged rows without dense row*col blowup.
+    const MathLayoutResult laid = layout_math(doc, kPt, /*display_mode=*/true, measurer);
+    REQUIRE(std::isfinite(laid.body.width));
+    REQUIRE(std::isfinite(laid.body.height()));
+    REQUIRE(laid.body.height() > 0.0F);
+
+    // Dense matrix cell total is capped at kMaxMatrixCells even when rows*cols exceeds it.
+    std::string dense = "\\begin{matrix}";
+    for (std::size_t r = 0; r < 32U; ++r) {
+      for (std::size_t c = 0; c < 64U; ++c) {
+        dense.push_back('x');
+        if (c + 1U < 64U) {
+          dense.push_back('&');
+        }
+      }
+      dense.append("\\\\");
+    }
+    dense.append("\\end{matrix}");
+    const MathDocument dense_doc = parse_math(dense);
+    const auto* dense_mat = dense_doc.body[0].as<MatrixNode>();
+    REQUIRE(dense_mat != nullptr);
+    std::size_t dense_cells = 0U;
+    for (const auto& row : dense_mat->rows) {
+      dense_cells += row.size();
+    }
+    REQUIRE(dense_cells == kMaxMatrixCells);
+
+    // Substack row count and array column spec are capped cleanly.
+    std::string big_substack = "\\substack{";
+    for (int i = 0; i < 200; ++i) {
+      big_substack.append("a\\\\");
+    }
+    big_substack.push_back('}');
+    const MathDocument ss_doc = parse_math(big_substack);
+    const auto* ss_mat = ss_doc.body[0].as<MatrixNode>();
+    REQUIRE(ss_mat != nullptr);
+    REQUIRE(ss_mat->rows.size() == kMaxMatrixRows);
+
+    const std::string big_arr = "\\begin{array}{" + std::string(200U, 'c') + "}a\\end{array}";
+    const MathDocument arr_doc = parse_math(big_arr);
+    const auto* arr_mat = arr_doc.body[0].as<MatrixNode>();
+    REQUIRE(arr_mat != nullptr);
+    REQUIRE(arr_mat->col_aligns.size() == kMaxMatrixCols);
+    REQUIRE(arr_mat->vlines.size() == kMaxMatrixCols + 1U);
+
+    // Case-sensitive canonical environment names and aliases resolve via parse_enum.
+    REQUIRE(parse_math("\\begin{Bmatrix}a\\end{Bmatrix}").body[0].as<MatrixNode>()->kind == MatrixKind::Bmatrix);
+    REQUIRE(parse_math("\\begin{Vmatrix}a\\end{Vmatrix}").body[0].as<MatrixNode>()->kind == MatrixKind::Vmatrix);
+    REQUIRE(parse_math("\\begin{align*}a &= b\\end{align*}").body[0].as<MatrixNode>()->kind == MatrixKind::aligned);
+  }
+
+  SECTION("Unclosed \\left does not swallow enclosing braces, ampersands, row breaks, or \\end") {
+    const MathDocument braced = parse_math("{\\left( x} + y");
+    REQUIRE(braced.body.size() == 3U);
+    const auto* del = braced.body[0].as<DelimitedNode>();
+    REQUIRE(del != nullptr);
+    REQUIRE(del->left_delim == U'(');
+    REQUIRE(del->right_delim == 0);
+    REQUIRE(del->body.size() == 1U);
+    REQUIRE(braced.body[1].as<SymbolNode>()->codepoint == U'+');
+    REQUIRE(braced.body[2].as<SymbolNode>()->codepoint == U'\U0001D466');
+
+    const MathDocument frac_doc = parse_math("\\frac{\\left( a}{b}");
+    REQUIRE(frac_doc.body.size() == 1U);
+    const auto* frac = frac_doc.body[0].as<FractionNode>();
+    REQUIRE(frac != nullptr);
+    REQUIRE(frac->num.size() == 1U);
+    REQUIRE(frac->num[0].is<DelimitedNode>());
+    REQUIRE(frac->denom.size() == 1U);
+    REQUIRE(frac->denom[0].as<SymbolNode>()->codepoint == U'\U0001D44F');
+
+    const MathDocument env_doc = parse_math("\\begin{pmatrix} \\left( a & b \\\\ \\left[ c \\end{pmatrix} + z");
+    REQUIRE(env_doc.body.size() == 3U);
+    const auto* mat = env_doc.body[0].as<MatrixNode>();
+    REQUIRE(mat != nullptr);
+    REQUIRE(mat->rows.size() == 2U);
+    REQUIRE(mat->rows[0].size() == 2U);
+    REQUIRE(mat->rows[0][0].size() == 1U);
+    REQUIRE(mat->rows[0][0][0].is<DelimitedNode>());
+    REQUIRE(mat->rows[0][1].size() == 1U);
+    REQUIRE(mat->rows[0][1][0].as<SymbolNode>()->codepoint == U'\U0001D44F');
+    REQUIRE(mat->rows[1].size() == 1U);
+    REQUIRE(mat->rows[1][0].size() == 1U);
+    REQUIRE(mat->rows[1][0][0].is<DelimitedNode>());
+    REQUIRE(env_doc.body[2].as<SymbolNode>()->codepoint == U'\U0001D467');
+  }
+
+  SECTION("\\substack preserves & inside rows without terminating early") {
+    const MathDocument doc = parse_math("\\sum_{\\substack{i & j \\\\ k}} x");
+    REQUIRE(doc.body.size() == 2U);
+    const auto* sn = doc.body[0].as<ScriptNode>();
+    REQUIRE(sn != nullptr);
+    REQUIRE(sn->sub.size() == 1U);
+    const auto* mat = sn->sub[0].as<MatrixNode>();
+    REQUIRE(mat != nullptr);
+    REQUIRE(mat->kind == MatrixKind::smallmatrix);
+    REQUIRE(mat->rows.size() == 2U);
+    REQUIRE(mat->rows[0].size() == 1U);
+    REQUIRE(mat->rows[0][0].size() == 3U);
+    REQUIRE(mat->rows[0][0][1].as<SymbolNode>()->codepoint == U'&');
+    REQUIRE(mat->rows[1].size() == 1U);
+    REQUIRE(mat->rows[1][0].size() == 1U);
+  }
+
+  SECTION("\\phantom, \\hphantom, and \\vphantom zero the appropriate dimensions without emitting ink") {
+    const MathLayoutResult ref = layout_math("\\frac{a}{b}", kPt, true, measurer);
+    const MathLayoutResult ph = layout_math("\\phantom{\\frac{a}{b}}", kPt, true, measurer);
+    const MathLayoutResult hph = layout_math("\\hphantom{\\frac{a}{b}}", kPt, true, measurer);
+    const MathLayoutResult vph = layout_math("\\vphantom{\\frac{a}{b}}", kPt, true, measurer);
+
+    for (const MathLayoutResult* r : {&ph, &hph, &vph}) {
+      REQUIRE(r->body.glyphs.empty());
+      REQUIRE(r->body.text_runs.empty());
+      REQUIRE(r->body.rules.empty());
+    }
+
+    REQUIRE(ph.body.width == Catch::Approx(ref.body.width));
+    REQUIRE(ph.body.ascent == Catch::Approx(ref.body.ascent));
+    REQUIRE(ph.body.descent == Catch::Approx(ref.body.descent));
+
+    REQUIRE(hph.body.width == Catch::Approx(ref.body.width));
+    REQUIRE(hph.body.ascent == 0.0F);
+    REQUIRE(hph.body.descent == 0.0F);
+
+    REQUIRE(vph.body.width == 0.0F);
+    REQUIRE(vph.body.ascent == Catch::Approx(ref.body.ascent));
+    REQUIRE(vph.body.descent == Catch::Approx(ref.body.descent));
+  }
+
+  SECTION("Escaped backslashes before closing brace in \\text do not swallow trailing tokens") {
+    const MathDocument d1 = parse_math("\\text{a\\\\} + b");
+    REQUIRE(d1.body.size() == 3U);
+    REQUIRE(d1.body[0].as<TextNode>() != nullptr);
+    REQUIRE(d1.body[0].as<TextNode>()->utf8 == "a\\\\");
+    REQUIRE(d1.body[1].as<SymbolNode>()->codepoint == U'+');
+    REQUIRE(d1.body[2].as<SymbolNode>()->codepoint == U'\U0001D44F');
+
+    const MathDocument d2 = parse_math("\\text{a\\\\\\}} + c");
+    REQUIRE(d2.body.size() == 3U);
+    REQUIRE(d2.body[0].as<TextNode>()->utf8 == "a\\\\}");
+    REQUIRE(d2.body[2].as<SymbolNode>()->codepoint == U'\U0001D450');
+
+    const MathDocument d3 = parse_math("\\text{a\\}} + d");
+    REQUIRE(d3.body.size() == 3U);
+    REQUIRE(d3.body[0].as<TextNode>()->utf8 == "a}");
+    REQUIRE(d3.body[2].as<SymbolNode>()->codepoint == U'\U0001D451');
+  }
+
+  SECTION("Zero glyph + zero fallback codepoint never emits NUL text runs; boxed AST equality and O(1) extender work") {
+    class MissingGlyphMeasurer final : public FixedAdvanceMeasurer {
+    public:
+      std::uint32_t math_glyph_for_codepoint(char32_t, int) override {
+        return 0U;
+      }
+    };
+
+    MissingGlyphMeasurer missing_measurer;
+    MathDocument nul_doc{};
+    nul_doc.body.push_back(MathNode{.value = SymbolNode{.codepoint = 0, .atom_class = AtomClass::ord}});
+    const MathLayoutResult nul_res = layout_math(nul_doc, kPt, true, missing_measurer);
+    REQUIRE(nul_res.body.glyphs.empty());
+    REQUIRE(nul_res.body.text_runs.empty());
+
+    const std::string_view raw_with_nul{"a\0b", 3U};
+    const MathLayoutResult raw_res = layout_math(raw_with_nul, kPt, true, missing_measurer);
+    for (const MathTextItem& run : raw_res.body.text_runs) {
+      REQUIRE_FALSE(run.utf8.contains('\0'));
+    }
+
+    // Boxed MatrixNode and ScriptNode keep MathNode compact and preserve deep value equality.
+    STATIC_REQUIRE(sizeof(MathNode) < sizeof(MatrixNode));
+    const MathDocument eq_a = parse_math("\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} + x_1^2");
+    const MathDocument eq_b = parse_math("\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} + x_1^2");
+    const MathDocument eq_c = parse_math("\\begin{pmatrix} a & b \\\\ c & e \\end{pmatrix} + x_1^2");
+    REQUIRE(eq_a == eq_b);
+    REQUIRE_FALSE(eq_a == eq_c);
+
+    // O(1) extender count assembles very tall delimiters monotonically.
+    const MathLayoutResult tall4 =
+        layout_math("\\begin{pmatrix} a \\\\ b \\\\ c \\\\ d \\end{pmatrix}", kPt, true, measurer);
+    const MathLayoutResult tall10 =
+        layout_math("\\begin{pmatrix} a \\\\ b \\\\ c \\\\ d \\\\ e \\\\ f \\\\ g \\\\ h \\\\ i \\\\ j \\end{pmatrix}",
+                    kPt,
+                    true,
+                    measurer);
+    REQUIRE(tall10.body.glyphs.size() > tall4.body.glyphs.size() + 6U);
+    REQUIRE(tall10.body.height() > tall4.body.height() * 2.0F);
+  }
+}
