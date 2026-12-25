@@ -16,6 +16,8 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <oran/core/enum_names.hpp>
+
 #include "doc/doc_text_util.hpp"
 #include "doc/iui_ast.hpp"
 #include "doc/iui_layout.hpp"
@@ -253,7 +255,7 @@ TEST_CASE("Markdown inline formatting, breaks, escapes, and intraword underscore
 }
 
 TEST_CASE("Markdown links and bare URL auto-linking including CJK context", "[unit][desktop-core][markdown]") {
-  SECTION("Cumora-style Korean message with bare HTTPS URL") {
+  SECTION("Korean message with bare HTTPS URL") {
     const std::string_view msg =
         "이모지 키보드 시안 8개를 Workspace에 올렸어요: https://opgg.work/s/opgg/artifacts/KWe3VnNgRsxV";
     const auto spans = md::parse_inlines(msg);
@@ -2650,17 +2652,17 @@ TEST_CASE("SettingsRegistry parses all 9 page slugs and ranks cross-page search 
           "[unit][desktop-core][settings]") {
   using namespace orangutan::vkui;
 
-  SECTION("every page spec slug roundtrips through parse_settings_page and rejects unknown slugs") {
+  SECTION("every page spec slug roundtrips through core::parse_enum<SettingsPage> and rejects unknown slugs") {
     REQUIRE(kSettingsPages.size() == 9U);
     for (const SettingsPageSpec& ps : kSettingsPages) {
-      const auto parsed = parse_settings_page(ps.slug);
+      const auto parsed = orangutan::core::parse_enum<SettingsPage>(ps.slug);
       REQUIRE(parsed.has_value());
       REQUIRE(*parsed == ps.page);
       REQUIRE(settings_page_spec(*parsed).slug == ps.slug);
     }
-    REQUIRE_FALSE(parse_settings_page("notifications").has_value());
-    REQUIRE_FALSE(parse_settings_page("channels").has_value());
-    REQUIRE_FALSE(parse_settings_page("").has_value());
+    REQUIRE_FALSE(orangutan::core::parse_enum<SettingsPage>("notifications").has_value());
+    REQUIRE_FALSE(orangutan::core::parse_enum<SettingsPage>("channels").has_value());
+    REQUIRE_FALSE(orangutan::core::parse_enum<SettingsPage>("").has_value());
   }
 
   SECTION("cross-page search matches by prefix, title, keywords, page, and description with deterministic rank") {
@@ -6753,5 +6755,263 @@ TEST_CASE("Markdown AST security, GFM structure, compact CodeToken, and streamin
     REQUIRE(doc.blocks[2].has_footnote_ref);
     REQUIRE_FALSE(doc.blocks[3].has_footnote_ref);
     REQUIRE_FALSE(doc.blocks[4].has_footnote_ref);
+  }
+}
+
+TEST_CASE("Markdown layout security, selection, table escaping, and cache scoping regressions",
+          "[unit][desktop-core][markdown][layout][security]") {
+  using namespace orangutan::vkui;
+
+  FixedAdvanceMeasurer measurer;
+  md::BlockLayoutCache cache{128U};
+  const md::MarkdownStyle style = md::MarkdownStyle::for_agent(light_theme());
+
+  SECTION("open_url allowlist allows http/https/mailto and blocks unsafe schemes in links and ui:actions") {
+    REQUIRE(md::is_safe_open_url("http://example.com"));
+    REQUIRE(md::is_safe_open_url("HTTPS://oran.dev/docs?a=1#top"));
+    REQUIRE(md::is_safe_open_url("MailTo:user@example.com"));
+    REQUIRE_FALSE(md::is_safe_open_url("file:///etc/passwd"));
+    REQUIRE_FALSE(md::is_safe_open_url("FILE:///etc/passwd"));
+    REQUIRE_FALSE(md::is_safe_open_url("javascript:alert(1)"));
+    REQUIRE_FALSE(md::is_safe_open_url("JavaScript:void(0)"));
+    REQUIRE_FALSE(md::is_safe_open_url("smb://host/share"));
+    REQUIRE_FALSE(md::is_safe_open_url("/etc/passwd"));
+    REQUIRE_FALSE(md::is_safe_open_url("#local-anchor"));
+    REQUIRE_FALSE(md::is_safe_open_url("http:///etc/passwd"));
+    REQUIRE_FALSE(md::is_safe_open_url("https://example.com\nX-Injected: 1"));
+
+    const md::Document link_doc =
+        md::parse("[ok](https://oran.dev) [mail](mailto:hi@oran.dev) [file](file:///etc/passwd) "
+                  "[js](javascript:alert(1)) [smb](smb://server/share) [abs](/etc/passwd) [hash](#top).\n");
+    const md::DocLayout laid = md::layout_markdown(link_doc, style, 600.0F, measurer, cache);
+    REQUIRE(laid.blocks.size() == 1U);
+    const auto& acts = laid.blocks[0]->actions;
+    REQUIRE(acts.size() == 2U);
+    REQUIRE(acts[0].kind == md::LaidAction::Kind::open_url);
+    REQUIRE(acts[0].payload == "https://oran.dev");
+    REQUIRE_FALSE(acts[0].is_button);
+    REQUIRE(acts[1].kind == md::LaidAction::Kind::open_url);
+    REQUIRE(acts[1].payload == "mailto:hi@oran.dev");
+    REQUIRE_FALSE(acts[1].is_button);
+
+    const md::Document iui_doc =
+        md::parse("```ui:actions\n"
+                  "{\"items\":["
+                  "{\"label\":\"Safe\",\"kind\":\"open_url\",\"value\":\"https://oran.dev\"},"
+                  "{\"label\":\"BadFile\",\"kind\":\"open_url\",\"value\":\"file:///etc/passwd\"},"
+                  "{\"label\":\"BadJs\",\"kind\":\"open_url\",\"value\":\"javascript:alert(1)\"},"
+                  "{\"label\":\"BadSmb\",\"kind\":\"open_url\",\"value\":\"smb://host/share\"}"
+                  "]}\n"
+                  "```\n");
+    const md::DocLayout iui_laid = md::layout_markdown(iui_doc, style, 600.0F, measurer, cache);
+    const auto open_urls = std::ranges::count_if(iui_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::open_url;
+    });
+    REQUIRE(open_urls == 1);
+    REQUIRE(std::ranges::any_of(iui_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::open_url && a.payload == "https://oran.dev" && a.is_button;
+    }));
+  }
+
+  SECTION("open_file validator rejects traversal/encoded escapes while allowing filenames with embedded dots") {
+    REQUIRE(md::is_workspace_relative_file_link("src/a..b.cpp"));
+    REQUIRE(md::is_workspace_relative_file_link("a..b.cpp"));
+    REQUIRE(md::is_workspace_relative_file_link("docs/ARCHITECTURE.md#L12"));
+    REQUIRE(md::is_workspace_relative_file_link("apps/desktop-vk/doc/markdown_layout.cpp:42-80"));
+    REQUIRE(md::is_workspace_relative_file_link("Makefile"));
+
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("../../etc/passwd"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("src/../../etc/passwd"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link(".."));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("/etc/passwd"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("src\\..\\secret.txt"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("%2e%2e/etc/passwd"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("src/%2E%2e/secret.txt"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("src/..%2fsecret.txt"));
+    REQUIRE_FALSE(md::is_workspace_relative_file_link("C:/Windows/win.ini"));
+    const std::string nul_path = std::string("src/a") + '\0' + "b.cpp";
+    REQUIRE_FALSE(md::is_workspace_relative_file_link(nul_path));
+
+    const md::Document iui_doc =
+        md::parse("```ui:actions\n"
+                  "{\"items\":["
+                  "{\"label\":\"Good\",\"kind\":\"open_file\",\"value\":\"src/a..b.cpp\"},"
+                  "{\"label\":\"Traversal\",\"kind\":\"open_file\",\"value\":\"../../etc/passwd\"},"
+                  "{\"label\":\"Encoded\",\"kind\":\"open_file\",\"value\":\"%2e%2e/etc/passwd\"}"
+                  "]}\n"
+                  "```\n");
+    const md::DocLayout iui_laid = md::layout_markdown(iui_doc, style, 600.0F, measurer, cache);
+    const auto open_files = std::ranges::count_if(iui_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file;
+    });
+    REQUIRE(open_files == 1);
+    REQUIRE(std::ranges::any_of(iui_laid.blocks[0]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::iui_open_file && a.payload == "src/a..b.cpp" && a.is_button;
+    }));
+  }
+
+  SECTION("CJK and broken-URL soft wraps do not inject spurious spaces into copied plain text") {
+    const std::string cjk_src = "这是一段用于测试自动换行时不会在复制纯文本中插入多余空格的中文段落。";
+    const md::Document cjk_doc = md::parse(cjk_src);
+    const md::DocLayout cjk_laid = md::layout_markdown(cjk_doc, style, 110.0F, measurer, cache);
+    REQUIRE(cjk_laid.blocks.size() == 1U);
+    REQUIRE(cjk_laid.blocks[0]->runs.size() >= 2U);
+    REQUIRE(md::extract_plain_text(cjk_laid, 0U, cjk_laid.total_plain_bytes) == cjk_src);
+
+    const std::string url_src = "https://example.com/very/long/workspace/path/segment/alpha-beta-gamma";
+    const md::Document url_doc = md::parse(url_src);
+    const md::DocLayout url_laid = md::layout_markdown(url_doc, style, 120.0F, measurer, cache);
+    REQUIRE(url_laid.blocks[0]->runs.size() >= 2U);
+    REQUIRE(md::extract_plain_text(url_laid, 0U, url_laid.total_plain_bytes) == url_src);
+
+    const std::string eng_src = "alpha beta gamma delta epsilon";
+    const md::Document eng_doc = md::parse(eng_src);
+    const md::DocLayout eng_laid = md::layout_markdown(eng_doc, style, 100.0F, measurer, cache);
+    REQUIRE(eng_laid.blocks[0]->runs.size() >= 2U);
+    REQUIRE(md::extract_plain_text(eng_laid, 0U, eng_laid.total_plain_bytes) == eng_src);
+    REQUIRE(md::plain_text_equals(eng_laid, 0U, eng_laid.total_plain_bytes, eng_src));
+    REQUIRE_FALSE(md::plain_text_equals(eng_laid, 0U, eng_laid.total_plain_bytes, "alpha beta"));
+  }
+
+  SECTION("zero-alloc noexcept word_bounds_at handles ASCII, CJK, mid-codepoint, end, and invalid UTF-8") {
+    static_assert(noexcept(md::word_bounds_at(std::string_view{}, 0U)));
+    REQUIRE(md::word_bounds_at("", 0U) == std::pair<std::uint32_t, std::uint32_t>{0U, 0U});
+
+    const std::string mixed = "hello_world 中文测试 123";
+    const auto [a0, a1] = md::word_bounds_at(mixed, 3U);
+    REQUIRE(mixed.substr(a0, a1 - a0) == "hello_world");
+
+    const std::size_t cjk_pos = mixed.find("中文");
+    REQUIRE(cjk_pos != std::string::npos);
+    // Mid-codepoint byte offset snaps cleanly to its enclosing CJK character.
+    const auto [c0, c1] = md::word_bounds_at(mixed, static_cast<std::uint32_t>(cjk_pos + 1U));
+    REQUIRE(mixed.substr(c0, c1 - c0) == "中文测试");
+
+    const auto [e0, e1] = md::word_bounds_at(mixed, static_cast<std::uint32_t>(mixed.size() + 10U));
+    REQUIRE(mixed.substr(e0, e1 - e0) == "123");
+
+    // Stray invalid continuation bytes never loop or overrun.
+    const std::string invalid = "ab\x80\x80 cd";
+    const auto [i0, i1] = md::word_bounds_at(invalid, 2U);
+    REQUIRE(i0 == 2U);
+    REQUIRE(i1 == 4U);
+  }
+
+  SECTION("format_table_markdown escapes pipes, backslash-pipes, and line breaks losslessly") {
+    const md::Document src_doc = md::parse("| Expr | Notes |\n"
+                                           "| :--- | ---: |\n"
+                                           "| a \\| b | line1<br/>line2 |\n"
+                                           "| e\\\\\\|f | ok |\n");
+    REQUIRE(src_doc.blocks.size() == 1U);
+    const auto* tbl = src_doc.blocks[0].as<md::Table>();
+    REQUIRE(tbl != nullptr);
+    const std::string exported = md::format_table_markdown(*tbl);
+    REQUIRE(exported.contains("a \\| b"));
+    REQUIRE(exported.contains("line1<br>line2"));
+    REQUIRE(exported.contains("e\\\\\\|f"));
+
+    const md::Document reparsed = md::parse(exported);
+    REQUIRE(reparsed.blocks.size() == 1U);
+    const auto* tbl2 = reparsed.blocks[0].as<md::Table>();
+    REQUIRE(tbl2 != nullptr);
+    REQUIRE(tbl2->rows.size() == 2U);
+    REQUIRE(md::plain_text(tbl2->rows[0][0]) == "a | b");
+    REQUIRE(md::plain_text(tbl2->rows[0][1]) == "line1\nline2");
+    REQUIRE(md::plain_text(tbl2->rows[1][0]) == "e\\|f");
+  }
+
+  SECTION("scoped fn_hash preserves BlockLayoutCache hits on non-footnote blocks while updating footnote refs") {
+    md::BlockLayoutCache local_cache{64U};
+    const md::Document d1 = md::parse("Plain paragraph A.\n\n"
+                                      "Paragraph with ref[^1].\n\n"
+                                      "Plain paragraph B.\n\n"
+                                      "[^1]: Initial note.\n");
+    const md::DocLayout l1 = md::layout_markdown(d1, style, 520.0F, measurer, local_cache);
+    REQUIRE(l1.blocks.size() == 4U);
+    REQUIRE(l1.footnote_targets.size() == 1U);
+    REQUIRE(l1.footnote_targets[0].label == "1");
+    local_cache.reset_stats();
+
+    const md::Document d2 = md::parse("Plain paragraph A.\n\n"
+                                      "Paragraph with ref[^1].\n\n"
+                                      "Plain paragraph B.\n\n"
+                                      "[^1]: Updated streamed note with more detail.\n");
+    const md::DocLayout l2 = md::layout_markdown(d2, style, 520.0F, measurer, local_cache);
+    REQUIRE(l2.blocks.size() == 4U);
+    // Plain paragraphs A and B MUST hit cache (identical shared_ptr instances).
+    REQUIRE(local_cache.hit_count() == 2U);
+    REQUIRE(local_cache.miss_count() == 2U);
+    REQUIRE(l2.blocks[0] == l1.blocks[0]);
+    REQUIRE(l2.blocks[2] == l1.blocks[2]);
+    // Footnote-referencing paragraph refreshed its tooltip preview.
+    REQUIRE(l2.blocks[1] != l1.blocks[1]);
+    REQUIRE(std::ranges::any_of(l2.blocks[1]->actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::jump_footnote && a.label.contains("Updated streamed note");
+    }));
+  }
+
+  SECTION("right-aligned sorted table chevron, streaming code dot clearance, and wrapped/bounded ui:tabs") {
+    const md::Document tbl_doc = md::parse("| Name | Latency |\n"
+                                           "| :--- | ---: |\n"
+                                           "| alpha | 10ms |\n"
+                                           "| beta | 20ms |\n"
+                                           "| gamma | 30ms |\n");
+    md::BlockUiState sort_st{.sort_col = 1, .sort_dir = 1};
+    md::LayoutOptions sort_opts{.block_ui_state = [&sort_st](std::size_t) { return &sort_st; }};
+    const md::DocLayout sorted = md::layout_markdown(tbl_doc, style, 220.0F, measurer, cache, sort_opts);
+    const md::LaidBlock& tbl_blk = *sorted.blocks[0];
+    const auto chev_it = std::ranges::find_if(tbl_blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::chevron_up;
+    });
+    const auto hdr_it = std::ranges::find_if(tbl_blk.runs, [](const md::LaidRun& r) { return r.text == "Latency"; });
+    REQUIRE(chev_it != tbl_blk.decor.end());
+    REQUIRE(hdr_it != tbl_blk.runs.end());
+    REQUIRE(chev_it->rect.right() <= hdr_it->box.x + 0.5F);
+
+    // Unclosed streaming code block with file title leaves room for the pulsing dot at `lang.right() + 10px`.
+    const md::Document stream_code =
+        md::parse("```cpp title=\"src/a..b.cpp:10-20\"\nint x = 1;\n", {.streaming = true});
+    const md::DocLayout sc_laid = md::layout_markdown(stream_code, style, 520.0F, measurer, cache);
+    const md::LaidBlock& sc_blk = *sc_laid.blocks[0];
+    REQUIRE(sc_blk.is_streaming_code);
+    const auto icon_it = std::ranges::find_if(sc_blk.decor, [](const md::LaidDecor& d) {
+      return d.kind == md::LaidDecor::Kind::icon && d.icon == IconKind::file_code;
+    });
+    REQUIRE(icon_it != sc_blk.decor.end());
+    REQUIRE(icon_it->rect.x >= sc_blk.runs[0].box.right() + 18.0F);
+
+    // Narrow ui:tabs wraps overflowing tab headers onto a second row instead of dropping tabs.
+    const md::Document tabs_doc = md::parse("````ui:tabs\n"
+                                            "--- Overview | v1\nBody 0\n"
+                                            "--- Architecture | v2\nBody 1\n"
+                                            "--- Benchmarks | v3\nBody 2\n"
+                                            "--- Security | v4\nBody 3\n"
+                                            "````\n");
+    md::BlockUiState tab_st{.active_tab = 3U};
+    md::LayoutOptions tab_opts{.block_ui_state = [&tab_st](std::size_t) { return &tab_st; }};
+    const md::DocLayout narrow_tabs = md::layout_markdown(tabs_doc, style, 220.0F, measurer, cache, tab_opts);
+    const md::LaidBlock& tblk = *narrow_tabs.blocks[0];
+    const auto tab_actions = std::ranges::count_if(tblk.actions, [](const md::LaidAction& a) {
+      return a.kind == md::LaidAction::Kind::select_tab;
+    });
+    REQUIRE(tab_actions == 4);
+    REQUIRE(tblk.active_tab == 3U);
+    REQUIRE(tblk.active_tab_rect.w > 0.0F);
+    REQUIRE(tblk.active_tab_rect.y > 30.0F);
+
+    // Deeply nested ui:tabs terminates cleanly and degrades past the recursion depth cap.
+    const std::string nested_tabs = "````````ui:tabs\n--- L0\n"
+                                    "```````ui:tabs\n--- L1\n"
+                                    "``````ui:tabs\n--- L2\n"
+                                    "`````ui:tabs\n--- L3\n"
+                                    "````ui:tabs\n--- L4\n"
+                                    "```ui:tabs\n--- L5\nDeepest\n```\n"
+                                    "````\n`````\n``````\n```````\n````````\n";
+    const md::Document deep_doc = md::parse(nested_tabs);
+    const md::DocLayout deep_laid = md::layout_markdown(deep_doc, style, 520.0F, measurer, cache);
+    REQUIRE(deep_laid.blocks.size() == 1U);
+    REQUIRE(deep_laid.blocks[0]->height > 0.0F);
+    REQUIRE(std::ranges::any_of(deep_laid.blocks[0]->runs,
+                                [](const md::LaidRun& r) { return r.role == md::RunRole::code_token; }));
   }
 }

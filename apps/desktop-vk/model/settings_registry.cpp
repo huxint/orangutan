@@ -4,8 +4,6 @@
 #include <ranges>
 #include <utility>
 
-#include <oran/core/enum_names.hpp>
-
 namespace orangutan::vkui {
 namespace {
 
@@ -23,10 +21,6 @@ namespace {
 }
 
 }  // namespace
-
-std::optional<SettingsPage> parse_settings_page(std::string_view slug) noexcept {
-  return core::parse_enum<SettingsPage>(slug);
-}
 
 const SettingsPageSpec& settings_page_spec(SettingsPage page) noexcept {
   const auto idx = static_cast<std::size_t>(page);

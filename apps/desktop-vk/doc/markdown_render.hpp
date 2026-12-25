@@ -61,7 +61,8 @@ class MarkdownCache {
 public:
   explicit MarkdownCache(std::size_t capacity = 256);
 
-  /// Return a cached parsed Document for markdown, parsing on cache miss.
+  /// Return a cached parsed Document for `markdown`, parsing on cache miss.
+  /// Returned references remain valid until a subsequent `get_or_parse` evicts the entry or `clear()` is called.
   [[nodiscard]] const Document& get_or_parse(std::string_view markdown);
 
   [[nodiscard]] BlockLayoutCache& layout_cache() noexcept {
@@ -158,7 +159,7 @@ struct DocInteractionState {
   /// Access mutable per-block UI state, incrementing `epoch` to signal re-layout.
   [[nodiscard]] BlockUiState& mutate_block(std::size_t idx);
 
-  /// Apply a mutation to block `idx`, syncing legacy `code_expanded` and incrementing `epoch` only on change.
+  /// Apply a mutation to block `idx`, mirroring `expanded` into `code_expanded` and incrementing `epoch` on change.
   bool update_block(std::size_t idx, const std::function<void(BlockUiState&)>& fn);
 
   /// Build a `LayoutOptions::block_ui_state` lookup referencing this state.
@@ -173,7 +174,8 @@ struct DocInteractionState {
   /// Build LayoutOptions referencing this state (valid while `this` outlives layout).
   [[nodiscard]] LayoutOptions layout_options() const;
 
-  /// Build PaintOptions referencing this state (valid while `this` outlives the frame).
+  /// Build PaintOptions referencing this state, binding `doc_key` when non-zero (valid while `this` outlives the
+  /// frame).
   [[nodiscard]] PaintOptions paint_options(std::uint64_t doc_key,
                                            std::function<void(std::string_view)> on_jump_footnote = {});
 };
@@ -194,14 +196,6 @@ float paint_markdown(UiCtx& ctx,
                                                    float max_width,
                                                    const LayoutOptions& options = {});
 
-/// Convenience overload using an internal layout cache.
-[[nodiscard]] MarkdownMetrics
-measure_markdown_box(FontAtlas& atlas, const Document& doc, const MarkdownStyle& style, float max_width);
-
-/// Compute exact rendered height of a parsed Markdown document.
-[[nodiscard]] float
-measure_markdown(FontAtlas& atlas, const Document& doc, const MarkdownStyle& style, float max_width);
-
 /// Convenience overload measuring raw Markdown via MarkdownCache.
 [[nodiscard]] float measure_markdown(FontAtlas& atlas,
                                      MarkdownCache& cache,
@@ -220,9 +214,6 @@ float render_markdown(UiCtx& ctx,
                       float max_width,
                       const PaintOptions& paint_options = {},
                       const LayoutOptions& layout_options = {});
-
-/// Convenience overload rendering a parsed Document without an external layout cache.
-float render_markdown(UiCtx& ctx, const Document& doc, const MarkdownStyle& style, float x, float y, float max_width);
 
 /// Convenience overload parsing and caching layout via MarkdownCache and rendering at `(x, y)`.
 float render_markdown(UiCtx& ctx,

@@ -6,12 +6,16 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "doc/markdown_ast.hpp"
+#include "doc/scene_primitives.hpp"
 #include "text/text_types.hpp"
 #include "ui/geometry.hpp"
 #include "ui/icons.hpp"
@@ -110,41 +114,42 @@ struct LaidMathGlyph {
 };
 
 struct LaidRun {
-  Rect box{};                 ///< Local to block origin (0, 0).
-  float baseline{0.0F};       ///< Local baseline Y.
-  float pt{type::body};       ///< Logical font size in pt.
+  Rect box{};            ///< Local to block origin (0, 0).
+  float baseline{0.0F};  ///< Local baseline Y.
+  float pt{type::body};  ///< Logical font size in pt.
   FontStyle font{FontStyle::regular};
   RunRole role{RunRole::text};
   Color color{};
   std::string text{};
-  std::string url{};            ///< Link target or footnote label.
+  std::string url{};  ///< Link target or footnote label.
   std::uint32_t plain_begin{0};
   std::uint32_t plain_end{0};
   bool selectable{true};
   std::uint8_t scroll_group{0};  ///< 0 = normal; 1 = horizontally scrollable block interior (tables).
 };
 
+/// Block-local decoration primitive aligned 1:1 with `ScenePrimitiveKind` plus Markdown-only extensions.
 struct LaidDecor {
   enum class Kind : std::uint8_t {
-    rect = 0,
-    divider,
-    circle,
+    rect = static_cast<std::uint8_t>(ScenePrimitiveKind::rect),
+    rect_gradient = static_cast<std::uint8_t>(ScenePrimitiveKind::rect_gradient),
+    rect_hatched = static_cast<std::uint8_t>(ScenePrimitiveKind::rect_hatched),
+    divider = static_cast<std::uint8_t>(ScenePrimitiveKind::divider),
+    circle = static_cast<std::uint8_t>(ScenePrimitiveKind::circle),
+    ring = static_cast<std::uint8_t>(ScenePrimitiveKind::ring),
+    line = static_cast<std::uint8_t>(ScenePrimitiveKind::line),
+    dashed_line = static_cast<std::uint8_t>(ScenePrimitiveKind::dashed_line),
+    triangle = static_cast<std::uint8_t>(ScenePrimitiveKind::triangle),
+    arc = static_cast<std::uint8_t>(ScenePrimitiveKind::arc),
+    icon = static_cast<std::uint8_t>(ScenePrimitiveKind::icon),
     checkbox,
-    icon,
     code_fade,
     wavy_underline,
     math_shimmer,
-    line,
-    dashed_line,
-    triangle,
-    arc,
-    rect_gradient,
-    rect_hatched,
-    ring,
   };
   Kind kind{Kind::rect};
   Rect rect{};
-  std::array<float, 6> aux{};  ///< Per-kind local payload (line/triangle coords, arc angles, dash/hatch params).
+  std::array<float, 6> aux{};  ///< Per-kind local payload matching `ScenePrimitive::aux`.
   float radius{0.0F};
   Color fill{};
   Color border{};
@@ -154,6 +159,22 @@ struct LaidDecor {
   std::uint32_t plain_begin{0U};
   std::uint32_t plain_end{0U};
   std::uint8_t scroll_group{0};
+
+  /// Lift a `ScenePrimitive` into block-local coordinates with zero per-kind dispatch.
+  [[nodiscard]] static constexpr LaidDecor
+  from_primitive(const ScenePrimitive& p, float dx = 0.0F, float dy = 0.0F, std::uint8_t scroll_group = 0U) noexcept {
+    return LaidDecor{
+        .kind = static_cast<Kind>(p.kind),
+        .rect = p.rect.translated(dx, dy),
+        .aux = p.aux,
+        .radius = p.radius,
+        .fill = p.fill,
+        .border = p.border,
+        .border_w = p.border_w,
+        .icon = p.icon,
+        .scroll_group = scroll_group,
+    };
+  }
 };
 
 struct LaidAction {
@@ -186,14 +207,16 @@ struct LaidAction {
   std::uint32_t aux_index{0U};
   Color hover_fill{};
   bool primary{false};
+  /// True when rendered as a standalone pill/button rather than an overlay over selectable inline runs.
+  bool is_button{false};
 };
 
 struct LaidBlock {
-  float width{0.0F};               ///< Natural shrink-wrap width for bubble sizing.
-  float height{0.0F};              ///< Exact block height.
-  float scroll_content_w{0.0F};    ///< > scroll_viewport_w when horizontally scrollable (e.g. wide table/diagram).
+  float width{0.0F};             ///< Natural shrink-wrap width for bubble sizing.
+  float height{0.0F};            ///< Exact block height.
+  float scroll_content_w{0.0F};  ///< > scroll_viewport_w when horizontally scrollable (e.g. wide table/diagram).
   float scroll_viewport_w{0.0F};
-  float scroll_clip_top{0.0F};     ///< Local top Y offset for horizontal scroll viewport & edge fades.
+  float scroll_clip_top{0.0F};  ///< Local top Y offset for horizontal scroll viewport & edge fades.
   bool is_paragraph{false};
   bool is_streaming_code{false};
   std::string footnote_label{};      ///< Non-empty for FootnoteDef target blocks.
@@ -205,13 +228,20 @@ struct LaidBlock {
   std::vector<LaidMathGlyph> math_glyphs{};
   std::vector<LaidDecor> decor{};
   std::vector<LaidAction> actions{};
-  std::string plain{};               ///< Block plain text matching run [plain_begin, plain_end).
+  std::string plain{};  ///< Block plain text matching run [plain_begin, plain_end).
+};
+
+/// Precomputed footnote jump target offset in document-local coordinates.
+struct FootnoteTarget {
+  std::string label{};
+  float y{0.0F};
 };
 
 struct DocLayout {
   std::vector<std::shared_ptr<const LaidBlock>> blocks;
   std::vector<float> block_y;
   std::vector<std::uint32_t> block_plain_offset;
+  std::vector<FootnoteTarget> footnote_targets;
   std::uint32_t total_plain_bytes{0};
   float width{0.0F};
   float height{0.0F};
@@ -302,6 +332,17 @@ struct LayoutOptions {
                                         BlockLayoutCache& cache,
                                         const LayoutOptions& options = {});
 
+/// Security allowlist for external URI opening: permits only `http://`, `https://`, and `mailto:` (case-insensitive)
+/// with non-empty targets and no ASCII control characters.
+[[nodiscard]] bool is_safe_open_url(std::string_view url) noexcept;
+
+/// Security validator for workspace-relative file links: rejects `..` path segments (raw or percent-encoded),
+/// backslashes, leading `/`, URI schemes, and NUL/control bytes while allowing filenames such as `src/a..b.cpp`.
+[[nodiscard]] bool is_workspace_relative_file_link(std::string_view url) noexcept;
+
+/// Pure helper: serialize a GFM `Table` back to valid Markdown with `|` and line breaks escaped.
+[[nodiscard]] std::string format_table_markdown(const Table& table);
+
 /// Pure helper: parse a numeric table cell (including currency, %, and SI units ns/us/ms/s, B/KB/MB/GB, k/M/B).
 [[nodiscard]] std::optional<double> parse_sortable_number(std::string_view text) noexcept;
 
@@ -329,11 +370,17 @@ struct SelectionHighlightRect {
 /// Pure helper: extract flat plain text over `[begin, end)` in document plain-text coordinates.
 [[nodiscard]] std::string extract_plain_text(const DocLayout& layout, std::uint32_t begin, std::uint32_t end);
 
-/// Pure helper: return UTF-8 word boundaries `[start, end)` around `byte_offset` for double-click selection.
-[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8, std::uint32_t byte_offset) noexcept;
+/// Zero-allocation equality check between `extract_plain_text(layout, begin, end)` and `expected`.
+[[nodiscard]] bool
+plain_text_equals(const DocLayout& layout, std::uint32_t begin, std::uint32_t end, std::string_view expected) noexcept;
+
+/// Pure zero-allocation helper: return UTF-8 word boundaries `[start, end)` around `byte_offset`.
+[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> word_bounds_at(std::string_view utf8,
+                                                                     std::uint32_t byte_offset) noexcept;
 
 /// Pure helper: merge selected runs in `block` (for `scroll_group`) into continuous visual-line highlight rects.
-/// `caret_x_fn(run, local_byte_offset)` is invoked only when a selection endpoint falls strictly inside a non-anchor run.
+/// `caret_x_fn(run, local_byte_offset)` is invoked only when a selection endpoint falls strictly inside a non-anchor
+/// run.
 [[nodiscard]] std::vector<SelectionHighlightRect>
 compute_block_selection_rects(const LaidBlock& block,
                               std::uint32_t doc_plain_offset,
