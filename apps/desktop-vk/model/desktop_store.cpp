@@ -1,11 +1,11 @@
 #include "model/desktop_store.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <oran/core/enum_names.hpp>
 #include <oran/core/error.hpp>
 #include <oran/storage/sqlite.hpp>
 #include <oran/storage/statement_cache.hpp>
@@ -22,17 +23,6 @@ namespace orangutan::vkui {
 namespace {
 
 using json = nlohmann::json;
-
-constexpr std::array<CompanionId, kMascotShapeCount> kAllCompanions{
-    CompanionId::oran,
-    CompanionId::scout,
-    CompanionId::moss,
-    CompanionId::fern,
-    CompanionId::pebble,
-    CompanionId::pip,
-    CompanionId::owl,
-    CompanionId::star,
-};
 
 constexpr std::string_view kSchemaSql = R"sql(
 CREATE TABLE IF NOT EXISTS desktop_routines (
@@ -190,7 +180,7 @@ constexpr std::string_view kListUsageEventsSql = R"sql(
 SELECT timestamp_ms, companion_key, tokens, hatched_tokens, cost_usd, hatched_cost_usd
 FROM desktop_usage_events
 WHERE timestamp_ms >= ?
-ORDER BY timestamp_ms ASC
+ORDER BY timestamp_ms DESC, id DESC
 LIMIT 4096;
 )sql";
 
@@ -200,140 +190,72 @@ INSERT INTO desktop_usage_events
 VALUES (?, ?, ?, ?, ?, ?);
 )sql";
 
-[[nodiscard]] std::optional<CompanionId> parse_companion_key(std::string_view key) noexcept {
-  for (const auto id : kAllCompanions) {
-    if (companion_profile(id).key == key) {
-      return id;
+constexpr std::string_view kPruneUsageEventsSql = R"sql(
+DELETE FROM desktop_usage_events WHERE timestamp_ms < ?;
+)sql";
+
+[[nodiscard]] CompanionId companion_or_default(std::string_view key,
+                                               CompanionId fallback = CompanionId::oran) noexcept {
+  return core::parse_enum<CompanionId>(key).value_or(fallback);
+}
+
+// SQLite columns and serialized JSON store integer enum discriminators for on-disk schema stability.
+template <typename E>
+[[nodiscard]] constexpr E enum_from_int(std::int64_t raw, E fallback) noexcept {
+  for (const E value : core::enum_values<E>()) {
+    if (static_cast<std::int64_t>(value) == raw) {
+      return value;
     }
   }
-  return std::nullopt;
+  return fallback;
 }
 
-[[nodiscard]] CompanionId companion_or_default(std::string_view key, CompanionId fallback = CompanionId::oran) noexcept {
-  return parse_companion_key(key).value_or(fallback);
+template <typename... Ts>
+[[nodiscard]] std::optional<core::Error> first_error(core::Result<Ts>&... results) {
+  std::optional<core::Error> err;
+  auto capture = [&err](auto& result) {
+    if (!err && !result) {
+      err = std::move(result).error();
+    }
+  };
+  (capture(results), ...);
+  return err;
 }
 
-[[nodiscard]] std::string_view companion_key_str(CompanionId id) noexcept {
-  return companion_profile(id).key;
-}
-
-[[nodiscard]] RoutineIconKind icon_kind_from_int(std::int64_t raw) noexcept {
-  switch (raw) {
-    case 0:
-      return RoutineIconKind::git_branch;
-    case 1:
-      return RoutineIconKind::clock;
-    case 2:
-      return RoutineIconKind::calendar;
-    case 3:
-      return RoutineIconKind::sparkles;
-    case 4:
-      return RoutineIconKind::terminal;
-    default:
-      return RoutineIconKind::git_branch;
+template <typename Fn>
+[[nodiscard]] async::Awaitable<core::Result<void>> with_writer_tx(storage::Pool* pool, Fn fn) {
+  auto writer = co_await pool->acquire_writer();
+  if (!writer) {
+    co_return std::unexpected(std::move(writer).error());
   }
+  auto tx = storage::Transaction::begin(writer->connection());
+  if (!tx) {
+    co_return std::unexpected(std::move(tx).error());
+  }
+  if (auto res = fn(*writer); !res) {
+    co_return std::unexpected(std::move(res).error());
+  }
+  if (auto committed = tx->commit(); !committed) {
+    co_return std::unexpected(std::move(committed).error());
+  }
+  co_return core::Result<void>{};
 }
 
-[[nodiscard]] ConversationKind conv_kind_from_int(std::int64_t raw) noexcept {
-  switch (raw) {
-    case 0:
-      return ConversationKind::pinned;
-    case 1:
-      return ConversationKind::employee_dm;
-    case 2:
-      return ConversationKind::channel;
-    default:
-      return ConversationKind::pinned;
+template <typename... Args>
+[[nodiscard]] core::Result<void>
+exec_statement(storage::WriterLease& writer, std::string_view sql, std::string_view operation, const Args&... args) {
+  auto cached = writer.statement_cache().acquire(writer.connection(), sql);
+  if (!cached) {
+    return std::unexpected(std::move(cached).error());
   }
+  if (auto bound = cached->statement().bind_all(args...); !bound) {
+    return std::unexpected(std::move(bound).error());
+  }
+  return cached->statement().expect_done(operation);
 }
 
-[[nodiscard]] ReasoningEffort effort_from_int(std::int64_t raw) noexcept {
-  switch (raw) {
-    case 0:
-      return ReasoningEffort::low;
-    case 1:
-      return ReasoningEffort::medium;
-    case 2:
-      return ReasoningEffort::high;
-    case 3:
-      return ReasoningEffort::xhigh;
-    default:
-      return ReasoningEffort::high;
-  }
-}
-
-[[nodiscard]] ChatItemKind chat_item_kind_from_int(int raw) noexcept {
-  switch (raw) {
-    case 0:
-      return ChatItemKind::message;
-    case 1:
-      return ChatItemKind::agenda_turn;
-    case 2:
-      return ChatItemKind::peer_message;
-    case 3:
-      return ChatItemKind::routine_trigger;
-    case 4:
-      return ChatItemKind::tool_trace;
-    case 5:
-      return ChatItemKind::parallel_run;
-    default:
-      return ChatItemKind::message;
-  }
-}
-
-[[nodiscard]] RunStepStatus step_status_from_int(int raw) noexcept {
-  switch (raw) {
-    case 0:
-      return RunStepStatus::pending;
-    case 1:
-      return RunStepStatus::running;
-    case 2:
-      return RunStepStatus::retrying;
-    case 3:
-      return RunStepStatus::waiting_approval;
-    case 4:
-      return RunStepStatus::done;
-    case 5:
-      return RunStepStatus::failed;
-    default:
-      return RunStepStatus::done;
-  }
-}
-
-[[nodiscard]] RunStepIcon step_icon_from_int(int raw) noexcept {
-  switch (raw) {
-    case 0:
-      return RunStepIcon::search;
-    case 1:
-      return RunStepIcon::file;
-    case 2:
-      return RunStepIcon::terminal;
-    case 3:
-      return RunStepIcon::sliders;
-    case 4:
-      return RunStepIcon::retry;
-    case 5:
-      return RunStepIcon::shield;
-    case 6:
-      return RunStepIcon::check;
-    case 7:
-      return RunStepIcon::chart;
-    default:
-      return RunStepIcon::file;
-  }
-}
-
-[[nodiscard]] CodingThreadStatus thread_status_from_int(int raw) noexcept {
-  switch (raw) {
-    case 0:
-      return CodingThreadStatus::waiting_on_you;
-    case 1:
-      return CodingThreadStatus::running;
-    case 2:
-      return CodingThreadStatus::settled;
-    default:
-      return CodingThreadStatus::waiting_on_you;
-  }
+[[nodiscard]] async::Awaitable<core::Result<void>> noop_write() {
+  co_return core::Result<void>{};
 }
 
 [[nodiscard]] json step_to_json(const ParallelRunStep& s) {
@@ -349,8 +271,9 @@ VALUES (?, ?, ?, ?, ?, ?);
 [[nodiscard]] ParallelRunStep step_from_json(const json& j) {
   return ParallelRunStep{
       .label = j.value("label", std::string{}),
-      .status = step_status_from_int(j.value("status", static_cast<int>(RunStepStatus::done))),
-      .icon = step_icon_from_int(j.value("icon", static_cast<int>(RunStepIcon::file))),
+      .status =
+          enum_from_int<RunStepStatus>(j.value("status", static_cast<int>(RunStepStatus::done)), RunStepStatus::done),
+      .icon = enum_from_int<RunStepIcon>(j.value("icon", static_cast<int>(RunStepIcon::file)), RunStepIcon::file),
       .start_offset_sec = j.value("start", 0.0F),
       .done_offset_sec = j.value("done", 0.0F),
   };
@@ -379,7 +302,7 @@ VALUES (?, ?, ?, ?, ?, ?);
     }
     branches.push_back(json{
         {"id", b.id},
-        {"agent", companion_key_str(b.agent)},
+        {"agent", core::enum_name(b.agent)},
         {"appearance", format_appearance_spec(b.appearance)},
         {"member_name", b.member_name},
         {"member_role", b.member_role},
@@ -440,7 +363,8 @@ VALUES (?, ?, ?, ?, ?, ?);
           .avatar_key = av_key.empty() ? std::string{avatar_style_key(app.shape)} : av_key,
           .appearance = app,
           .tools = mj.value("tools", std::vector<std::string>{}),
-          .status = step_status_from_int(mj.value("status", static_cast<int>(RunStepStatus::done))),
+          .status = enum_from_int<RunStepStatus>(mj.value("status", static_cast<int>(RunStepStatus::done)),
+                                                 RunStepStatus::done),
           .current_task = mj.value("current_task", std::string{}),
       });
     }
@@ -454,8 +378,8 @@ VALUES (?, ?, ?, ?, ?, ?);
       const std::string m_name = bj.value("member_name", std::string{});
       const std::string app_spec = bj.value("appearance", std::string{});
       const CompanionId shape_fallback = parse_avatar_style(av_str).value_or(CompanionId::scout);
-      const MascotAppearance fallback_app = m_name.empty() ? MascotAppearance::from_legacy(shape_fallback)
-                                                           : appearance_for_dynamic_name(m_name, av_str);
+      const MascotAppearance fallback_app =
+          m_name.empty() ? MascotAppearance::from_legacy(shape_fallback) : appearance_for_dynamic_name(m_name, av_str);
       const MascotAppearance app = app_spec.empty() ? fallback_app : parse_appearance_spec(app_spec, fallback_app);
       ParallelRunBranch br{
           .id = bj.value("id", std::string{}),
@@ -464,7 +388,8 @@ VALUES (?, ?, ?, ?, ?, ?);
           .member_name = m_name,
           .member_role = bj.value("member_role", std::string{}),
           .title = bj.value("title", std::string{}),
-          .status = step_status_from_int(bj.value("status", static_cast<int>(RunStepStatus::done))),
+          .status = enum_from_int<RunStepStatus>(bj.value("status", static_cast<int>(RunStepStatus::done)),
+                                                 RunStepStatus::done),
           .elapsed_sec = bj.value("elapsed", 0.0F),
           .start_offset_sec = bj.value("start", 0.0F),
           .summary = bj.value("summary", std::string{}),
@@ -490,7 +415,7 @@ VALUES (?, ?, ?, ?, ?, ?);
   json j{
       {"id", m.id},
       {"is_user", m.is_user},
-      {"speaker", companion_key_str(m.speaker)},
+      {"speaker", core::enum_name(m.speaker)},
       {"text", m.text},
       {"stopped", m.stopped},
       {"kind", static_cast<int>(m.kind)},
@@ -505,11 +430,12 @@ VALUES (?, ?, ?, ?, ?, ?);
       {"latency_ms", m.latency_ms},
       {"reply_count", m.reply_count},
       {"reactions", std::move(reactions)},
-      {"peer_from", companion_key_str(m.peer_from)},
-      {"peer_to", companion_key_str(m.peer_to)},
+      {"peer_from", core::enum_name(m.peer_from)},
+      {"peer_to", core::enum_name(m.peer_to)},
       {"tool_name", m.tool_name},
       {"tool_summary", m.tool_summary},
       {"tool_output", m.tool_output},
+      {"diff_excerpt", m.diff_excerpt},
       {"turns_count", m.turns_count},
       {"status", m.status == "running" ? std::string{"done"} : m.status},
       {"attachments", m.attachments},
@@ -532,7 +458,7 @@ VALUES (?, ?, ?, ?, ?, ?);
       .text = j.value("text", std::string{}),
       .streaming = false,
       .stopped = j.value("stopped", false),
-      .kind = chat_item_kind_from_int(j.value("kind", 0)),
+      .kind = enum_from_int<ChatItemKind>(j.value("kind", 0), ChatItemKind::message),
       .created_at_ms = j.value("created_at_ms", std::int64_t{0}),
       .timestamp_label = j.value("timestamp_label", std::string{}),
       .date_group = j.value("date_group", std::string{}),
@@ -548,6 +474,7 @@ VALUES (?, ?, ?, ?, ?, ?);
       .tool_name = j.value("tool_name", std::string{}),
       .tool_summary = j.value("tool_summary", std::string{}),
       .tool_output = j.value("tool_output", std::string{}),
+      .diff_excerpt = j.value("diff_excerpt", std::string{}),
       .turns_count = j.value("turns_count", 0U),
       .status = j.value("status", std::string{}),
       .attachments = j.value("attachments", std::vector<std::string>{}),
@@ -586,7 +513,7 @@ VALUES (?, ?, ?, ?, ?, ?);
       {"model_label", t.model_label},
       {"updated_at_ms", t.updated_at_ms},
       {"time_ago", t.time_ago},
-      {"assignee", companion_key_str(t.assignee)},
+      {"assignee", core::enum_name(t.assignee)},
       {"detail_markdown", t.detail_markdown},
       {"conversation_id", t.conversation_id},
       {"trace_steps", std::move(steps)},
@@ -604,7 +531,7 @@ VALUES (?, ?, ?, ?, ?, ?);
       .id = j.value("id", std::string{}),
       .title = j.value("title", std::string{}),
       .summary = j.value("summary", std::string{}),
-      .status = thread_status_from_int(j.value("status", 0)),
+      .status = enum_from_int<CodingThreadStatus>(j.value("status", 0), CodingThreadStatus::waiting_on_you),
       .pr_tag = j.value("pr_tag", std::string{}),
       .model_label = j.value("model_label", std::string{}),
       .updated_at_ms = j.value("updated_at_ms", std::int64_t{0}),
@@ -630,7 +557,7 @@ VALUES (?, ?, ?, ?, ?, ?);
 [[nodiscard]] std::string serialize_members(const std::vector<CompanionId>& members) {
   json arr = json::array();
   for (const auto id : members) {
-    arr.push_back(companion_key_str(id));
+    arr.push_back(core::enum_name(id));
   }
   return arr.dump();
 }
@@ -641,7 +568,7 @@ VALUES (?, ?, ?, ?, ?, ?);
   if (j.is_array()) {
     for (const auto& elem : j) {
       if (elem.is_string()) {
-        if (const auto id = parse_companion_key(elem.get<std::string>())) {
+        if (const auto id = core::parse_enum<CompanionId>(elem.get_ref<const std::string&>())) {
           out.push_back(*id);
         }
       }
@@ -655,22 +582,7 @@ VALUES (?, ?, ?, ?, ?, ?);
 DesktopStore::DesktopStore(storage::Pool& pool) noexcept : pool_{&pool} {}
 
 async::Awaitable<core::Result<void>> DesktopStore::migrate() {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto& conn = writer->connection();
-  auto tx = storage::Transaction::begin(conn);
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  if (auto exec = conn.execute(kSchemaSql); !exec) {
-    co_return std::unexpected(std::move(exec).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [](storage::WriterLease& writer) { return writer.connection().execute(kSchemaSql); });
 }
 
 async::Awaitable<core::Result<std::vector<RoutineView>>> DesktopStore::list_routines() {
@@ -701,9 +613,9 @@ async::Awaitable<core::Result<std::vector<RoutineView>>> DesktopStore::list_rout
     auto last_run = stmt.required_text(6, "last_run_label");
     auto last_run_at = stmt.column_int64(7);
     auto conv_id = stmt.required_text(8, "conversation_id");
-    if (!id || !title || !trigger_desc || !schedule_label || !enabled || !icon_kind || !last_run || !last_run_at ||
-        !conv_id) {
-      continue;
+    if (auto err =
+            first_error(id, title, trigger_desc, schedule_label, enabled, icon_kind, last_run, last_run_at, conv_id)) {
+      co_return std::unexpected(std::move(*err));
     }
     out.push_back(RoutineView{
         .id = std::move(*id),
@@ -711,7 +623,7 @@ async::Awaitable<core::Result<std::vector<RoutineView>>> DesktopStore::list_rout
         .trigger_desc = std::move(*trigger_desc),
         .schedule_label = std::move(*schedule_label),
         .enabled = *enabled != 0,
-        .icon_kind = icon_kind_from_int(*icon_kind),
+        .icon_kind = enum_from_int<RoutineIconKind>(*icon_kind, RoutineIconKind::git_branch),
         .last_run_at_ms = *last_run_at,
         .last_run_label = std::move(*last_run),
         .conversation_id = std::move(*conv_id),
@@ -721,115 +633,47 @@ async::Awaitable<core::Result<std::vector<RoutineView>>> DesktopStore::list_rout
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::upsert_routine(RoutineView item, std::int64_t created_at_ms) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpsertRoutineSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(item.id,
-                                                item.title,
-                                                item.trigger_desc,
-                                                item.schedule_label,
-                                                item.enabled,
-                                                static_cast<std::int64_t>(item.icon_kind),
-                                                item.last_run_label,
-                                                item.last_run_at_ms,
-                                                item.conversation_id,
-                                                created_at_ms);
-      !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("upsert_routine"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [item = std::move(item), created_at_ms](storage::WriterLease& writer) {
+    return exec_statement(writer,
+                          kUpsertRoutineSql,
+                          "upsert_routine",
+                          item.id,
+                          item.title,
+                          item.trigger_desc,
+                          item.schedule_label,
+                          item.enabled,
+                          static_cast<std::int64_t>(item.icon_kind),
+                          item.last_run_label,
+                          item.last_run_at_ms,
+                          item.conversation_id,
+                          created_at_ms);
+  });
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::update_routine_enabled(std::string id, bool enabled) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpdateRoutineEnabledSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(enabled, id); !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("update_routine_enabled"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [id = std::move(id), enabled](storage::WriterLease& writer) {
+    return exec_statement(writer, kUpdateRoutineEnabledSql, "update_routine_enabled", enabled, id);
+  });
 }
 
-async::Awaitable<core::Result<void>> DesktopStore::update_routine_last_run(std::string id,
-                                                                           std::string last_run_label,
-                                                                           std::int64_t last_run_at_ms) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpdateRoutineLastRunSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(last_run_label, last_run_at_ms, id); !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("update_routine_last_run"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+async::Awaitable<core::Result<void>>
+DesktopStore::update_routine_last_run(std::string id, std::string last_run_label, std::int64_t last_run_at_ms) {
+  return with_writer_tx(
+      pool_,
+      [id = std::move(id), last_run_label = std::move(last_run_label), last_run_at_ms](storage::WriterLease& writer) {
+        return exec_statement(writer,
+                              kUpdateRoutineLastRunSql,
+                              "update_routine_last_run",
+                              last_run_label,
+                              last_run_at_ms,
+                              id);
+      });
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::delete_routine(std::string id) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kDeleteRoutineSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(id); !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("delete_routine"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [id = std::move(id)](storage::WriterLease& writer) {
+    return exec_statement(writer, kDeleteRoutineSql, "delete_routine", id);
+  });
 }
 
 async::Awaitable<core::Result<std::vector<ConversationSummary>>> DesktopStore::list_conversations() {
@@ -863,17 +707,27 @@ async::Awaitable<core::Result<std::vector<ConversationSummary>>> DesktopStore::l
     auto pinned = stmt.column_int64(9);
     auto members_json = stmt.required_text(10, "members_json");
     auto updated_at = stmt.column_int64(11);
-    if (!id || !session_id || !title || !kind || !subtitle || !avatar || !preview || !time_label || !unread_count ||
-        !pinned || !members_json || !updated_at) {
-      continue;
+    if (auto err = first_error(id,
+                               session_id,
+                               title,
+                               kind,
+                               subtitle,
+                               avatar,
+                               preview,
+                               time_label,
+                               unread_count,
+                               pinned,
+                               members_json,
+                               updated_at)) {
+      co_return std::unexpected(std::move(*err));
     }
     out.push_back(ConversationSummary{
         .id = std::move(*id),
         .session_id = std::move(*session_id),
         .title = std::move(*title),
-        .kind = conv_kind_from_int(*kind),
+        .kind = enum_from_int<ConversationKind>(*kind, ConversationKind::pinned),
         .subtitle = std::move(*subtitle),
-        .avatar_companion = avatar->empty() ? std::nullopt : parse_companion_key(*avatar),
+        .avatar_companion = avatar->empty() ? std::nullopt : core::parse_enum<CompanionId>(*avatar),
         .preview_text = std::move(*preview),
         .updated_at_ms = *updated_at,
         .time_label = std::move(*time_label),
@@ -887,81 +741,35 @@ async::Awaitable<core::Result<std::vector<ConversationSummary>>> DesktopStore::l
 
 async::Awaitable<core::Result<void>> DesktopStore::upsert_conversation(ConversationSummary conv,
                                                                        std::int64_t updated_at_ms) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpsertConversationSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  const std::string avatar =
-      conv.avatar_companion.has_value() ? std::string{companion_key_str(*conv.avatar_companion)} : std::string{};
-  if (auto bound = cached->statement().bind_all(conv.id,
-                                                conv.session_id,
-                                                conv.title,
-                                                static_cast<std::int64_t>(conv.kind),
-                                                conv.subtitle,
-                                                avatar,
-                                                conv.preview_text,
-                                                conv.time_label,
-                                                static_cast<std::int64_t>(conv.unread_count),
-                                                conv.pinned,
-                                                serialize_members(conv.members),
-                                                updated_at_ms);
-      !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("upsert_conversation"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [conv = std::move(conv), updated_at_ms](storage::WriterLease& writer) {
+    // Non-null empty literal ensures `sqlite3_bind_text` binds `""` rather than SQL NULL.
+    const std::string_view avatar =
+        conv.avatar_companion.has_value() ? core::enum_name(*conv.avatar_companion) : std::string_view{""};
+    return exec_statement(writer,
+                          kUpsertConversationSql,
+                          "upsert_conversation",
+                          conv.id,
+                          conv.session_id,
+                          conv.title,
+                          static_cast<std::int64_t>(conv.kind),
+                          conv.subtitle,
+                          avatar,
+                          conv.preview_text,
+                          conv.time_label,
+                          static_cast<std::int64_t>(conv.unread_count),
+                          conv.pinned,
+                          serialize_members(conv.members),
+                          updated_at_ms);
+  });
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::delete_conversation(std::string id) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  {
-    auto del_msgs = writer->statement_cache().acquire(writer->connection(), kDeleteConversationMessagesSql);
-    if (!del_msgs) {
-      co_return std::unexpected(std::move(del_msgs).error());
+  return with_writer_tx(pool_, [id = std::move(id)](storage::WriterLease& writer) -> core::Result<void> {
+    if (auto res = exec_statement(writer, kDeleteConversationMessagesSql, "delete_conversation_messages", id); !res) {
+      return res;
     }
-    if (auto bound = del_msgs->statement().bind_all(id); !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = del_msgs->statement().expect_done("delete_conversation_messages"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-  }
-  {
-    auto del_conv = writer->statement_cache().acquire(writer->connection(), kDeleteConversationSql);
-    if (!del_conv) {
-      co_return std::unexpected(std::move(del_conv).error());
-    }
-    if (auto bound = del_conv->statement().bind_all(id); !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = del_conv->statement().expect_done("delete_conversation"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+    return exec_statement(writer, kDeleteConversationSql, "delete_conversation", id);
+  });
 }
 
 async::Awaitable<core::Result<std::unordered_map<std::string, std::vector<ChatMessage>>>>
@@ -986,8 +794,8 @@ DesktopStore::load_all_messages() {
     }
     auto cid = stmt.required_text(0, "conversation_id");
     auto payload = stmt.required_text(1, "payload_json");
-    if (!cid || !payload) {
-      continue;
+    if (auto err = first_error(cid, payload)) {
+      co_return std::unexpected(std::move(*err));
     }
     if (auto msg = deserialize_message(*payload)) {
       out[*cid].push_back(std::move(*msg));
@@ -998,97 +806,79 @@ DesktopStore::load_all_messages() {
 
 async::Awaitable<core::Result<void>> DesktopStore::save_conversation_messages(std::string conversation_id,
                                                                               std::vector<ChatMessage> messages) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  {
-    auto del = writer->statement_cache().acquire(writer->connection(), kDeleteConversationMessagesSql);
-    if (!del) {
-      co_return std::unexpected(std::move(del).error());
-    }
-    if (auto bound = del->statement().bind_all(conversation_id); !bound) {
-      co_return std::unexpected(std::move(bound).error());
-    }
-    if (auto done = del->statement().expect_done("clear_conversation_messages"); !done) {
-      co_return std::unexpected(std::move(done).error());
-    }
-  }
-  {
-    auto ins = writer->statement_cache().acquire(writer->connection(), kInsertMessageSql);
-    if (!ins) {
-      co_return std::unexpected(std::move(ins).error());
-    }
-    auto& stmt = ins->statement();
-    for (std::size_t i = 0U; i < messages.size(); ++i) {
-      if (auto reset_res = stmt.reset(); !reset_res) {
-        co_return std::unexpected(std::move(reset_res).error());
-      }
-      if (auto bound = stmt.bind_all(conversation_id, static_cast<std::int64_t>(i), serialize_message(messages[i]));
-          !bound) {
-        co_return std::unexpected(std::move(bound).error());
-      }
-      if (auto done = stmt.expect_done("insert_message"); !done) {
-        co_return std::unexpected(std::move(done).error());
-      }
-    }
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(
+      pool_,
+      [conversation_id = std::move(conversation_id),
+       messages = std::move(messages)](storage::WriterLease& writer) -> core::Result<void> {
+        if (auto res =
+                exec_statement(writer, kDeleteConversationMessagesSql, "clear_conversation_messages", conversation_id);
+            !res) {
+          return res;
+        }
+        auto ins = writer.statement_cache().acquire(writer.connection(), kInsertMessageSql);
+        if (!ins) {
+          return std::unexpected(std::move(ins).error());
+        }
+        auto& stmt = ins->statement();
+        for (std::size_t i = 0U; i < messages.size(); ++i) {
+          if (auto reset_res = stmt.reset(); !reset_res) {
+            return std::unexpected(std::move(reset_res).error());
+          }
+          if (auto bound = stmt.bind_all(conversation_id, static_cast<std::int64_t>(i), serialize_message(messages[i]));
+              !bound) {
+            return std::unexpected(std::move(bound).error());
+          }
+          if (auto done = stmt.expect_done("insert_message"); !done) {
+            return std::unexpected(std::move(done).error());
+          }
+        }
+        return core::Result<void>{};
+      });
 }
 
-async::Awaitable<core::Result<void>> DesktopStore::upsert_message(std::string conversation_id,
-                                                                  std::size_t seq,
-                                                                  ChatMessage message) {
-  std::vector<IndexedChatMessage> batch;
-  batch.push_back(IndexedChatMessage{.seq = seq, .message = std::move(message)});
-  co_return co_await upsert_messages(std::move(conversation_id), std::move(batch));
+async::Awaitable<core::Result<void>>
+DesktopStore::upsert_message(std::string conversation_id, std::size_t seq, ChatMessage message) {
+  return with_writer_tx(
+      pool_,
+      [conversation_id = std::move(conversation_id), seq, message = std::move(message)](storage::WriterLease& writer) {
+        return exec_statement(writer,
+                              kUpsertMessageSql,
+                              "upsert_message",
+                              conversation_id,
+                              static_cast<std::int64_t>(seq),
+                              serialize_message(message));
+      });
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::upsert_messages(std::string conversation_id,
                                                                    std::vector<IndexedChatMessage> messages) {
   if (messages.empty()) {
-    co_return core::Result<void>{};
+    return noop_write();
   }
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  {
-    auto upsert = writer->statement_cache().acquire(writer->connection(), kUpsertMessageSql);
-    if (!upsert) {
-      co_return std::unexpected(std::move(upsert).error());
-    }
-    auto& stmt = upsert->statement();
-    for (const auto& item : messages) {
-      if (auto reset_res = stmt.reset(); !reset_res) {
-        co_return std::unexpected(std::move(reset_res).error());
-      }
-      if (auto bound = stmt.bind_all(conversation_id,
-                                     static_cast<std::int64_t>(item.seq),
-                                     serialize_message(item.message));
-          !bound) {
-        co_return std::unexpected(std::move(bound).error());
-      }
-      if (auto done = stmt.expect_done("upsert_message"); !done) {
-        co_return std::unexpected(std::move(done).error());
-      }
-    }
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(
+      pool_,
+      [conversation_id = std::move(conversation_id),
+       messages = std::move(messages)](storage::WriterLease& writer) -> core::Result<void> {
+        auto upsert = writer.statement_cache().acquire(writer.connection(), kUpsertMessageSql);
+        if (!upsert) {
+          return std::unexpected(std::move(upsert).error());
+        }
+        auto& stmt = upsert->statement();
+        for (const auto& item : messages) {
+          if (auto reset_res = stmt.reset(); !reset_res) {
+            return std::unexpected(std::move(reset_res).error());
+          }
+          if (auto bound =
+                  stmt.bind_all(conversation_id, static_cast<std::int64_t>(item.seq), serialize_message(item.message));
+              !bound) {
+            return std::unexpected(std::move(bound).error());
+          }
+          if (auto done = stmt.expect_done("upsert_message"); !done) {
+            return std::unexpected(std::move(done).error());
+          }
+        }
+        return core::Result<void>{};
+      });
 }
 
 async::Awaitable<core::Result<std::vector<AgentOverrideRecord>>> DesktopStore::list_agent_overrides() {
@@ -1116,14 +906,14 @@ async::Awaitable<core::Result<std::vector<AgentOverrideRecord>>> DesktopStore::l
     auto handbook = stmt.required_text(3, "handbook_excerpt");
     auto display_name = stmt.required_text(4, "display_name");
     auto appearance_spec = stmt.required_text(5, "appearance_spec");
-    if (!key || !model || !effort || !handbook || !display_name || !appearance_spec) {
-      continue;
+    if (auto err = first_error(key, model, effort, handbook, display_name, appearance_spec)) {
+      co_return std::unexpected(std::move(*err));
     }
-    if (const auto id = parse_companion_key(*key)) {
+    if (const auto id = core::parse_enum<CompanionId>(*key)) {
       out.push_back(AgentOverrideRecord{
           .companion = *id,
           .assigned_model = std::move(*model),
-          .reasoning_effort = effort_from_int(*effort),
+          .reasoning_effort = enum_from_int<ReasoningEffort>(*effort, ReasoningEffort::high),
           .handbook_excerpt = std::move(*handbook),
           .display_name = std::move(*display_name),
           .appearance_spec = std::move(*appearance_spec),
@@ -1134,34 +924,17 @@ async::Awaitable<core::Result<std::vector<AgentOverrideRecord>>> DesktopStore::l
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::upsert_agent_override(AgentOverrideRecord override_rec) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpsertAgentOverrideSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(std::string{companion_key_str(override_rec.companion)},
-                                                override_rec.assigned_model,
-                                                static_cast<std::int64_t>(override_rec.reasoning_effort),
-                                                override_rec.handbook_excerpt,
-                                                override_rec.display_name,
-                                                override_rec.appearance_spec);
-      !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("upsert_agent_override"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [override_rec = std::move(override_rec)](storage::WriterLease& writer) {
+    return exec_statement(writer,
+                          kUpsertAgentOverrideSql,
+                          "upsert_agent_override",
+                          core::enum_name(override_rec.companion),
+                          override_rec.assigned_model,
+                          static_cast<std::int64_t>(override_rec.reasoning_effort),
+                          override_rec.handbook_excerpt,
+                          override_rec.display_name,
+                          override_rec.appearance_spec);
+  });
 }
 
 async::Awaitable<core::Result<std::vector<CodingThreadView>>> DesktopStore::list_coding_threads() {
@@ -1185,7 +958,7 @@ async::Awaitable<core::Result<std::vector<CodingThreadView>>> DesktopStore::list
     }
     auto payload = stmt.required_text(0, "payload_json");
     if (!payload) {
-      continue;
+      co_return std::unexpected(std::move(payload).error());
     }
     if (auto thread = deserialize_thread(*payload)) {
       out.push_back(std::move(*thread));
@@ -1196,53 +969,20 @@ async::Awaitable<core::Result<std::vector<CodingThreadView>>> DesktopStore::list
 
 async::Awaitable<core::Result<void>> DesktopStore::upsert_coding_thread(CodingThreadView thread,
                                                                         std::int64_t updated_at_ms) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kUpsertCodingThreadSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(thread.id, serialize_thread(thread), updated_at_ms); !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("upsert_coding_thread"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [thread = std::move(thread), updated_at_ms](storage::WriterLease& writer) {
+    return exec_statement(writer,
+                          kUpsertCodingThreadSql,
+                          "upsert_coding_thread",
+                          thread.id,
+                          serialize_thread(thread),
+                          updated_at_ms);
+  });
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::delete_coding_thread(std::string id) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kDeleteCodingThreadSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(id); !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("delete_coding_thread"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [id = std::move(id)](storage::WriterLease& writer) {
+    return exec_statement(writer, kDeleteCodingThreadSql, "delete_coding_thread", id);
+  });
 }
 
 async::Awaitable<core::Result<std::vector<UsageEventRecord>>> DesktopStore::list_usage_events(std::int64_t since_ms) {
@@ -1273,8 +1013,8 @@ async::Awaitable<core::Result<std::vector<UsageEventRecord>>> DesktopStore::list
     auto hatched = stmt.column_int64(3);
     auto cost = stmt.column_double(4);
     auto hatched_cost = stmt.column_double(5);
-    if (!ts || !key || !tokens || !hatched || !cost || !hatched_cost) {
-      continue;
+    if (auto err = first_error(ts, key, tokens, hatched, cost, hatched_cost)) {
+      co_return std::unexpected(std::move(*err));
     }
     out.push_back(UsageEventRecord{
         .timestamp_ms = *ts,
@@ -1285,38 +1025,38 @@ async::Awaitable<core::Result<std::vector<UsageEventRecord>>> DesktopStore::list
         .hatched_cost_usd = *hatched_cost,
     });
   }
+  std::ranges::reverse(out);
   co_return out;
 }
 
 async::Awaitable<core::Result<void>> DesktopStore::insert_usage_event(UsageEventRecord record) {
-  auto writer = co_await pool_->acquire_writer();
-  if (!writer) {
-    co_return std::unexpected(std::move(writer).error());
-  }
-  auto tx = storage::Transaction::begin(writer->connection());
-  if (!tx) {
-    co_return std::unexpected(std::move(tx).error());
-  }
-  auto cached = writer->statement_cache().acquire(writer->connection(), kInsertUsageEventSql);
-  if (!cached) {
-    co_return std::unexpected(std::move(cached).error());
-  }
-  if (auto bound = cached->statement().bind_all(record.timestamp_ms,
-                                                std::string{companion_key_str(record.companion)},
-                                                static_cast<std::int64_t>(record.tokens),
-                                                static_cast<std::int64_t>(record.hatched_tokens),
-                                                record.cost_usd,
-                                                record.hatched_cost_usd);
-      !bound) {
-    co_return std::unexpected(std::move(bound).error());
-  }
-  if (auto done = cached->statement().expect_done("insert_usage_event"); !done) {
-    co_return std::unexpected(std::move(done).error());
-  }
-  if (auto committed = tx->commit(); !committed) {
-    co_return std::unexpected(std::move(committed).error());
-  }
-  co_return core::Result<void>{};
+  return with_writer_tx(pool_, [record = std::move(record)](storage::WriterLease& writer) -> core::Result<void> {
+    if (auto res = exec_statement(writer,
+                                  kInsertUsageEventSql,
+                                  "insert_usage_event",
+                                  record.timestamp_ms,
+                                  core::enum_name(record.companion),
+                                  static_cast<std::int64_t>(record.tokens),
+                                  static_cast<std::int64_t>(record.hatched_tokens),
+                                  record.cost_usd,
+                                  record.hatched_cost_usd);
+        !res) {
+      return res;
+    }
+    if (record.timestamp_ms > kUsageEventRetentionMs) {
+      return exec_statement(writer,
+                            kPruneUsageEventsSql,
+                            "prune_usage_events",
+                            record.timestamp_ms - kUsageEventRetentionMs);
+    }
+    return core::Result<void>{};
+  });
+}
+
+async::Awaitable<core::Result<void>> DesktopStore::prune_usage_events(std::int64_t cutoff_ms) {
+  return with_writer_tx(pool_, [cutoff_ms](storage::WriterLease& writer) {
+    return exec_statement(writer, kPruneUsageEventsSql, "prune_usage_events", cutoff_ms);
+  });
 }
 
 }  // namespace orangutan::vkui

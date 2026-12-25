@@ -40,6 +40,12 @@ struct IndexedChatMessage {
   ChatMessage message{};
 };
 
+/// Maximum number of usage telemetry rows returned by `DesktopStore::list_usage_events`.
+inline constexpr std::size_t kMaxListedUsageEvents = 4096U;
+
+/// Retention window kept by `DesktopStore::insert_usage_event` when pruning stale rows (90 days).
+inline constexpr std::int64_t kUsageEventRetentionMs = 90LL * 24LL * 60LL * 60LL * 1000LL;
+
 /// Durable SQLite persistence for desktop conversations, timelines, routines,
 /// per-agent overrides, coding threads, and usage history inside `personal.db`.
 /// Shares the non-owning `storage::Pool` alongside `personal::ReminderStore`
@@ -54,9 +60,8 @@ public:
   [[nodiscard]] async::Awaitable<core::Result<std::vector<RoutineView>>> list_routines();
   [[nodiscard]] async::Awaitable<core::Result<void>> upsert_routine(RoutineView item, std::int64_t created_at_ms);
   [[nodiscard]] async::Awaitable<core::Result<void>> update_routine_enabled(std::string id, bool enabled);
-  [[nodiscard]] async::Awaitable<core::Result<void>> update_routine_last_run(std::string id,
-                                                                             std::string last_run_label,
-                                                                             std::int64_t last_run_at_ms = 0);
+  [[nodiscard]] async::Awaitable<core::Result<void>>
+  update_routine_last_run(std::string id, std::string last_run_label, std::int64_t last_run_at_ms = 0);
   [[nodiscard]] async::Awaitable<core::Result<void>> delete_routine(std::string id);
 
   // Conversations & timeline messages
@@ -69,9 +74,8 @@ public:
   load_all_messages();
   [[nodiscard]] async::Awaitable<core::Result<void>> save_conversation_messages(std::string conversation_id,
                                                                                 std::vector<ChatMessage> messages);
-  [[nodiscard]] async::Awaitable<core::Result<void>> upsert_message(std::string conversation_id,
-                                                                    std::size_t seq,
-                                                                    ChatMessage message);
+  [[nodiscard]] async::Awaitable<core::Result<void>>
+  upsert_message(std::string conversation_id, std::size_t seq, ChatMessage message);
   [[nodiscard]] async::Awaitable<core::Result<void>> upsert_messages(std::string conversation_id,
                                                                      std::vector<IndexedChatMessage> messages);
 
@@ -86,8 +90,13 @@ public:
   [[nodiscard]] async::Awaitable<core::Result<void>> delete_coding_thread(std::string id);
 
   // Token & cost usage telemetry events
+  /// Returns up to the newest `kMaxListedUsageEvents` rows with `timestamp_ms >= since_ms` in ascending order.
   [[nodiscard]] async::Awaitable<core::Result<std::vector<UsageEventRecord>>> list_usage_events(std::int64_t since_ms);
+  /// Inserts a usage telemetry row and prunes entries older than `kUsageEventRetentionMs` relative to
+  /// `record.timestamp_ms`.
   [[nodiscard]] async::Awaitable<core::Result<void>> insert_usage_event(UsageEventRecord record);
+  /// Deletes persisted usage telemetry strictly older than `cutoff_ms`.
+  [[nodiscard]] async::Awaitable<core::Result<void>> prune_usage_events(std::int64_t cutoff_ms);
 
 private:
   storage::Pool* pool_{nullptr};

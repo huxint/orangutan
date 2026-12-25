@@ -23,12 +23,14 @@
 #include <oran/async.hpp>
 #include <oran/core/turn_id.hpp>
 #include <oran/storage/pool.hpp>
+#include <oran/storage/sqlite.hpp>
 
 #include "doc/iui_ast.hpp"
 #include "doc/markdown_ast.hpp"
 #include "model/agent_bridge.hpp"
 #include "model/agent_bridge_internal.hpp"
 #include "model/desktop_store.hpp"
+#include "model/prefs.hpp"
 #include "reminders.hpp"
 #include "text/text_shaping.hpp"
 
@@ -347,7 +349,7 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
     // Clean single-lead workspace conversation seeded on fresh start (no fixed preset teammate DMs).
     REQUIRE(snap0->conversations.size() == 1U);
 
-    // Regression: every conversation (including dm-*) must have a unique, parseable hex TurnId session_id.
+    // Every seeded conversation must have a unique, parseable hex TurnId session_id.
     std::unordered_set<std::string> seen_sids;
     for (const auto& c : snap0->conversations) {
       INFO("conv=" << c.id << " session_id=" << c.session_id);
@@ -425,7 +427,7 @@ TEST_CASE("AgentBridge assigns unique valid TurnId sessions to all DMs and recov
     bridge.stop();
   }
 
-  // Session 2: fresh AgentBridge on the exact same state_dir recovers everything from SQLite!
+  // Session 2: fresh AgentBridge on the same state_dir recovers persisted state from SQLite.
   {
     AgentBridge bridge;
     BridgeWatcher watcher;
@@ -726,9 +728,8 @@ TEST_CASE("Showcase room-iui covers all six ui:* kinds, implicit upgrades, and l
     started_bridge.seed_showcase_state();
     const auto seeded = started_bridge.snapshot();
     REQUIRE(seeded->active_conversation_id == "room-desktop");
-    REQUIRE(std::ranges::any_of(seeded->conversations, [](const ConversationSummary& c) {
-      return c.id == "room-desktop";
-    }));
+    REQUIRE(std::ranges::any_of(seeded->conversations,
+                                [](const ConversationSummary& c) { return c.id == "room-desktop"; }));
     started_bridge.select_conversation("room-iui");
     REQUIRE(started_bridge.snapshot()->active_conversation_id == "room-iui");
     started_bridge.select_conversation("room-desktop");
@@ -877,8 +878,8 @@ TEST_CASE("Lead agent customization, instruction clear, and undo restores persis
   TempDir ws{"lead-custom-ws"};
   TempDir st{"lead-custom-state"};
 
-  // Start AgentBridge on a clean v1 database, set then clear handbook instructions,
-  // customize Lead name and combinatorial appearance, and test Undo restore persistence.
+  // Set then clear handbook instructions, customize the lead name and appearance,
+  // and verify undo-restore persistence across restart.
   const MascotAppearance custom_app{
       .shape = CompanionId::owl,
       .palette = MascotPalette::violet,
@@ -924,18 +925,16 @@ TEST_CASE("Lead agent customization, instruction clear, and undo restores persis
     // Delete & Undo restore a conversation and a coding thread.
     bridge.create_channel("#undo-room", {CompanionId::oran});
     const auto s_chan = bridge.snapshot();
-    const auto chan_it = std::ranges::find_if(s_chan->conversations, [](const ConversationSummary& c) {
-      return c.title == "#undo-room";
-    });
+    const auto chan_it = std::ranges::find_if(s_chan->conversations,
+                                              [](const ConversationSummary& c) { return c.title == "#undo-room"; });
     REQUIRE(chan_it != s_chan->conversations.end());
     const ConversationSummary saved_conv = *chan_it;
     restored_conv_id = saved_conv.id;
     const auto saved_msgs = s_chan->messages;
 
     bridge.delete_conversation(saved_conv.id);
-    REQUIRE_FALSE(std::ranges::any_of(bridge.snapshot()->conversations, [&](const ConversationSummary& c) {
-      return c.id == saved_conv.id;
-    }));
+    REQUIRE_FALSE(std::ranges::any_of(bridge.snapshot()->conversations,
+                                      [&](const ConversationSummary& c) { return c.id == saved_conv.id; }));
     bridge.restore_conversation(saved_conv, saved_msgs);
     REQUIRE(std::ranges::any_of(bridge.snapshot()->conversations, [&](const ConversationSummary& c) {
       return c.id == saved_conv.id && c.title == "#undo-room";
@@ -955,7 +954,7 @@ TEST_CASE("Lead agent customization, instruction clear, and undo restores persis
     bridge.stop();
   }
 
-  // 3. Restart AgentBridge and verify Lead custom name, combinatorial appearance, cleared instructions, and restored rows survived!
+  // Restart AgentBridge and verify custom lead overrides, cleared instructions, and restored rows survive.
   {
     AgentBridge bridge;
     std::string err;
@@ -974,9 +973,614 @@ TEST_CASE("Lead agent customization, instruction clear, and undo restores persis
     REQUIRE(std::ranges::any_of(s_reload->conversations, [&](const ConversationSummary& c) {
       return c.id == restored_conv_id && c.title == "#undo-room";
     }));
-    REQUIRE(std::ranges::any_of(s_reload->coding_threads, [&](const CodingThreadView& t) {
-      return t.id == restored_thread_id;
-    }));
+    REQUIRE(std::ranges::any_of(s_reload->coding_threads,
+                                [&](const CodingThreadView& t) { return t.id == restored_thread_id; }));
     bridge.stop();
+  }
+}
+
+TEST_CASE(
+    "DesktopStore persists diff_excerpt and rich conversation, routine, thread, and override records across reopen",
+    "[unit][desktop-model][sqlite]") {
+  TempDir tmp{"desktop-store-diff-rich"};
+  const std::string db_path = (tmp.path / "personal.db").string();
+  const std::string edit_diff = "--- a/apps/desktop-vk/model/desktop_store.cpp\n"
+                                "+++ b/apps/desktop-vk/model/desktop_store.cpp\n"
+                                "- {\"tool_output\", m.tool_output},\n"
+                                "+ {\"tool_output\", m.tool_output},\n"
+                                "+ {\"diff_excerpt\", m.diff_excerpt},";
+  const std::string write_diff = "+ // UTF-8 check: café ✓\n+ int value = 42;";
+
+  {
+    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 2}};
+    REQUIRE(rt.start().has_value());
+    auto pool = storage::Pool::open(rt.cpu_executor(),
+                                    storage::PoolOptions{
+                                        .path = db_path,
+                                        .reader_count = 1,
+                                        .statement_cache_capacity = 32,
+                                    });
+    REQUIRE(pool.has_value());
+    DesktopStore store{*pool};
+    auto run = [&rt](auto awaitable) {
+      return asio::co_spawn(rt.cpu_executor(), std::move(awaitable), asio::use_future).get();
+    };
+    REQUIRE(run(store.migrate()).has_value());
+
+    const std::string sid = core::format_turn_id_hex(*core::generate_turn_id());
+    REQUIRE(run(store.upsert_conversation(
+                    ConversationSummary{
+                        .id = "conv-rich",
+                        .session_id = sid,
+                        .title = "Diff Persistence",
+                        .kind = ConversationKind::employee_dm,
+                        .subtitle = "Lead session",
+                        .avatar_companion = std::nullopt,
+                        .preview_text = "Patched desktop_store.cpp",
+                        .time_label = "14:20",
+                        .unread_count = 3U,
+                        .members = {CompanionId::oran, CompanionId::owl, CompanionId::star},
+                        .pinned = false,
+                    },
+                    4200LL))
+                .has_value());
+
+    ParallelRunView pr{
+        .id = "pr-1",
+        .title = "Audit store",
+        .query = "Check diff_excerpt serialization",
+        .phase = "done",
+        .stopped = false,
+        .total_elapsed_sec = 4.5F,
+        .sources_count = 2U,
+        .total_tokens = 9800U,
+        .members = {DynamicTeamMember{
+            .name = "store-auditor",
+            .role = "Auditor",
+            .instructions = "Inspect SQLite persistence",
+            .avatar = CompanionId::owl,
+            .avatar_key = "owl",
+            .appearance = MascotAppearance{.shape = CompanionId::owl,
+                                           .palette = MascotPalette::sky,
+                                           .accessory = MascotAccessory::glasses,
+                                           .behavior = MascotBehavior::calm},
+            .tools = {"FileRead", "FileEdit"},
+            .status = RunStepStatus::done,
+            .current_task = "Completed audit",
+        }},
+        .branches = {ParallelRunBranch{
+            .id = "br-1",
+            .agent = CompanionId::owl,
+            .appearance = MascotAppearance{.shape = CompanionId::owl,
+                                           .palette = MascotPalette::sky,
+                                           .accessory = MascotAccessory::glasses,
+                                           .behavior = MascotBehavior::calm},
+            .member_name = "store-auditor",
+            .member_role = "Auditor",
+            .title = "Verify serialization",
+            .status = RunStepStatus::done,
+            .elapsed_sec = 2.1F,
+            .start_offset_sec = 0.2F,
+            .summary = "diff_excerpt persisted",
+            .steps = {ParallelRunStep{
+                .label = "Read desktop_store.cpp",
+                .status = RunStepStatus::done,
+                .icon = RunStepIcon::file,
+                .start_offset_sec = 0.2F,
+                .done_offset_sec = 1.4F,
+            }},
+        }},
+        .answer_lead = "Serialized cleanly.",
+        .answer_points = {"Added diff_excerpt field"},
+    };
+
+    REQUIRE(run(store.save_conversation_messages("conv-rich",
+                                                 {
+                                                     ChatMessage{
+                                                         .id = "m-diff-save",
+                                                         .is_user = false,
+                                                         .speaker = CompanionId::fern,
+                                                         .text = "Edited desktop_store.cpp",
+                                                         .stopped = true,
+                                                         .kind = ChatItemKind::tool_trace,
+                                                         .created_at_ms = 1'700'000'001'000LL,
+                                                         .timestamp_label = "14:20",
+                                                         .date_group = "Today",
+                                                         .quoted_sender = "Oran",
+                                                         .quoted_text = "Fix persistence",
+                                                         .reply_count = 2U,
+                                                         .peer_from = CompanionId::oran,
+                                                         .peer_to = CompanionId::fern,
+                                                         .tool_name = "FileEdit",
+                                                         .tool_summary = "apps/desktop-vk/model/desktop_store.cpp",
+                                                         .tool_output = "ok",
+                                                         .diff_excerpt = edit_diff,
+                                                         .turns_count = 4U,
+                                                         .status = "done",
+                                                     },
+                                                     ChatMessage{
+                                                         .id = "m-parallel",
+                                                         .is_user = false,
+                                                         .speaker = CompanionId::owl,
+                                                         .text = "Parallel summary",
+                                                         .kind = ChatItemKind::parallel_run,
+                                                         .parallel_run = pr,
+                                                     },
+                                                 }))
+                .has_value());
+
+    // Incremental single upsert persists diff_excerpt as well.
+    REQUIRE(run(store.upsert_message("conv-rich",
+                                     2U,
+                                     ChatMessage{
+                                         .id = "m-diff-upsert",
+                                         .is_user = false,
+                                         .speaker = CompanionId::star,
+                                         .kind = ChatItemKind::tool_trace,
+                                         .tool_name = "FileWrite",
+                                         .diff_excerpt = write_diff,
+                                         .status = "done",
+                                     }))
+                .has_value());
+
+    // Legacy message rows lacking a "diff_excerpt" key must still deserialize cleanly with empty diff_excerpt.
+    auto insert_legacy = [&pool]() -> async::Awaitable<core::Result<void>> {
+      auto writer = co_await pool->acquire_writer();
+      if (!writer) {
+        co_return std::unexpected(std::move(writer).error());
+      }
+      co_return writer->connection().execute(
+          R"sql(INSERT INTO desktop_messages(conversation_id, seq, payload_json)
+                VALUES ('conv-rich', 3, '{"id":"m-legacy","is_user":true,"speaker":"oran","text":"legacy row"}');)sql");
+    };
+    REQUIRE(run(insert_legacy()).has_value());
+
+    // Routine last_run_at_ms, icon kind, and delete path.
+    REQUIRE(run(store.upsert_routine(
+                    RoutineView{
+                        .id = "rt-keep",
+                        .title = "Keep routine",
+                        .trigger_desc = "Check status",
+                        .schedule_label = "Hourly",
+                        .enabled = true,
+                        .icon_kind = RoutineIconKind::terminal,
+                        .last_run_label = "Never",
+                        .conversation_id = "conv-rich",
+                    },
+                    1000LL))
+                .has_value());
+    REQUIRE(run(store.upsert_routine(
+                    RoutineView{
+                        .id = "rt-drop",
+                        .title = "Drop routine",
+                        .trigger_desc = "Delete me",
+                        .schedule_label = "Manual",
+                        .enabled = true,
+                        .icon_kind = RoutineIconKind::sparkles,
+                        .last_run_label = "Never",
+                        .conversation_id = "conv-rich",
+                    },
+                    2000LL))
+                .has_value());
+    REQUIRE(run(store.update_routine_last_run("rt-keep", "14:21", 1'700'000'123'000LL)).has_value());
+    REQUIRE(run(store.delete_routine("rt-drop")).has_value());
+
+    // Coding thread with trace steps and settled status.
+    REQUIRE(run(store.upsert_coding_thread(
+                    CodingThreadView{
+                        .id = "ct-settled",
+                        .title = "Persist diff excerpts",
+                        .summary = "Verified round-trip",
+                        .status = CodingThreadStatus::settled,
+                        .pr_tag = "#142",
+                        .model_label = "claude-opus-4-6",
+                        .updated_at_ms = 9000LL,
+                        .time_ago = "just now",
+                        .assignee = CompanionId::owl,
+                        .detail_markdown = "## Summary\nAll good.",
+                        .conversation_id = "conv-rich",
+                        .trace_steps = {ParallelRunStep{
+                            .label = "Run test-desktop-model",
+                            .status = RunStepStatus::done,
+                            .icon = RunStepIcon::terminal,
+                            .start_offset_sec = 0.0F,
+                            .done_offset_sec = 1.2F,
+                        }},
+                        .elapsed_sec = 1.2F,
+                    },
+                    9000LL))
+                .has_value());
+
+    // Lead override with custom display name, appearance spec, and empty handbook.
+    REQUIRE(run(store.upsert_agent_override(AgentOverrideRecord{
+                    .companion = CompanionId::oran,
+                    .assigned_model = "claude-sonnet-4-6",
+                    .reasoning_effort = ReasoningEffort::medium,
+                    .handbook_excerpt = {},
+                    .display_name = "Nova",
+                    .appearance_spec = "owl:violet:crown:playful",
+                }))
+                .has_value());
+
+    REQUIRE(rt.stop_and_join().has_value());
+  }
+
+  // Reopen database from disk and verify every field survived intact.
+  {
+    async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
+    REQUIRE(rt.start().has_value());
+    auto pool = storage::Pool::open(rt.cpu_executor(),
+                                    storage::PoolOptions{
+                                        .path = db_path,
+                                        .reader_count = 1,
+                                        .statement_cache_capacity = 16,
+                                    });
+    REQUIRE(pool.has_value());
+    DesktopStore store{*pool};
+    auto run = [&rt](auto awaitable) {
+      return asio::co_spawn(rt.cpu_executor(), std::move(awaitable), asio::use_future).get();
+    };
+
+    auto convs = run(store.list_conversations());
+    REQUIRE(convs.has_value());
+    REQUIRE(convs->size() == 1U);
+    REQUIRE((*convs)[0].kind == ConversationKind::employee_dm);
+    REQUIRE_FALSE((*convs)[0].avatar_companion.has_value());
+    REQUIRE((*convs)[0].unread_count == 3U);
+    REQUIRE((*convs)[0].members == std::vector<CompanionId>{CompanionId::oran, CompanionId::owl, CompanionId::star});
+
+    auto all_msgs = run(store.load_all_messages());
+    REQUIRE(all_msgs.has_value());
+    const auto& msgs = all_msgs->at("conv-rich");
+    REQUIRE(msgs.size() == 4U);
+    REQUIRE(msgs[0].id == "m-diff-save");
+    REQUIRE(msgs[0].diff_excerpt == edit_diff);
+    REQUIRE(msgs[0].stopped);
+    REQUIRE(msgs[0].quoted_sender == "Oran");
+    REQUIRE(msgs[0].quoted_text == "Fix persistence");
+    REQUIRE(msgs[0].peer_from == CompanionId::oran);
+    REQUIRE(msgs[0].peer_to == CompanionId::fern);
+    REQUIRE(msgs[0].reply_count == 2U);
+    REQUIRE(msgs[0].turns_count == 4U);
+
+    REQUIRE(msgs[1].id == "m-parallel");
+    REQUIRE(msgs[1].kind == ChatItemKind::parallel_run);
+    REQUIRE(msgs[1].parallel_run.has_value());
+    REQUIRE(msgs[1].parallel_run->branches.size() == 1U);
+    REQUIRE(msgs[1].parallel_run->branches[0].steps.size() == 1U);
+    REQUIRE(msgs[1].parallel_run->branches[0].steps[0].icon == RunStepIcon::file);
+
+    REQUIRE(msgs[2].id == "m-diff-upsert");
+    REQUIRE(msgs[2].speaker == CompanionId::star);
+    REQUIRE(msgs[2].diff_excerpt == write_diff);
+
+    REQUIRE(msgs[3].id == "m-legacy");
+    REQUIRE(msgs[3].text == "legacy row");
+    REQUIRE(msgs[3].diff_excerpt.empty());
+
+    auto routines = run(store.list_routines());
+    REQUIRE(routines.has_value());
+    REQUIRE(routines->size() == 1U);
+    REQUIRE((*routines)[0].id == "rt-keep");
+    REQUIRE((*routines)[0].icon_kind == RoutineIconKind::terminal);
+    REQUIRE((*routines)[0].last_run_at_ms == 1'700'000'123'000LL);
+    REQUIRE((*routines)[0].last_run_label == "14:21");
+
+    auto threads = run(store.list_coding_threads());
+    REQUIRE(threads.has_value());
+    REQUIRE(threads->size() == 1U);
+    REQUIRE((*threads)[0].status == CodingThreadStatus::settled);
+    REQUIRE((*threads)[0].assignee == CompanionId::owl);
+    REQUIRE((*threads)[0].pr_tag == "#142");
+    REQUIRE((*threads)[0].trace_steps.size() == 1U);
+    REQUIRE((*threads)[0].trace_steps[0].icon == RunStepIcon::terminal);
+
+    auto overrides = run(store.list_agent_overrides());
+    REQUIRE(overrides.has_value());
+    REQUIRE(overrides->size() == 1U);
+    REQUIRE((*overrides)[0].companion == CompanionId::oran);
+    REQUIRE((*overrides)[0].reasoning_effort == ReasoningEffort::medium);
+    REQUIRE((*overrides)[0].display_name == "Nova");
+    REQUIRE((*overrides)[0].appearance_spec == "owl:violet:crown:playful");
+    REQUIRE((*overrides)[0].handbook_excerpt.empty());
+
+    REQUIRE(rt.stop_and_join().has_value());
+  }
+}
+
+TEST_CASE(
+    "DesktopStore list_usage_events returns newest 4096 rows chronologically and prune_usage_events trims old rows",
+    "[unit][desktop-model][sqlite]") {
+  TempDir tmp{"desktop-store-usage-cap"};
+  async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 2}};
+  REQUIRE(rt.start().has_value());
+
+  auto pool = storage::Pool::open(rt.cpu_executor(),
+                                  storage::PoolOptions{
+                                      .path = (tmp.path / "personal.db").string(),
+                                      .reader_count = 1,
+                                      .statement_cache_capacity = 32,
+                                  });
+  REQUIRE(pool.has_value());
+
+  DesktopStore store{*pool};
+  auto run = [&rt](auto awaitable) {
+    return asio::co_spawn(rt.cpu_executor(), std::move(awaitable), asio::use_future).get();
+  };
+  REQUIRE(run(store.migrate()).has_value());
+
+  // Bulk-seed 4,195 rows inside a single transaction to avoid 4,195 separate disk fsyncs,
+  // then insert 5 final rows (including an equal-timestamp tie) via DesktopStore::insert_usage_event.
+  constexpr std::int64_t kTotalRows = 4200;
+  constexpr std::int64_t kSeededRows = 4195;
+  auto seed_bulk = [&pool]() -> async::Awaitable<core::Result<void>> {
+    auto writer = co_await pool->acquire_writer();
+    if (!writer) {
+      co_return std::unexpected(std::move(writer).error());
+    }
+    auto tx = storage::Transaction::begin(writer->connection());
+    if (!tx) {
+      co_return std::unexpected(std::move(tx).error());
+    }
+    auto stmt = writer->connection().prepare(
+        "INSERT INTO desktop_usage_events(timestamp_ms, companion_key, tokens, hatched_tokens, cost_usd, "
+        "hatched_cost_usd) VALUES (?, 'oran', ?, 0, 0.001, 0.0);");
+    if (!stmt) {
+      co_return std::unexpected(std::move(stmt).error());
+    }
+    for (std::int64_t i = 1; i <= kSeededRows; ++i) {
+      if (auto r = stmt->reset(); !r) {
+        co_return std::unexpected(std::move(r).error());
+      }
+      if (auto b = stmt->bind_all(i * 100LL, i); !b) {
+        co_return std::unexpected(std::move(b).error());
+      }
+      if (auto d = stmt->expect_done("seed_usage"); !d) {
+        co_return std::unexpected(std::move(d).error());
+      }
+    }
+    co_return tx->commit();
+  };
+  REQUIRE(run(seed_bulk()).has_value());
+
+  for (std::int64_t i = kSeededRows + 1; i <= kTotalRows - 1; ++i) {
+    REQUIRE(run(store.insert_usage_event(UsageEventRecord{
+                    .timestamp_ms = i * 100LL,
+                    .companion = CompanionId::scout,
+                    .tokens = static_cast<std::uint64_t>(i),
+                    .cost_usd = 0.002,
+                }))
+                .has_value());
+  }
+  // Equal-timestamp tie with row 4199 must preserve insertion order after reversing.
+  REQUIRE(run(store.insert_usage_event(UsageEventRecord{
+                  .timestamp_ms = (kTotalRows - 1) * 100LL,
+                  .companion = CompanionId::owl,
+                  .tokens = static_cast<std::uint64_t>(kTotalRows),
+                  .cost_usd = 0.003,
+              }))
+              .has_value());
+
+  auto events = run(store.list_usage_events(0LL));
+  REQUIRE(events.has_value());
+  REQUIRE(events->size() == kMaxListedUsageEvents);
+
+  // Oldest 104 rows (1..104) are dropped; newest 4,096 rows (105..4200) are returned in ascending order.
+  constexpr std::int64_t kFirstExpectedToken = kTotalRows - static_cast<std::int64_t>(kMaxListedUsageEvents) + 1;
+  REQUIRE(events->front().tokens == static_cast<std::uint64_t>(kFirstExpectedToken));
+  REQUIRE(events->front().timestamp_ms == kFirstExpectedToken * 100LL);
+  REQUIRE((*events)[events->size() - 2U].tokens == static_cast<std::uint64_t>(kTotalRows - 1));
+  REQUIRE((*events)[events->size() - 2U].companion == CompanionId::scout);
+  REQUIRE(events->back().tokens == static_cast<std::uint64_t>(kTotalRows));
+  REQUIRE(events->back().companion == CompanionId::owl);
+  for (std::size_t i = 1U; i < events->size(); ++i) {
+    REQUIRE((*events)[i - 1U].timestamp_ms <= (*events)[i].timestamp_ms);
+  }
+
+  // Explicit prune_usage_events deletes rows strictly older than cutoff_ms and keeps cutoff_ms itself.
+  constexpr std::int64_t kCutoffMs = 419600LL;  // keeps rows 4196..4200 (5 rows)
+  REQUIRE(run(store.prune_usage_events(kCutoffMs)).has_value());
+  auto after_prune = run(store.list_usage_events(0LL));
+  REQUIRE(after_prune.has_value());
+  REQUIRE(after_prune->size() == 5U);
+  REQUIRE(after_prune->front().timestamp_ms == kCutoffMs);
+  REQUIRE(after_prune->back().tokens == static_cast<std::uint64_t>(kTotalRows));
+
+  // insert_usage_event prunes entries older than kUsageEventRetentionMs relative to record.timestamp_ms.
+  constexpr std::int64_t kNowMs = 1'750'000'000'000LL;
+  constexpr std::int64_t kRecentMs = kNowMs - 10'000LL;
+  REQUIRE(run(store.insert_usage_event(UsageEventRecord{
+                  .timestamp_ms = kRecentMs,
+                  .companion = CompanionId::fern,
+                  .tokens = 777U,
+              }))
+              .has_value());
+  REQUIRE(run(store.insert_usage_event(UsageEventRecord{
+                  .timestamp_ms = kNowMs,
+                  .companion = CompanionId::oran,
+                  .tokens = 888U,
+              }))
+              .has_value());
+  auto after_retention = run(store.list_usage_events(0LL));
+  REQUIRE(after_retention.has_value());
+  REQUIRE(after_retention->size() == 2U);
+  REQUIRE((*after_retention)[0].timestamp_ms == kRecentMs);
+  REQUIRE((*after_retention)[0].tokens == 777U);
+  REQUIRE((*after_retention)[1].timestamp_ms == kNowMs);
+  REQUIRE((*after_retention)[1].tokens == 888U);
+
+  REQUIRE(rt.stop_and_join().has_value());
+}
+
+TEST_CASE("DesktopStore propagates SQLite column-read errors instead of silently skipping corrupt rows",
+          "[unit][desktop-model][sqlite]") {
+  TempDir tmp{"desktop-store-c4-errors"};
+  async::Runtime rt{async::RuntimeConfig{.io_workers = 1, .cpu_workers = 1}};
+  REQUIRE(rt.start().has_value());
+
+  auto pool = storage::Pool::open(rt.cpu_executor(),
+                                  storage::PoolOptions{
+                                      .path = (tmp.path / "corrupt.db").string(),
+                                      .reader_count = 1,
+                                      .statement_cache_capacity = 16,
+                                  });
+  REQUIRE(pool.has_value());
+
+  // Construct tables without NOT NULL so we can insert NULL into required columns to exercise C4 error propagation.
+  auto seed_null_rows = [&pool]() -> async::Awaitable<core::Result<void>> {
+    auto writer = co_await pool->acquire_writer();
+    if (!writer) {
+      co_return std::unexpected(std::move(writer).error());
+    }
+    co_return writer->connection().execute(R"sql(
+      CREATE TABLE desktop_routines (
+        id TEXT, title TEXT, trigger_desc TEXT, schedule_label TEXT,
+        enabled INTEGER, icon_kind INTEGER, last_run_label TEXT, last_run_at_ms INTEGER,
+        conversation_id TEXT, created_at_ms INTEGER
+      );
+      INSERT INTO desktop_routines VALUES ('r1', NULL, 't', 's', 1, 0, 'Never', 0, 'c1', 1);
+
+      CREATE TABLE desktop_conversations (
+        id TEXT, session_id TEXT, title TEXT, kind INTEGER, subtitle TEXT,
+        avatar_companion TEXT, preview_text TEXT, time_label TEXT, unread_count INTEGER,
+        pinned INTEGER, members_json TEXT, updated_at_ms INTEGER
+      );
+      INSERT INTO desktop_conversations VALUES ('c1', NULL, 't', 0, 's', 'oran', 'p', 'now', 0, 0, '[]', 1);
+
+      CREATE TABLE desktop_messages (conversation_id TEXT, seq INTEGER, payload_json TEXT);
+      INSERT INTO desktop_messages VALUES ('c1', 0, NULL);
+
+      CREATE TABLE desktop_agents (
+        companion_key TEXT, assigned_model TEXT, reasoning_effort INTEGER,
+        handbook_excerpt TEXT, display_name TEXT, appearance_spec TEXT
+      );
+      INSERT INTO desktop_agents VALUES ('oran', NULL, 2, '', '', '');
+
+      CREATE TABLE desktop_coding_threads (id TEXT, payload_json TEXT, updated_at_ms INTEGER);
+      INSERT INTO desktop_coding_threads VALUES ('t1', NULL, 1);
+
+      CREATE TABLE desktop_usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp_ms INTEGER, companion_key TEXT,
+        tokens INTEGER, hatched_tokens INTEGER, cost_usd REAL, hatched_cost_usd REAL
+      );
+      INSERT INTO desktop_usage_events(timestamp_ms, companion_key, tokens, hatched_tokens, cost_usd, hatched_cost_usd)
+      VALUES (1000, NULL, 10, 0, 0.01, 0.0);
+    )sql");
+  };
+
+  auto run = [&rt](auto awaitable) {
+    return asio::co_spawn(rt.cpu_executor(), std::move(awaitable), asio::use_future).get();
+  };
+  REQUIRE(run(seed_null_rows()).has_value());
+
+  DesktopStore store{*pool};
+  REQUIRE_FALSE(run(store.list_routines()).has_value());
+  REQUIRE_FALSE(run(store.list_conversations()).has_value());
+  REQUIRE_FALSE(run(store.load_all_messages()).has_value());
+  REQUIRE_FALSE(run(store.list_agent_overrides()).has_value());
+  REQUIRE_FALSE(run(store.list_coding_threads()).has_value());
+  REQUIRE_FALSE(run(store.list_usage_events(0LL)).has_value());
+
+  REQUIRE(rt.stop_and_join().has_value());
+}
+
+TEST_CASE(
+    "DesktopPreferences enforces PrefBounds ranges, 0-default sentinels, and enum validation across JSON round-trip",
+    "[unit][desktop-model][prefs]") {
+  SECTION("PrefBounds contains and clamp enforce exact inclusive boundaries and exclude 0 default sentinel") {
+    REQUIRE_FALSE(PrefBounds::kSidebarWidth.contains(0.0F));
+    REQUIRE(PrefBounds::kSidebarWidth.contains(PrefBounds::kSidebarWidth.min));
+    REQUIRE(PrefBounds::kSidebarWidth.contains(PrefBounds::kSidebarWidth.max));
+    REQUIRE(PrefBounds::kSidebarWidth.clamp(0.0F) == Catch::Approx(PrefBounds::kSidebarWidth.min));
+    REQUIRE(PrefBounds::kSidebarWidth.clamp(999.0F) == Catch::Approx(PrefBounds::kSidebarWidth.max));
+
+    REQUIRE_FALSE(PrefBounds::kTasksSplitRatio.contains(0.0F));
+    REQUIRE(PrefBounds::kTasksSplitRatio.contains(0.22F));
+    REQUIRE(PrefBounds::kTasksSplitRatio.contains(0.54F));
+    REQUIRE(PrefBounds::kTasksSplitRatio.clamp(0.10F) == Catch::Approx(0.22F));
+    REQUIRE(PrefBounds::kTasksSplitRatio.clamp(0.90F) == Catch::Approx(0.54F));
+
+    REQUIRE_FALSE(PrefBounds::kContextBudget.contains(0U));
+    REQUIRE(PrefBounds::kContextBudget.contains(PrefBounds::kContextBudget.min));
+    REQUIRE(PrefBounds::kContextBudget.contains(PrefBounds::kContextBudget.max));
+    REQUIRE(PrefBounds::kContextBudget.clamp(100U) == PrefBounds::kContextBudget.min);
+    REQUIRE(PrefBounds::kContextBudget.clamp(9'000'000U) == PrefBounds::kContextBudget.max);
+  }
+
+  SECTION("exact min, max, and 0-default sentinels survive serialize -> parse round-trip") {
+    DesktopPreferences at_min{};
+    at_min.sidebar_width = PrefBounds::kSidebarWidth.min;
+    at_min.inspector_width = PrefBounds::kInspectorWidth.min;
+    at_min.tasks_split_ratio = PrefBounds::kTasksSplitRatio.min;
+    at_min.agents_left_width = PrefBounds::kAgentsLeftWidth.min;
+    at_min.files_tree_width = PrefBounds::kFilesTreeWidth.min;
+    at_min.memory_left_width = PrefBounds::kMemoryLeftWidth.min;
+    at_min.window_width = PrefBounds::kWindowWidth.min;
+    at_min.window_height = PrefBounds::kWindowHeight.min;
+    at_min.context_budget = PrefBounds::kContextBudget.min;
+    REQUIRE(parse_preferences(serialize_preferences(at_min)) == at_min);
+
+    DesktopPreferences at_max{};
+    at_max.sidebar_width = PrefBounds::kSidebarWidth.max;
+    at_max.inspector_width = PrefBounds::kInspectorWidth.max;
+    at_max.tasks_split_ratio = PrefBounds::kTasksSplitRatio.max;
+    at_max.agents_left_width = PrefBounds::kAgentsLeftWidth.max;
+    at_max.files_tree_width = PrefBounds::kFilesTreeWidth.max;
+    at_max.memory_left_width = PrefBounds::kMemoryLeftWidth.max;
+    at_max.window_width = PrefBounds::kWindowWidth.max;
+    at_max.window_height = PrefBounds::kWindowHeight.max;
+    at_max.context_budget = PrefBounds::kContextBudget.max;
+    REQUIRE(parse_preferences(serialize_preferences(at_max)) == at_max);
+
+    DesktopPreferences sentinels{};
+    const std::string sentinel_json = serialize_preferences(sentinels);
+    const DesktopPreferences parsed_sentinels = parse_preferences(sentinel_json);
+    REQUIRE(parsed_sentinels == sentinels);
+    REQUIRE(parsed_sentinels.sidebar_width == 0.0F);
+    REQUIRE(parsed_sentinels.tasks_split_ratio == 0.0F);
+    REQUIRE(parsed_sentinels.window_width == 0U);
+    REQUIRE(parsed_sentinels.context_budget == 0U);
+  }
+
+  SECTION("out-of-bounds, negative, tiny underflow, and invalid enum/slug inputs fall back to defaults") {
+    const std::string bad = R"({
+      "sidebar_width": 189.5,
+      "inspector_width": 440.5,
+      "tasks_split_ratio": 1e-300,
+      "agents_left_width": -12.0,
+      "files_tree_width": 189.0,
+      "memory_left_width": 219.0,
+      "window_width": 719,
+      "window_height": 4321,
+      "context_budget": 2000001,
+      "last_view": "settings",
+      "reasoning_effort": "maximum"
+    })";
+    const DesktopPreferences parsed = parse_preferences(bad);
+    const DesktopPreferences def{};
+    REQUIRE(parsed == def);
+
+    for (const std::string_view effort : {"", "low", "medium", "high", "xhigh"}) {
+      DesktopPreferences p{};
+      p.reasoning_effort = std::string{effort};
+      REQUIRE(parse_preferences(serialize_preferences(p)).reasoning_effort == effort);
+    }
+    for (const std::string_view slug : {"", "chat", "tasks", "routines", "agents", "usage", "files", "memory"}) {
+      DesktopPreferences p{};
+      p.last_view = std::string{slug};
+      REQUIRE(parse_preferences(serialize_preferences(p)).last_view == slug);
+    }
+
+    DesktopPreferences max_str{};
+    max_str.default_model = std::string(PrefBounds::kMaxStringPrefLen, 'm');
+    max_str.last_conversation_id = std::string(PrefBounds::kMaxStringPrefLen, 'c');
+    REQUIRE(parse_preferences(serialize_preferences(max_str)) == max_str);
+
+    DesktopPreferences over_str{};
+    over_str.default_model = std::string(PrefBounds::kMaxStringPrefLen + 1U, 'm');
+    over_str.last_conversation_id = std::string(PrefBounds::kMaxStringPrefLen + 1U, 'c');
+    const DesktopPreferences parsed_over = parse_preferences(serialize_preferences(over_str));
+    REQUIRE(parsed_over.default_model.empty());
+    REQUIRE(parsed_over.last_conversation_id.empty());
   }
 }

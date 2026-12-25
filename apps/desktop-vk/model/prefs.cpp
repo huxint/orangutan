@@ -1,22 +1,63 @@
 #include "model/prefs.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <concepts>
+#include <cstdint>
+#include <ranges>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
+
 #include <oran/core/enum_names.hpp>
+
+#include "model/types.hpp"
 
 namespace orangutan::vkui {
 namespace {
 
-[[nodiscard]] bool is_valid_effort(std::string_view v) noexcept {
-  return v == "low" || v == "medium" || v == "high" || v == "xhigh";
+// Matches `NavView` enumerators without creating an upward `model/` -> `view/` include dependency.
+constexpr std::array<std::string_view, 7> kValidViewSlugs{
+    "chat",
+    "tasks",
+    "routines",
+    "agents",
+    "usage",
+    "files",
+    "memory",
+};
+
+void read_optional_float_pref(const nlohmann::json& parsed, std::string_view key, PrefRange<float> range, float& out) {
+  const auto it = parsed.find(key);
+  if (it == parsed.end() || !it->is_number()) {
+    return;
+  }
+  const double raw = it->get<double>();
+  if (!std::isfinite(raw)) {
+    return;
+  }
+  if (raw == 0.0) {
+    out = 0.0F;
+    return;
+  }
+  const float value = static_cast<float>(raw);
+  if (std::isfinite(value) && range.contains(value)) {
+    out = value;
+  }
 }
 
-[[nodiscard]] bool is_valid_view_slug(std::string_view v) noexcept {
-  return v == "chat" || v == "tasks" || v == "routines" || v == "agents" || v == "usage" || v == "files" ||
-         v == "memory";
+template <std::unsigned_integral T>
+void read_optional_uint_pref(const nlohmann::json& parsed, std::string_view key, PrefRange<T> range, T& out) {
+  const auto it = parsed.find(key);
+  if (it == parsed.end() || !it->is_number_unsigned()) {
+    return;
+  }
+  const auto raw = it->get<std::uint64_t>();
+  if (raw == 0U || (raw >= range.min && raw <= range.max)) {
+    out = static_cast<T>(raw);
+  }
 }
 
 }  // namespace
@@ -66,9 +107,12 @@ DesktopPreferences parse_preferences(std::string_view json) {
     }
   }
   if (const auto it = parsed.find("ui_zoom"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && v >= 0.85 && v <= 1.35) {
-      out.ui_zoom = snap_ui_zoom(static_cast<float>(v));
+    const double raw = it->get<double>();
+    if (std::isfinite(raw)) {
+      const float value = static_cast<float>(raw);
+      if (std::isfinite(value) && PrefBounds::kUiZoom.contains(value)) {
+        out.ui_zoom = snap_ui_zoom(value);
+      }
     }
   }
   if (const auto it = parsed.find("reduce_motion"); it != parsed.end() && it->is_boolean()) {
@@ -83,66 +127,26 @@ DesktopPreferences parse_preferences(std::string_view json) {
   if (const auto it = parsed.find("inspector_visible"); it != parsed.end() && it->is_boolean()) {
     out.inspector_visible = it->get<bool>();
   }
-  if (const auto it = parsed.find("sidebar_width"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 190.0 && v <= 380.0))) {
-      out.sidebar_width = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("inspector_width"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 248.0 && v <= 440.0))) {
-      out.inspector_width = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("tasks_split_ratio"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 0.22 && v <= 0.54))) {
-      out.tasks_split_ratio = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("agents_left_width"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 188.0 && v <= 340.0))) {
-      out.agents_left_width = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("files_tree_width"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 190.0 && v <= 420.0))) {
-      out.files_tree_width = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("memory_left_width"); it != parsed.end() && it->is_number()) {
-    const double v = it->get<double>();
-    if (std::isfinite(v) && (v == 0.0 || (v >= 220.0 && v <= 420.0))) {
-      out.memory_left_width = static_cast<float>(v);
-    }
-  }
-  if (const auto it = parsed.find("window_width"); it != parsed.end() && it->is_number_unsigned()) {
-    const auto v = it->get<std::uint64_t>();
-    if (v == 0U || (v >= 720U && v <= 7680U)) {
-      out.window_width = static_cast<std::uint32_t>(v);
-    }
-  }
-  if (const auto it = parsed.find("window_height"); it != parsed.end() && it->is_number_unsigned()) {
-    const auto v = it->get<std::uint64_t>();
-    if (v == 0U || (v >= 520U && v <= 4320U)) {
-      out.window_height = static_cast<std::uint32_t>(v);
-    }
-  }
+  read_optional_float_pref(parsed, "sidebar_width", PrefBounds::kSidebarWidth, out.sidebar_width);
+  read_optional_float_pref(parsed, "inspector_width", PrefBounds::kInspectorWidth, out.inspector_width);
+  read_optional_float_pref(parsed, "tasks_split_ratio", PrefBounds::kTasksSplitRatio, out.tasks_split_ratio);
+  read_optional_float_pref(parsed, "agents_left_width", PrefBounds::kAgentsLeftWidth, out.agents_left_width);
+  read_optional_float_pref(parsed, "files_tree_width", PrefBounds::kFilesTreeWidth, out.files_tree_width);
+  read_optional_float_pref(parsed, "memory_left_width", PrefBounds::kMemoryLeftWidth, out.memory_left_width);
+  read_optional_uint_pref(parsed, "window_width", PrefBounds::kWindowWidth, out.window_width);
+  read_optional_uint_pref(parsed, "window_height", PrefBounds::kWindowHeight, out.window_height);
   if (const auto it = parsed.find("window_maximized"); it != parsed.end() && it->is_boolean()) {
     out.window_maximized = it->get<bool>();
   }
   if (const auto it = parsed.find("last_view"); it != parsed.end() && it->is_string()) {
     const auto& s = it->get_ref<const std::string&>();
-    if (s.empty() || is_valid_view_slug(s)) {
+    if (s.empty() || std::ranges::contains(kValidViewSlugs, std::string_view{s})) {
       out.last_view = s;
     }
   }
   if (const auto it = parsed.find("last_conversation_id"); it != parsed.end() && it->is_string()) {
     const auto& s = it->get_ref<const std::string&>();
-    if (s.size() <= 128U) {
+    if (s.size() <= PrefBounds::kMaxStringPrefLen) {
       out.last_conversation_id = s;
     }
   }
@@ -169,22 +173,17 @@ DesktopPreferences parse_preferences(std::string_view json) {
   }
   if (const auto it = parsed.find("default_model"); it != parsed.end() && it->is_string()) {
     const auto& s = it->get_ref<const std::string&>();
-    if (s.size() <= 128U) {
+    if (s.size() <= PrefBounds::kMaxStringPrefLen) {
       out.default_model = s;
     }
   }
   if (const auto it = parsed.find("reasoning_effort"); it != parsed.end() && it->is_string()) {
     const auto& s = it->get_ref<const std::string&>();
-    if (s.empty() || is_valid_effort(s)) {
+    if (s.empty() || core::parse_enum<ReasoningEffort>(s).has_value()) {
       out.reasoning_effort = s;
     }
   }
-  if (const auto it = parsed.find("context_budget"); it != parsed.end() && it->is_number_unsigned()) {
-    const auto v = it->get<std::uint64_t>();
-    if (v == 0U || (v >= 16384U && v <= 2'000'000U)) {
-      out.context_budget = v;
-    }
-  }
+  read_optional_uint_pref(parsed, "context_budget", PrefBounds::kContextBudget, out.context_budget);
   return out;
 }
 

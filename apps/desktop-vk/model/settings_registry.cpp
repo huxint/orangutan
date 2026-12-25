@@ -14,37 +14,12 @@ namespace {
 }
 
 [[nodiscard]] bool icontains(std::string_view hay, std::string_view needle) noexcept {
-  if (needle.empty()) {
-    return true;
-  }
-  if (needle.size() > hay.size()) {
-    return false;
-  }
-  for (std::size_t i = 0U; i + needle.size() <= hay.size(); ++i) {
-    bool match = true;
-    for (std::size_t j = 0U; j < needle.size(); ++j) {
-      if (ascii_lower(hay[i + j]) != ascii_lower(needle[j])) {
-        match = false;
-        break;
-      }
-    }
-    if (match) {
-      return true;
-    }
-  }
-  return false;
+  return needle.empty() || !std::ranges::search(hay, needle, {}, ascii_lower, ascii_lower).empty();
 }
 
 [[nodiscard]] bool istarts_with(std::string_view hay, std::string_view prefix) noexcept {
-  if (prefix.size() > hay.size()) {
-    return false;
-  }
-  for (std::size_t i = 0U; i < prefix.size(); ++i) {
-    if (ascii_lower(hay[i]) != ascii_lower(prefix[i])) {
-      return false;
-    }
-  }
-  return true;
+  return hay.size() >= prefix.size() &&
+         std::ranges::equal(hay.substr(0U, prefix.size()), prefix, {}, ascii_lower, ascii_lower);
 }
 
 }  // namespace
@@ -93,7 +68,7 @@ std::vector<std::size_t> search_settings(std::string_view query) {
     scored.emplace_back(rank, i);
   }
 
-  std::ranges::stable_sort(scored, [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::ranges::stable_sort(scored, {}, &std::pair<int, std::size_t>::first);
   std::vector<std::size_t> out;
   out.reserve(scored.size());
   for (const auto& [rank, idx] : scored) {
