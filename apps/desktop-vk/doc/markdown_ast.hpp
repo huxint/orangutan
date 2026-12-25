@@ -9,41 +9,13 @@
 #include <variant>
 #include <vector>
 
+#include "doc/code_highlight.hpp"
+#include "doc/doc_text_util.hpp"
+
 namespace orangutan::vkui::md {
 
-/// Lightweight FNV-1a 64-bit hash for caching parsed Markdown documents per message.
-[[nodiscard]] constexpr std::uint64_t fnv1a_64(std::string_view input) noexcept {
-  std::uint64_t hash = 14695981039346656037ULL;
-  for (const char ch : input) {
-    hash ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
-    hash *= 1099511628211ULL;
-  }
-  return hash;
-}
-
-/// Syntax token category emitted by the multi-language code block tokenizer.
-enum class TokenKind : std::uint8_t {
-  plain = 0,
-  keyword,
-  type,
-  string,
-  number,
-  comment,
-  function,
-  operator_tok,
-  preprocessor,
-};
-
-struct CodeToken {
-  TokenKind kind{TokenKind::plain};
-  std::string text;
-  bool operator==(const CodeToken&) const = default;
-};
-
-struct CodeLine {
-  std::vector<CodeToken> tokens;
-  bool operator==(const CodeLine&) const = default;
-};
+using orangutan::vkui::fnv1a_64;
+using orangutan::vkui::fnv1a_64_update;
 
 /// Styled inline span inside headings, paragraphs, list items, and table cells.
 enum class InlineKind : std::uint8_t {
@@ -174,8 +146,11 @@ using BlockVariant = std::variant<Heading,
 /// Value-typed Markdown block AST node supporting std::visit and typed accessors.
 struct BlockNode {
   BlockVariant value;
-  std::uint32_t source_begin{0};  ///< Start byte offset in the top-level Markdown source.
-  std::uint32_t source_end{0};    ///< End byte offset (exclusive) in the top-level Markdown source.
+  std::uint64_t content_hash{0};     ///< Precomputed 64-bit structural hash of `value` (low lane).
+  std::uint64_t content_hash_hi{0};  ///< Precomputed 64-bit structural hash of `value` (high lane).
+  std::uint32_t source_begin{0};     ///< Start byte offset in the top-level Markdown source.
+  std::uint32_t source_end{0};       ///< End byte offset (exclusive) in the top-level Markdown source.
+  bool has_footnote_ref{false};      ///< True iff this block or any child contains `InlineKind::footnote_ref`.
 
   bool operator==(const BlockNode&) const = default;
 
@@ -207,6 +182,9 @@ struct Document {
   std::uint64_t source_hash{0};
   std::size_t source_size{0};
   bool streaming{false};
+  /// Byte offset of the earliest top-level unclosed `<!--` line, so `parse_appended` rewinds if a later chunk closes
+  /// it.
+  std::optional<std::uint32_t> unclosed_html_comment_offset{};
   std::vector<BlockNode> blocks;
   bool operator==(const Document&) const = default;
 };
@@ -218,14 +196,13 @@ struct Document {
 /// second-to-last block. `previous` must be the parse of a prefix of `markdown` (verified via
 /// `source_size` and `source_hash`); otherwise falls back to a full `parse`. Result is guaranteed
 /// identical to `parse(markdown, options)`.
-[[nodiscard]] Document
-parse_appended(const Document& previous, std::string_view markdown, ParseOptions options = {});
+[[nodiscard]] Document parse_appended(const Document& previous, std::string_view markdown, ParseOptions options = {});
+
+/// Move-taking incremental reparse reusing `previous.blocks` in place with O(1) prefix retention.
+[[nodiscard]] Document parse_appended(Document&& previous, std::string_view markdown, ParseOptions options = {});
 
 /// Parse inline GFM formatting, footnote references, and bare HTTP(S) URL auto-links.
 [[nodiscard]] std::vector<InlineSpan> parse_inlines(std::string_view text);
-
-/// Tokenize source code into syntax-highlighted lines for the given language tag.
-[[nodiscard]] std::vector<CodeLine> tokenize_code(std::string_view code, std::string_view language);
 
 /// Flatten a sequence of inline spans to plain UTF-8 text.
 [[nodiscard]] std::string plain_text(std::span<const InlineSpan> spans);

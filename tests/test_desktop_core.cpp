@@ -48,18 +48,20 @@ using orangutan::vkui::TextEditor;
 
 namespace {
 
-[[nodiscard]] std::string join_line_tokens(const md::CodeLine& line) {
+[[nodiscard]] std::string join_line_tokens(const md::CodeLine& line, std::string_view source) {
   std::string out;
   for (const md::CodeToken& tok : line.tokens) {
-    out.append(tok.text);
+    out.append(tok.slice(source));
   }
   return out;
 }
 
-[[nodiscard]] bool has_token(const std::vector<md::CodeLine>& lines, md::TokenKind kind, std::string_view text) {
-  return std::ranges::any_of(lines, [kind, text](const md::CodeLine& line) {
-    return std::ranges::any_of(line.tokens,
-                               [kind, text](const md::CodeToken& tok) { return tok.kind == kind && tok.text == text; });
+[[nodiscard]] bool
+has_token(const std::vector<md::CodeLine>& lines, std::string_view source, md::TokenKind kind, std::string_view text) {
+  return std::ranges::any_of(lines, [source, kind, text](const md::CodeLine& line) {
+    return std::ranges::any_of(line.tokens, [source, kind, text](const md::CodeToken& tok) {
+      return tok.kind == kind && tok.slice(source) == text;
+    });
   });
 }
 
@@ -85,7 +87,7 @@ void verify_lossless_tokenization(std::string_view code,
   REQUIRE(lines.size() == raw.size());
   for (std::size_t i = 0; i < raw.size(); ++i) {
     INFO("lang=" << lang << " line=" << i);
-    REQUIRE(join_line_tokens(lines[i]) == raw[i]);
+    REQUIRE(join_line_tokens(lines[i], code) == raw[i]);
   }
 }
 
@@ -399,17 +401,17 @@ TEST_CASE("Markdown syntax tokenizer covers C++, Python, JS/TS, Rust, Shell, JSO
                                   "}";
     const auto lines = md::tokenize_code(code, "cpp");
     verify_lossless_tokenization(code, "cpp", lines);
-    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "#include"));
-    REQUIRE(has_token(lines, md::TokenKind::string, "<vector>"));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "constexpr"));
-    REQUIRE(has_token(lines, md::TokenKind::type, "int"));
-    REQUIRE(has_token(lines, md::TokenKind::number, "42"));
-    REQUIRE(has_token(lines, md::TokenKind::comment, "/* block"));
-    REQUIRE(has_token(lines, md::TokenKind::comment, "   comment */"));
-    REQUIRE(has_token(lines, md::TokenKind::function, "draw"));
-    REQUIRE(has_token(lines, md::TokenKind::function, "render"));
-    REQUIRE(has_token(lines, md::TokenKind::string, "\"hi\""));
-    REQUIRE(has_token(lines, md::TokenKind::comment, "// trailing"));
+    REQUIRE(has_token(lines, code, md::TokenKind::preprocessor, "#include"));
+    REQUIRE(has_token(lines, code, md::TokenKind::string, "<vector>"));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "constexpr"));
+    REQUIRE(has_token(lines, code, md::TokenKind::type, "int"));
+    REQUIRE(has_token(lines, code, md::TokenKind::number, "42"));
+    REQUIRE(has_token(lines, code, md::TokenKind::comment, "/* block"));
+    REQUIRE(has_token(lines, code, md::TokenKind::comment, "   comment */"));
+    REQUIRE(has_token(lines, code, md::TokenKind::function, "draw"));
+    REQUIRE(has_token(lines, code, md::TokenKind::function, "render"));
+    REQUIRE(has_token(lines, code, md::TokenKind::string, "\"hi\""));
+    REQUIRE(has_token(lines, code, md::TokenKind::comment, "// trailing"));
   }
 
   SECTION("Python") {
@@ -420,15 +422,15 @@ TEST_CASE("Markdown syntax tokenizer covers C++, Python, JS/TS, Rust, Shell, JSO
                                   "    return {'ok': True}  # note";
     const auto lines = md::tokenize_code(code, "python");
     verify_lossless_tokenization(code, "python", lines);
-    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "@dataclass"));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "async"));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "def"));
-    REQUIRE(has_token(lines, md::TokenKind::function, "fetch"));
-    REQUIRE(has_token(lines, md::TokenKind::type, "str"));
-    REQUIRE(has_token(lines, md::TokenKind::string, "\"\"\"doc"));
-    REQUIRE(has_token(lines, md::TokenKind::string, "    string\"\"\""));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "True"));
-    REQUIRE(has_token(lines, md::TokenKind::comment, "# note"));
+    REQUIRE(has_token(lines, code, md::TokenKind::preprocessor, "@dataclass"));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "async"));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "def"));
+    REQUIRE(has_token(lines, code, md::TokenKind::function, "fetch"));
+    REQUIRE(has_token(lines, code, md::TokenKind::type, "str"));
+    REQUIRE(has_token(lines, code, md::TokenKind::string, "\"\"\"doc"));
+    REQUIRE(has_token(lines, code, md::TokenKind::string, "    string\"\"\""));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "True"));
+    REQUIRE(has_token(lines, code, md::TokenKind::comment, "# note"));
   }
 
   SECTION("JSON") {
@@ -440,11 +442,11 @@ TEST_CASE("Markdown syntax tokenizer covers C++, Python, JS/TS, Rust, Shell, JSO
                                   "}";
     const auto lines = md::tokenize_code(code, "json");
     verify_lossless_tokenization(code, "json", lines);
-    REQUIRE(has_token(lines, md::TokenKind::type, "\"model\""));
-    REQUIRE(has_token(lines, md::TokenKind::string, "\"claude-sonnet-4\""));
-    REQUIRE(has_token(lines, md::TokenKind::number, "457200"));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "true"));
-    REQUIRE(has_token(lines, md::TokenKind::number, "-3.5"));
+    REQUIRE(has_token(lines, code, md::TokenKind::type, "\"model\""));
+    REQUIRE(has_token(lines, code, md::TokenKind::string, "\"claude-sonnet-4\""));
+    REQUIRE(has_token(lines, code, md::TokenKind::number, "457200"));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "true"));
+    REQUIRE(has_token(lines, code, md::TokenKind::number, "-3.5"));
   }
 
   SECTION("Shell / Bash") {
@@ -454,64 +456,64 @@ TEST_CASE("Markdown syntax tokenizer covers C++, Python, JS/TS, Rust, Shell, JSO
                                   "fi";
     const auto lines = md::tokenize_code(code, "bash");
     verify_lossless_tokenization(code, "bash", lines);
-    REQUIRE(has_token(lines, md::TokenKind::preprocessor, "#!/usr/bin/env bash"));
-    REQUIRE(has_token(lines, md::TokenKind::keyword, "if"));
-    REQUIRE(has_token(lines, md::TokenKind::function, "echo"));
-    REQUIRE(has_token(lines, md::TokenKind::comment, "# print"));
+    REQUIRE(has_token(lines, code, md::TokenKind::preprocessor, "#!/usr/bin/env bash"));
+    REQUIRE(has_token(lines, code, md::TokenKind::keyword, "if"));
+    REQUIRE(has_token(lines, code, md::TokenKind::function, "echo"));
+    REQUIRE(has_token(lines, code, md::TokenKind::comment, "# print"));
   }
 
   SECTION("TypeScript, Rust, YAML, SQL, GLSL, Lua, Generic") {
     const std::string_view ts = "export const run = async (n: number): Promise<void> => `ok\n${n}`;";
     const auto ts_lines = md::tokenize_code(ts, "ts");
     verify_lossless_tokenization(ts, "ts", ts_lines);
-    REQUIRE(has_token(ts_lines, md::TokenKind::keyword, "export"));
-    REQUIRE(has_token(ts_lines, md::TokenKind::type, "Promise"));
+    REQUIRE(has_token(ts_lines, ts, md::TokenKind::keyword, "export"));
+    REQUIRE(has_token(ts_lines, ts, md::TokenKind::type, "Promise"));
 
     const std::string_view rs = "#[inline]\npub fn greet<'a>(name: &'a str) { println!(\"{}\", 'x'); }";
     const auto rs_lines = md::tokenize_code(rs, "rust");
     verify_lossless_tokenization(rs, "rust", rs_lines);
-    REQUIRE(has_token(rs_lines, md::TokenKind::preprocessor, "#[inline]"));
-    REQUIRE(has_token(rs_lines, md::TokenKind::type, "'a"));
-    REQUIRE(has_token(rs_lines, md::TokenKind::string, "'x'"));
-    REQUIRE(has_token(rs_lines, md::TokenKind::function, "println!"));
+    REQUIRE(has_token(rs_lines, rs, md::TokenKind::preprocessor, "#[inline]"));
+    REQUIRE(has_token(rs_lines, rs, md::TokenKind::type, "'a"));
+    REQUIRE(has_token(rs_lines, rs, md::TokenKind::string, "'x'"));
+    REQUIRE(has_token(rs_lines, rs, md::TokenKind::function, "println!"));
 
     const std::string_view yml = "---\nurl: https://oran.dev\nenabled: true\nretries: 3 # max";
     const auto yml_lines = md::tokenize_code(yml, "yaml");
     verify_lossless_tokenization(yml, "yaml", yml_lines);
-    REQUIRE(has_token(yml_lines, md::TokenKind::preprocessor, "---"));
-    REQUIRE(has_token(yml_lines, md::TokenKind::type, "url"));
-    REQUIRE(has_token(yml_lines, md::TokenKind::string, "https://oran.dev"));
-    REQUIRE(has_token(yml_lines, md::TokenKind::keyword, "true"));
-    REQUIRE(has_token(yml_lines, md::TokenKind::number, "3"));
+    REQUIRE(has_token(yml_lines, yml, md::TokenKind::preprocessor, "---"));
+    REQUIRE(has_token(yml_lines, yml, md::TokenKind::type, "url"));
+    REQUIRE(has_token(yml_lines, yml, md::TokenKind::string, "https://oran.dev"));
+    REQUIRE(has_token(yml_lines, yml, md::TokenKind::keyword, "true"));
+    REQUIRE(has_token(yml_lines, yml, md::TokenKind::number, "3"));
 
     const std::string_view sql = "SELECT id, name FROM users WHERE name = 'O''Brien' -- lookup";
     const auto sql_lines = md::tokenize_code(sql, "sql");
     verify_lossless_tokenization(sql, "sql", sql_lines);
-    REQUIRE(has_token(sql_lines, md::TokenKind::keyword, "SELECT"));
-    REQUIRE(has_token(sql_lines, md::TokenKind::string, "'O''Brien'"));
-    REQUIRE(has_token(sql_lines, md::TokenKind::comment, "-- lookup"));
+    REQUIRE(has_token(sql_lines, sql, md::TokenKind::keyword, "SELECT"));
+    REQUIRE(has_token(sql_lines, sql, md::TokenKind::string, "'O''Brien'"));
+    REQUIRE(has_token(sql_lines, sql, md::TokenKind::comment, "-- lookup"));
 
     const std::string_view glsl = "#version 450\nlayout(location = 0) out vec4 fragColor;";
     const auto glsl_lines = md::tokenize_code(glsl, "glsl");
     verify_lossless_tokenization(glsl, "glsl", glsl_lines);
-    REQUIRE(has_token(glsl_lines, md::TokenKind::preprocessor, "#version"));
-    REQUIRE(has_token(glsl_lines, md::TokenKind::keyword, "layout"));
-    REQUIRE(has_token(glsl_lines, md::TokenKind::type, "vec4"));
+    REQUIRE(has_token(glsl_lines, glsl, md::TokenKind::preprocessor, "#version"));
+    REQUIRE(has_token(glsl_lines, glsl, md::TokenKind::keyword, "layout"));
+    REQUIRE(has_token(glsl_lines, glsl, md::TokenKind::type, "vec4"));
 
     const std::string_view lua = "--[[ multi\nline ]]\nlocal x = pairs(t)";
     const auto lua_lines = md::tokenize_code(lua, "lua");
     verify_lossless_tokenization(lua, "lua", lua_lines);
-    REQUIRE(has_token(lua_lines, md::TokenKind::comment, "--[[ multi"));
-    REQUIRE(has_token(lua_lines, md::TokenKind::keyword, "local"));
-    REQUIRE(has_token(lua_lines, md::TokenKind::type, "pairs"));
+    REQUIRE(has_token(lua_lines, lua, md::TokenKind::comment, "--[[ multi"));
+    REQUIRE(has_token(lua_lines, lua, md::TokenKind::keyword, "local"));
+    REQUIRE(has_token(lua_lines, lua, md::TokenKind::type, "pairs"));
 
     const std::string_view gen = "return compute(\"abc\", 99) // generic";
     const auto gen_lines = md::tokenize_code(gen, "unknown_lang");
     verify_lossless_tokenization(gen, "unknown_lang", gen_lines);
-    REQUIRE(has_token(gen_lines, md::TokenKind::keyword, "return"));
-    REQUIRE(has_token(gen_lines, md::TokenKind::function, "compute"));
-    REQUIRE(has_token(gen_lines, md::TokenKind::string, "\"abc\""));
-    REQUIRE(has_token(gen_lines, md::TokenKind::number, "99"));
+    REQUIRE(has_token(gen_lines, gen, md::TokenKind::keyword, "return"));
+    REQUIRE(has_token(gen_lines, gen, md::TokenKind::function, "compute"));
+    REQUIRE(has_token(gen_lines, gen, md::TokenKind::string, "\"abc\""));
+    REQUIRE(has_token(gen_lines, gen, md::TokenKind::number, "99"));
   }
 }
 
@@ -530,7 +532,7 @@ TEST_CASE("Markdown parser is streaming-safe and handles malformed inputs withou
     REQUIRE_FALSE(cb->closed);
     REQUIRE(cb->language == "cpp");
     REQUIRE(cb->lines.size() == 2);
-    REQUIRE(has_token(cb->lines, md::TokenKind::keyword, "return"));
+    REQUIRE(has_token(cb->lines, cb->code, md::TokenKind::keyword, "return"));
   }
 
   SECTION("Unclosed bold, partial closing bold, unclosed italic, unclosed code, unclosed link") {
@@ -6518,5 +6520,238 @@ TEST_CASE("Mermaid parser and layout regressions: DoS caps, scale_scene borderle
     const float gap_bc = dseq_scene.node_boxes[2].rect.center_x() - dseq_scene.node_boxes[1].rect.center_x();
     REQUIRE(gap_ab >= 122.0F);
     REQUIRE(gap_bc >= 122.0F);
+  }
+}
+
+TEST_CASE("Markdown AST security, GFM structure, compact CodeToken, and streaming parse_appended regressions",
+          "[unit][desktop-core][markdown][ast][security][streaming]") {
+  SECTION("Deeply nested links, images, and HTML anchors respect inline recursion bound") {
+    constexpr std::size_t kDepth = 2000U;
+
+    std::string nested_links;
+    nested_links.reserve(kDepth * 5U + 4U);
+    nested_links.append(kDepth, '[');
+    nested_links.append("leaf");
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      nested_links.append("](x)");
+    }
+    const auto link_spans = md::parse_inlines(nested_links);
+    REQUIRE_FALSE(link_spans.empty());
+    REQUIRE(md::plain_text(link_spans).contains("leaf"));
+
+    std::string nested_imgs;
+    nested_imgs.reserve(kDepth * 6U + 4U);
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      nested_imgs.append("![");
+    }
+    nested_imgs.append("alt");
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      nested_imgs.append("](x)");
+    }
+    const auto img_spans = md::parse_inlines(nested_imgs);
+    REQUIRE_FALSE(img_spans.empty());
+    REQUIRE(md::plain_text(img_spans).contains("alt"));
+
+    std::string nested_anchors;
+    nested_anchors.reserve(kDepth * 16U + 4U);
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      nested_anchors.append("<a href=\"x\">");
+    }
+    nested_anchors.append("core");
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      nested_anchors.append("</a>");
+    }
+    const auto anchor_spans = md::parse_inlines(nested_anchors);
+    REQUIRE_FALSE(anchor_spans.empty());
+    REQUIRE(md::plain_text(anchor_spans).contains("core"));
+  }
+
+  SECTION("Single-line HTML comment with trailing text preserves rest of document") {
+    const std::string_view src = "<!-- c --> visible\n\n"
+                                 "Kept paragraph.\n\n"
+                                 "<!-- standalone -->\n\n"
+                                 "Final line.\n";
+    const md::Document doc = md::parse(src);
+    REQUIRE(doc.blocks.size() == 3U);
+    const std::string flat = md::plain_text(doc);
+    REQUIRE(flat.contains("visible"));
+    REQUIRE(flat.contains("Kept paragraph."));
+    REQUIRE(flat.contains("Final line."));
+    REQUIRE_FALSE(flat.contains("standalone"));
+  }
+
+  SECTION("Inline math scanners skip backtick code spans") {
+    const auto s1 = md::parse_inlines("Price $5 and `foo$`");
+    REQUIRE(std::ranges::none_of(s1, [](const md::InlineSpan& sp) { return sp.kind == md::InlineKind::math_inline; }));
+    REQUIRE(std::ranges::any_of(s1, [](const md::InlineSpan& sp) {
+      return sp.kind == md::InlineKind::inline_code && sp.text == "foo$";
+    }));
+    REQUIRE(md::plain_text(s1) == "Price $5 and foo$");
+
+    const auto s2 = md::parse_inlines("Price $5 and `foo$` plus $a+b$");
+    REQUIRE(std::ranges::any_of(s2, [](const md::InlineSpan& sp) {
+      return sp.kind == md::InlineKind::inline_code && sp.text == "foo$";
+    }));
+    REQUIRE(std::ranges::any_of(s2, [](const md::InlineSpan& sp) {
+      return sp.kind == md::InlineKind::math_inline && sp.text == "a+b";
+    }));
+
+    for (const std::string_view expr : {"Value \\(x and `\\)`", "Value \\[x and `\\]`", "Value $$x and `$$`"}) {
+      const auto spans = md::parse_inlines(expr);
+      REQUIRE(
+          std::ranges::none_of(spans, [](const md::InlineSpan& sp) { return sp.kind == md::InlineKind::math_inline; }));
+      REQUIRE(
+          std::ranges::any_of(spans, [](const md::InlineSpan& sp) { return sp.kind == md::InlineKind::inline_code; }));
+    }
+  }
+
+  SECTION("DetailsBlock respects fenced code, backticks, HTML comments, trailing text, and unclosed summary") {
+    const std::string_view src = "<details>\n"
+                                 "<summary>With Code</summary>\n\n"
+                                 "```html\n"
+                                 "</details>\n"
+                                 "```\n\n"
+                                 "Inline `</details>` and <!-- </details> --> ok.\n\n"
+                                 "<!--\n"
+                                 "</details>\n"
+                                 "-->\n"
+                                 "Still inside.\n"
+                                 "</details> Trailing after close.\n";
+    const md::Document doc = md::parse(src);
+    REQUIRE(doc.blocks.size() == 2U);
+    const auto* d = doc.blocks[0].as<md::DetailsBlock>();
+    REQUIRE(d != nullptr);
+    REQUIRE(d->closed);
+    REQUIRE(md::plain_text(d->summary) == "With Code");
+    REQUIRE(d->blocks.size() == 3U);
+    const auto* cb = d->blocks[0].as<md::CodeBlock>();
+    REQUIRE(cb != nullptr);
+    REQUIRE(cb->code == "</details>");
+    REQUIRE(md::plain_text(doc.blocks[1].as<md::Paragraph>()->spans) == "Trailing after close.");
+
+    // Unclosed <summary> must not swallow following body paragraphs.
+    const md::Document unclosed_sum = md::parse("<details>\n"
+                                                "<summary>Section Title\n\n"
+                                                "Body must remain intact.\n"
+                                                "</details>\n");
+    REQUIRE(unclosed_sum.blocks.size() == 1U);
+    const auto* ud = unclosed_sum.blocks[0].as<md::DetailsBlock>();
+    REQUIRE(ud != nullptr);
+    REQUIRE(md::plain_text(ud->summary) == "Section Title");
+    REQUIRE(ud->blocks.size() == 1U);
+    REQUIRE(md::plain_text(ud->blocks[0].as<md::Paragraph>()->spans) == "Body must remain intact.");
+  }
+
+  SECTION("List items keep indented fenced code with dashes and stop lazy continuation before tables and details") {
+    const std::string_view list_yaml = "- YAML example:\n"
+                                       "  ```yaml\n"
+                                       "  ---\n"
+                                       "  items:\n"
+                                       "    - one\n"
+                                       "  ***\n"
+                                       "  ___\n"
+                                       "  ```\n"
+                                       "- Second item\n";
+    const md::Document list_doc = md::parse(list_yaml);
+    REQUIRE(list_doc.blocks.size() == 1U);
+    const auto* ul = list_doc.blocks[0].as<md::List>();
+    REQUIRE(ul != nullptr);
+    REQUIRE(ul->items.size() == 2U);
+    REQUIRE(ul->items[0].children.size() == 1U);
+    const auto* cb = ul->items[0].children[0].as<md::CodeBlock>();
+    REQUIRE(cb != nullptr);
+    REQUIRE(cb->closed);
+    REQUIRE(cb->code.contains("---"));
+    REQUIRE(cb->code.contains("***"));
+    REQUIRE(cb->code.contains("___"));
+    REQUIRE(md::plain_text(ul->items[1].spans) == "Second item");
+
+    const std::string_view list_then_blocks = "- Bullet line\n"
+                                              "| ColA | ColB |\n"
+                                              "| --- | --- |\n"
+                                              "| 1 | 2 |\n\n"
+                                              "- Another bullet\n"
+                                              "<details><summary>More</summary>\n"
+                                              "Inside details\n"
+                                              "</details>\n";
+    const md::Document mixed = md::parse(list_then_blocks);
+    REQUIRE(mixed.blocks.size() == 4U);
+    REQUIRE(mixed.blocks[0].is<md::List>());
+    REQUIRE(mixed.blocks[1].is<md::Table>());
+    REQUIRE(mixed.blocks[2].is<md::List>());
+    REQUIRE(mixed.blocks[3].is<md::DetailsBlock>());
+  }
+
+  SECTION("Angle-bracket link destinations with unbalanced parens and escaped-backslash table cells") {
+    const auto link1 = md::parse_inlines("[spec](<https://example.com/a)b(c>)");
+    REQUIRE(link1.size() == 1U);
+    REQUIRE(link1[0].kind == md::InlineKind::link);
+    REQUIRE(link1[0].text == "spec");
+    REQUIRE(link1[0].url == "https://example.com/a)b(c");
+
+    const auto link2 = md::parse_inlines("[spec](<https://example.com/a)b> \"Title ) here\")");
+    REQUIRE(link2.size() == 1U);
+    REQUIRE(link2[0].kind == md::InlineKind::link);
+    REQUIRE(link2[0].url == "https://example.com/a)b");
+
+    const md::Document tbl_doc = md::parse("| C1 | C2 | C3 | C4 |\n"
+                                           "| --- | --- | --- | --- |\n"
+                                           "| a\\\\| b | c\\|d | e\\\\\\|f |\n");
+    REQUIRE(tbl_doc.blocks.size() == 1U);
+    const auto* tbl = tbl_doc.blocks[0].as<md::Table>();
+    REQUIRE(tbl != nullptr);
+    REQUIRE(tbl->rows.size() == 1U);
+    REQUIRE(tbl->rows[0].size() == 4U);
+    REQUIRE(md::plain_text(tbl->rows[0][0]) == "a\\");
+    REQUIRE(md::plain_text(tbl->rows[0][1]) == "b");
+    REQUIRE(md::plain_text(tbl->rows[0][2]) == "c|d");
+    REQUIRE(md::plain_text(tbl->rows[0][3]) == "e\\|f");
+  }
+
+  SECTION("parse_appended matches full parse when delayed --> closes an unclosed comment in kept blocks") {
+    const std::string src = "# Title\n\n"
+                            "<!-- open comment\n\n"
+                            "Swallowed one.\n\n"
+                            "Swallowed two.\n\n"
+                            "Swallowed three.\n\n"
+                            "-->\n\n"
+                            "After comment.\n";
+    const md::Document expected_full = md::parse(src);
+    REQUIRE(expected_full.blocks.size() == 2U);
+    REQUIRE(md::plain_text(expected_full) == "Title\nAfter comment.");
+
+    // Continuous 1-byte streaming (splits `-->` across chunk boundaries) using the move overload.
+    md::Document move_stream;
+    md::Document copy_stream;
+    for (std::size_t cut = 0U; cut <= src.size(); ++cut) {
+      const std::string_view pfx = std::string_view{src}.substr(0U, cut);
+      move_stream = md::parse_appended(std::move(move_stream), pfx, {.streaming = true});
+      copy_stream = md::parse_appended(copy_stream, pfx, {.streaming = true});
+      const md::Document full = md::parse(pfx, {.streaming = true});
+      REQUIRE(move_stream == full);
+      REQUIRE(copy_stream == full);
+    }
+    move_stream = md::parse_appended(std::move(move_stream), src, {.streaming = false});
+    REQUIRE(move_stream == expected_full);
+  }
+
+  SECTION("BlockNode precomputed content_hash, has_footnote_ref, and compact 12-byte CodeToken") {
+    static_assert(sizeof(md::CodeToken) == 12U);
+    const md::Document doc = md::parse("Same paragraph.\n\n"
+                                       "Paragraph with note[^1].\n\n"
+                                       "> Nested quote note[^2].\n\n"
+                                       "Same paragraph.\n\n"
+                                       "[^1]: Footnote body.\n");
+    REQUIRE(doc.blocks.size() == 5U);
+    REQUIRE(doc.blocks[0].content_hash != 0ULL);
+    REQUIRE(doc.blocks[0].content_hash == doc.blocks[3].content_hash);
+    REQUIRE(doc.blocks[0].content_hash_hi == doc.blocks[3].content_hash_hi);
+    REQUIRE(doc.blocks[0].content_hash != doc.blocks[1].content_hash);
+
+    REQUIRE_FALSE(doc.blocks[0].has_footnote_ref);
+    REQUIRE(doc.blocks[1].has_footnote_ref);
+    REQUIRE(doc.blocks[2].has_footnote_ref);
+    REQUIRE_FALSE(doc.blocks[3].has_footnote_ref);
+    REQUIRE_FALSE(doc.blocks[4].has_footnote_ref);
   }
 }

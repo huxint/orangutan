@@ -1191,12 +1191,15 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
   for (std::size_t line_idx = 0U; line_idx < block.lines.size(); ++line_idx) {
     const CodeLine& src_line = block.lines[line_idx];
     char sign = ' ';
-    if (is_diff && !src_line.tokens.empty() && !src_line.tokens.front().text.empty()) {
-      const char c0 = src_line.tokens.front().text.front();
-      if (c0 == '+' && !src_line.tokens.front().text.starts_with("+++")) {
-        sign = '+';
-      } else if (c0 == '-' && !src_line.tokens.front().text.starts_with("---")) {
-        sign = '-';
+    if (is_diff && !src_line.tokens.empty()) {
+      const std::string_view first_tok = src_line.tokens.front().slice(block.code);
+      if (!first_tok.empty()) {
+        const char c0 = first_tok.front();
+        if (c0 == '+' && !first_tok.starts_with("+++")) {
+          sign = '+';
+        } else if (c0 == '-' && !first_tok.starts_with("---")) {
+          sign = '-';
+        }
       }
     }
 
@@ -1209,9 +1212,10 @@ wrap_code_block(TextMeasurer& measurer, const CodeBlock& block, const MarkdownSt
     }
 
     for (const CodeToken& tok : src_line.tokens) {
+      const std::string_view tok_text = tok.slice(block.code);
       std::string expanded;
-      expanded.reserve(tok.text.size());
-      for (const char c : tok.text) {
+      expanded.reserve(tok_text.size());
+      for (const char c : tok_text) {
         if (c == '\t') {
           expanded.append("  ");
         } else {
@@ -2253,12 +2257,14 @@ struct BlockLayoutCtx {
     std::size_t added = 0U;
     std::size_t removed = 0U;
     for (const CodeLine& src_line : block.lines) {
-      if (!src_line.tokens.empty() && !src_line.tokens.front().text.empty()) {
-        const std::string_view t0 = src_line.tokens.front().text;
-        if (t0.front() == '+' && !t0.starts_with("+++")) {
-          ++added;
-        } else if (t0.front() == '-' && !t0.starts_with("---")) {
-          ++removed;
+      if (!src_line.tokens.empty()) {
+        const std::string_view t0 = src_line.tokens.front().slice(block.code);
+        if (!t0.empty()) {
+          if (t0.front() == '+' && !t0.starts_with("+++")) {
+            ++added;
+          } else if (t0.front() == '-' && !t0.starts_with("---")) {
+            ++removed;
+          }
         }
       }
     }

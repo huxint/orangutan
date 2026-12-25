@@ -637,10 +637,11 @@ void render_files_view(UiCtx& ctx,
           const float line_y = code_card.y + kPadTop + static_cast<float>(li) * kLineH - scroll_y;
           float tx = code_origin_x;
           for (const md::CodeToken& tok : state.cached_code_lines[li].tokens) {
-            if (tok.text.empty() || tx >= code_max_x) {
+            const std::string_view tok_text = tok.slice(state.cached_content);
+            if (tok_text.empty() || tx >= code_max_x) {
               continue;
             }
-            const std::string_view clean = expand_tabs_view(tok.text, tab_scratch);
+            const std::string_view clean = expand_tabs_view(tok_text, tab_scratch);
             const Color col = syntax_color_for(th.syntax, tok.kind);
             tx +=
                 draw_text_centered_y(ctx.dl, ctx.atlas, tx, line_y, kLineH, clean, kCodeFontSize, col, FontStyle::mono);

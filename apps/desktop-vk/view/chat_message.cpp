@@ -202,7 +202,7 @@ count_layout_codepoints_in_range(const md::DocLayout& layout, std::uint32_t begi
 
   if (text_changed) {
     if (msg.streaming) {
-      entry.doc = md::parse_appended(entry.doc, msg.text, md::ParseOptions{.streaming = true});
+      entry.doc = md::parse_appended(std::move(entry.doc), msg.text, md::ParseOptions{.streaming = true});
     } else if (!entry.doc.blocks.empty()) {
       entry.doc = {};
     }
