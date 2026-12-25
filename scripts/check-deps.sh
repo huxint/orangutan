@@ -2,16 +2,17 @@
 # scripts/check-deps.sh
 #
 # Walks xmake/targets.lua, extracts each oran-X library's add_deps() list,
-# and validates the result against the layering documented in
-# docs/ARCHITECTURE.md ("Boundaries"). A library
-# may depend only on libraries strictly below its own layer; sibling deps
-# within the same layer are rejected unless an explicit exception is wired
-# in below.
+# validates the result against the layering documented in docs/ARCHITECTURE.md
+# ("Boundaries"), and cross-checks actual #include <oran/<dep>...> directives
+# in include/oran/<lib>/, include/oran/<lib>.hpp, and src/oran-<lib>/ against
+# the declared dependencies. A library may depend only on libraries strictly
+# below its own layer; sibling deps within the same layer are rejected unless
+# an explicit exception is wired in below.
 #
 # Exit codes:
-#   0 — every oran-X target's deps are downward and known.
-#   1 — at least one upward, sideways, or unknown dep was found; details
-#       printed to stderr before exit.
+#   0 — every oran-X target's deps are downward, known, and match includes.
+#   1 — at least one upward, sideways, unknown, undeclared, or unused dep was
+#       found; details printed to stderr before exit.
 #
 # When a new oran-X library lands, register it in `LAYER` below in the
 # same commit that adds the xmake target — otherwise the script will
@@ -82,6 +83,9 @@ declare -A ALLOWED_SIBLING=(
 )
 
 failed=0
+declare -a DECLARED_LIBS=()
+declare -A DECLARED_DEP=()
+declare -A SEEN_INC=()
 
 # `oran_lib("name", { "oran-dep1", "oran-dep2" }, ...)` is the canonical
 # shape — `xmake/targets.lua` declares every library through that helper.
@@ -91,6 +95,7 @@ while IFS= read -r line; do
   if [[ "${line}" =~ ^[[:space:]]*oran_lib\(\"([a-z][a-z-]*)\"[[:space:]]*,[[:space:]]*\{([^}]*)\} ]]; then
     name="${BASH_REMATCH[1]}"
     deps_str="${BASH_REMATCH[2]}"
+    DECLARED_LIBS+=("${name}")
 
     if [[ -z "${LAYER[${name}]+x}" ]]; then
       echo "check-deps: target oran-${name} is not registered in scripts/check-deps.sh LAYER table" >&2
@@ -101,9 +106,10 @@ while IFS= read -r line; do
     self_layer_name="${LAYER_NAME[${self_layer}]}"
 
     # Extract every quoted oran-X token from the dep list.
-    while read -r dep; do
+    while IFS= read -r dep; do
       [[ -z "${dep}" ]] && continue
       dep_name="${dep#oran-}"
+      DECLARED_DEP["${name}__${dep_name}"]=1
       if [[ -z "${LAYER[${dep_name}]+x}" ]]; then
         echo "check-deps: oran-${name} declares dep on unknown library oran-${dep_name}" >&2
         failed=1
@@ -128,12 +134,57 @@ while IFS= read -r line; do
           failed=1
         fi
       fi
-    done < <(echo "${deps_str}" | grep -oE '"oran-[a-z][a-z-]*"' | tr -d '"')
+    done < <(printf '%s\n' "${deps_str}" | grep -oE '"oran-[a-z][a-z-]*"' | tr -d '"' || true)
   fi
 done <"${targets}"
+
+# Cross-check actual #include <oran/<dep>...> directives against declared
+# xmake/targets.lua dependencies in both directions.
+for name in "${DECLARED_LIBS[@]}"; do
+  scan_paths=()
+  if [[ -d "${repo_root}/include/oran/${name}" ]]; then
+    scan_paths+=("${repo_root}/include/oran/${name}")
+  fi
+  if [[ -f "${repo_root}/include/oran/${name}.hpp" ]]; then
+    scan_paths+=("${repo_root}/include/oran/${name}.hpp")
+  fi
+  if [[ -d "${repo_root}/src/oran-${name}" ]]; then
+    scan_paths+=("${repo_root}/src/oran-${name}")
+  fi
+  if ((${#scan_paths[@]} == 0)); then
+    continue
+  fi
+
+  while IFS= read -r inc_dep; do
+    [[ -z "${inc_dep}" || "${inc_dep}" == "${name}" ]] && continue
+    SEEN_INC["${name}__${inc_dep}"]=1
+    if [[ -z "${DECLARED_DEP[${name}__${inc_dep}]+x}" ]]; then
+      echo "check-deps: undeclared include — oran-${name} includes <oran/${inc_dep}> without declaring \"oran-${inc_dep}\" in xmake/targets.lua:" >&2
+      grep -rnE --include='*.hpp' --include='*.h' --include='*.cpp' \
+        "^[[:space:]]*#include[[:space:]]+[<\"]oran/${inc_dep}(\\.hpp|/)" \
+        "${scan_paths[@]}" >&2 || true
+      failed=1
+    fi
+  done < <(
+    grep -rhoE --include='*.hpp' --include='*.h' --include='*.cpp' \
+      '^[[:space:]]*#include[[:space:]]+[<"]oran/[a-z][a-z-]*(\.hpp|/)' \
+      "${scan_paths[@]}" 2>/dev/null |
+      sed -E 's|.*[<"]oran/([a-z][a-z-]*)(\.hpp\|/).*|\1|' |
+      sort -u || true
+  )
+done
+
+for key in "${!DECLARED_DEP[@]}"; do
+  if [[ -z "${SEEN_INC[${key}]+x}" ]]; then
+    owner="${key%%__*}"
+    decl_dep="${key#*__}"
+    echo "check-deps: unused declared dep — oran-${owner} declares \"oran-${decl_dep}\" in xmake/targets.lua but has no #include <oran/${decl_dep}>" >&2
+    failed=1
+  fi
+done
 
 if ((failed)); then
   exit 1
 fi
 
-echo "check-deps: dependency layering ok"
+echo "check-deps: dependency layering and include cross-check ok"

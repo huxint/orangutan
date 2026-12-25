@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/check-prompt-preamble.sh
 #
-# Keeps the first loop-owned section-1 prompt renderer free of dynamic inputs and
-# cross-section prompt bytes.
+# Keeps the section-1 system preamble renderer free of dynamic inputs and
+# bytes owned by other prompt surfaces.
 
 set -euo pipefail
 
@@ -23,7 +23,7 @@ else
   fi
 
   if grep -nE 'Tool:|tool_catalog|deferred_tools|skills_catalog|memory_framing|conversation_tail|current user|last assistant' "${preamble_file}"; then
-    fail "system preamble renderer contains bytes owned by prompt sections 2-5 or 7."
+    fail "system preamble renderer contains bytes owned by prompt sections 2-4, native tool declarations, or dynamic conversation."
   fi
 fi
 

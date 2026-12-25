@@ -17,15 +17,15 @@ and templates for the same job.
 
 ## C2. No `std::thread`, no custom thread pool
 
-All concurrency goes through `oran::async::Runtime` (asio + coroutines). Background
+All concurrency goes through `orangutan::async::Runtime` (asio + coroutines). Background
 work that needs the CPU pool uses `co_await async::post(runtime.cpu_executor(), ...)`.
 
 **Why:** the runtime's cancellation, backpressure, and observability stories
 depend on a unified executor. Bypassing it creates an island that none of those
 stories serve.
 
-**Enforcement:** code review covers source includes. `scripts/check-includes.sh`
-rejects `<thread>` in public headers as part of `make ci`.
+**Enforcement:** `scripts/check-includes.sh` rejects `<thread>` in `include/oran/` and
+`src/` as part of `make ci`; code review covers custom thread pools and `apps/`.
 
 ## C3. No exceptions across library boundaries
 
@@ -59,8 +59,9 @@ diagnostics identify only the profile and credential reference.
 **Why:** diagnostics can outlive the request and be visible beyond the credential's
 intended boundary.
 
-**Enforcement:** `scripts/check-secret-logs.sh` checks known secret names in logger
-calls; review and credential-failure tests cover errors and diagnostics.
+**Enforcement:** `scripts/check-secret-logs.sh` checks known secret identifiers in
+`std::print`/`std::println`/`std::format` and `core::Error` context calls across `src/`,
+`include/`, and `apps/`; review and credential-failure tests cover remaining diagnostic paths.
 
 ## C6. Public headers contain no heavy includes
 
@@ -68,8 +69,6 @@ Public headers under `include/oran/<lib>/` must not `#include` any of:
 
 - `<nlohmann/json.hpp>` (use `<nlohmann/json_fwd.hpp>`)
 - `<asio.hpp>` (use `<oran/async/awaitable_fwd.hpp>`)
-- `<spdlog/spdlog.h>` (hide; the logging surface is a library-local detail)
-- `<httplib.h>` (hide; `oran-http` exposes its own boundary types)
 - `<sqlite3.h>` (hide; `oran-storage` owns the handle)
 - `<curl/curl.h>` (hide entirely)
 - `<re2/re2.h>` (hide; expose `RuntimeRegex` opaque type)
@@ -93,28 +92,28 @@ header that cannot avoid a listed include must not be added.
 **Why:** silent conversions are a recurring source of misbehavior; the explicitness
 overhead is small.
 
-**Enforcement:** clang-tidy `google-explicit-constructor`, plus review.
+**Enforcement:** code review (and optional local clang-tidy `google-explicit-constructor`).
 
 ## C8. RAII for everything
 
-No `new`/`delete` outside `unique_ptr::make` / `shared_ptr::make`. No bare `malloc`.
+No `new`/`delete` outside `std::make_unique` / `std::make_shared`. No bare `malloc`.
 Resources (file descriptors, sockets, sqlite handles, libcurl handles, mutexes) live
 in RAII wrappers.
 
 **Why:** exception/coroutine safety; preventing leaks under partial unwinding.
 
-**Enforcement:** clang-tidy `cppcoreguidelines-owning-memory`,
-`cppcoreguidelines-no-malloc`.
+**Enforcement:** code review (and optional local clang-tidy
+`cppcoreguidelines-owning-memory`, `cppcoreguidelines-no-malloc`).
 
 ## C9. clang-tidy / clangd warnings are errors when checked
 
-The project requires clang-tidy findings to be treated as errors. Hosted CI does
-not run clang-tidy automatically; when run locally, any warning fails the check.
-Disabling a check at-site requires a comment with a justification.
+When clang-tidy or clangd analysis is run locally, treat findings as errors. No
+`.clang-tidy` configuration is committed and hosted CI does not run clang-tidy
+automatically; disabling a check at-site requires a comment with a justification.
 
 **Why:** treating warnings as advisory lets them accumulate by the hundreds.
 
-**Enforcement:** review plus local/editor clang-tidy analysis.
+**Enforcement:** code review plus local/editor clang-tidy analysis.
 
 ## C10. External tool effects are permissioned; internal state is scoped
 
@@ -154,9 +153,10 @@ exist with at least one file each.
 **Why:** parity makes "is this covered?" mechanical and prevents deferring
 benchmarks indefinitely.
 
-**Enforcement:** `scripts/check-docs-sync.sh` checks source buckets in `make ci`;
-`scripts/check-lib-parity.sh` checks the target inventory. Review verifies that
-the buckets contain meaningful coverage.
+**Enforcement:** `scripts/check-lib-parity.sh` (run by `make ci`) verifies that every
+`oran-*` library in `src/` and `xmake/targets.lua` has non-empty `tests/<lib>/` and
+`bench/<lib>/` buckets plus matching `oran_test` and `oran_bench` targets in
+`xmake/{tests,bench}.lua`. Review verifies that the buckets contain meaningful coverage.
 
 ## C13. Durable rationale belongs with the contract
 
@@ -178,7 +178,7 @@ when justified.
 
 **Why:** review fidelity drops sharply past these sizes. Plans first, code second.
 
-**Enforcement:** PR-template prompt + CI warning.
+**Enforcement:** code review (no automated PR-size gate is installed).
 
 ## C15. No silent dependencies
 
@@ -190,6 +190,16 @@ rationale, license, compile-cost estimate, and the libraries that depend on it.
 
 **Enforcement:** `scripts/check-docs-sync.sh` checks package names and pinned
 versions against `libraries.md` as part of `make ci`.
+
+## C16. Docs match reality — The Prime Directive
+
+Every change that invalidates a documented public behavior, build/configuration
+contract, interface, or architectural invariant **must update that owning document
+in the same PR**. Internal refactors do not require ceremonial doc churn.
+
+Canonical scope and enforcement live in [`docs-in-sync.md`](docs-in-sync.md).
+
+**Enforcement:** `scripts/check-docs-sync.sh` plus review of the affected contract.
 
 ## C17. Language standard is C++26; modern facilities preferred
 
@@ -259,8 +269,9 @@ Concretely:
 equivalents of `std::expected`, spans, formatting, and reflection.
 
 **Enforcement:** `xmake.lua` pins `c++26`; the shared `oran.build` rule enables
-reflection. Source review enforces the facility choices and the `<iostream>`
-restriction.
+reflection. `scripts/check-includes.sh` rejects `<iostream>` in `include/oran/` and
+`src/` as part of `make ci`; code review enforces the facility choices and `<iostream>`
+restraint in `apps/`.
 
 ## C18. Static analysis is on the menu, not the autopilot
 
@@ -273,13 +284,3 @@ unit tests can miss, while keeping default builds fast.
 
 **Enforcement:** `xmake f --analyze=y && xmake` locally. Suppressions without an
 explaining comment fail review.
-
-## C16. Docs match reality — The Prime Directive
-
-Every change that invalidates a documented public behavior, build/configuration
-contract, interface, or architectural invariant **must update that owning document
-in the same PR**. Internal refactors do not require ceremonial doc churn.
-
-Canonical scope and enforcement live in [`docs-in-sync.md`](docs-in-sync.md).
-
-**Enforcement:** `scripts/check-docs-sync.sh` plus review of the affected contract.

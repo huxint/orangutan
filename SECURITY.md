@@ -4,13 +4,11 @@
 
 Do **not** open a public issue for a suspected vulnerability.
 
-Instead, report it through a private channel:
+Instead, report it privately via [GitHub Private Vulnerability Reporting](https://github.com/huxint/orangutan/security/advisories/new) (under the repository's **Security → Advisories** tab), and include:
 
-- Email the maintainers (replace with project email when the project goes real).
-- Include:
-  - Affected area and impact.
-  - Reproduction steps or proof of concept.
-  - Known mitigations or workarounds.
+- Affected area and impact.
+- Reproduction steps or proof of concept.
+- Known mitigations or workarounds.
 
 We will acknowledge within 2 business days and aim to provide an initial
 assessment within 7 days.

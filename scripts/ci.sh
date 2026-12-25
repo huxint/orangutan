@@ -18,9 +18,9 @@ while IFS= read -r file; do
   bash -n "$file"
 done < <(find "${repo_root}/scripts" -type f -name '*.sh' | sort)
 
-# Optional: shellcheck if available
+# Run shellcheck when installed; warnings fail the check.
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "${repo_root}/scripts/"*.sh || true
+  shellcheck "${repo_root}/scripts/"*.sh
 fi
 
 echo "base CI checks passed"

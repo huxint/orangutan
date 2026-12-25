@@ -6,7 +6,7 @@ The pure-Vulkan native desktop (`orangutan-desktop`) additionally requires syste
 ## Common Commands
 
 ```sh
-# Configure, build default runtime libs + `orangutan` CLI executable, and run all 15 test targets
+# Configure, build default runtime libs + `orangutan` CLI executable, and run all 17 default test targets (15 runtime + 2 desktop)
 xmake f -y -m release
 xmake build -j4
 xmake test -j4
@@ -32,11 +32,14 @@ make ci
 
 | File | Owns |
 | --- | --- |
-| `xmake.lua` | C++26 standard, warnings, `oran-gcc` toolchain and `oran.build` policy. |
+| `xmake.lua` | Project metadata, C++26 standard, warnings, build modes, and root includes. |
+| `xmake/options.lua` | Build-time options (`lto`, `hardened`, `sanitizers`, `analyze`). |
+| `xmake/toolchain.lua` | `oran-gcc` standalone GCC 16.1+ compiler and binutils discovery. |
+| `xmake/build-policy.lua` | Shared `oran.build` rule (`-freflection`, LTO, sanitizers, hardening, `-fanalyzer`). |
 | `xmake/targets.lua` | 15 static `oran-*` library targets. |
 | `xmake/apps.lua` | Default `orangutan` Personal Agent CLI plus opt-in `orangutan-desktop`, `oran-telegram` and `oran-qq-login`. |
 | `xmake/packages.lua` | Pinned third-party dependencies (synced with [libraries.md](rules/libraries.md)). |
-| `xmake/tests.lua`, `xmake/bench.lua`, `xmake/evals.lua` | Catch2 tests, nanobench targets and opt-in evaluations. |
+| `xmake/tests.lua`, `xmake/bench.lua`, `xmake/evals.lua` | 17 Catch2 tests (15 runtime + 2 desktop), 15 nanobench targets, and opt-in evaluations. |
 
 ## Build Options & Compile Hygiene
 
@@ -47,4 +50,4 @@ make ci
 | `hardened` | Off | `_FORTIFY_SOURCE=3`, stack and control-flow protection. |
 | `analyze` | Off | GCC `-fanalyzer` with analyzer warnings promoted to errors. |
 
-Public headers (`include/oran/`) keep heavy third-party definitions (`nlohmann/json`, `asio`, `sqlite3`, `libcurl`, `re2`) private to `.cpp` files and share `include/oran/_pch.hpp`, enforced by `scripts/check-includes.sh`.
+Public headers (`include/oran/`) keep heavy third-party definitions (`nlohmann/json`, `asio`, `sqlite3`, `libcurl`, `re2`) private to `.cpp` files and share `include/oran/_pch.hpp`; `scripts/check-includes.sh` enforces public include hygiene and forbids `<thread>` / `<iostream>` across `include/oran/` and `src/`.

@@ -1,8 +1,8 @@
 # Code Style
 
-This file collects naming, formatting, and idiom rules that aren't critical-rules-bad
-but make the codebase coherent. Most rules have an enforcement hook; the rest are
-review conventions.
+This file collects naming, formatting, and idiom rules that make the codebase
+coherent. Formatting and include/dependency hygiene have automated hooks; the
+remaining naming and idiom rules are review conventions.
 
 ## Naming
 
@@ -17,11 +17,12 @@ review conventions.
 | Enum value                 | `snake_case`          | `ChannelKind::qq`, `Verdict::deny`  |
 | Concept                    | `PascalCase`          | `AwaitableOf`, `MessageLike`        |
 | Template parameter         | `PascalCase`          | `template <typename Sink>`          |
-| File                       | `kebab-case.hpp/cpp`  | `tool-runtime.hpp`, `loop.cpp`      |
+| File                       | `snake_case.hpp/cpp` (or local `kebab-case`) | `agent_session.hpp`, `loop.cpp`, `path-locks.hpp` |
 
 Notes:
 
-- The `_` suffix on private members is mandatory (clang-tidy enforced).
+- The `_` suffix on private members is mandatory (review-enforced; no `.clang-tidy`
+  file is committed).
 - Acronyms in identifiers are lowercased except at PascalCase start: `JsonValue`,
   `to_json`, `HttpClient`, `parse_url`.
 
@@ -30,8 +31,10 @@ Notes:
 - One primary class per file. Helpers live as anonymous-namespace functions in the
   `.cpp` or as `_internal` files.
 - Header / source pair: `foo.hpp` + `foo.cpp`. Internal headers go under
-  `src/<lib>/_impl/foo.hpp` (note the `_impl` directory).
-- Filename matches the primary class name in `kebab-case`.
+  `src/oran-<lib>/_impl/foo.hpp` (note the `_impl` directory).
+- Filename matches the primary class or topic name in `snake_case` (match the local
+  directory convention when editing near existing `kebab-case` files such as
+  `agent-team.hpp` or `path-locks.hpp`).
 
 ## Include Order
 
@@ -93,7 +96,7 @@ and documented in the PR.
 ### Templates And Concepts
 
 - Constrain templates with concepts (`template <AwaitableOf<int> A>`).
-- Avoid SFINAE-style enable_if in 2026; concepts are stable in GCC 16.1.
+- Avoid SFINAE-style `std::enable_if`; concepts are standard in C++26 / GCC 16.1.
 - Concept names describe a shape: `Comparable`, `Awaitable`, `JsonSerializable`.
 
 ### Variants Over Inheritance
@@ -128,9 +131,12 @@ Inheritance with virtual functions remains for true polymorphic *interfaces*
   (dashes, alternate casing) — e.g. `bootstrap::ConfigSource` →
   `"built-in-defaults"` — the helper cannot produce it; keep a
   hand-written switch in the matching `.cpp` and document why.
-- `enum_names.hpp` is a heavy include (pulls `<meta>`). Include it from
-  the enum's own public header or a `.cpp` that consumes the helper —
-  not from unrelated public headers.
+- `enum_names.hpp` pulls `<meta>`. `include/oran/core/error.hpp` includes it and
+  `include/oran/_pch.hpp` precompiles `error.hpp`, amortizing `<meta>` across targets
+  that use the shared PCH. Targets without `_pch.hpp` (such as `apps/desktop-vk/`)
+  pay the full `<meta>` parse cost per TU, so keep `enum_names.hpp` in the enum's
+  own header or a `.cpp` that consumes the helper rather than unrelated public or
+  non-PCH headers.
 
 ```cpp
 // PREFERRED — generic helper at the callsite.
@@ -283,7 +289,7 @@ extends [`critical-rules.md#C17`](critical-rules.md) with concrete pairs.
 | C-era spelling                       | C++ replacement                                 | Notes |
 | ------------------------------------ | ----------------------------------------------- | ----- |
 | `(Foo)x` (C-style cast)              | `static_cast<Foo>(x)` / `reinterpret_cast<Foo*>(p)` / `std::bit_cast<Foo>(bits)` | C-style casts silently combine `static`, `const`, and `reinterpret` semantics; the named cast says which one is meant. |
-| `(void)expr` (discard)               | `static_cast<void>(expr)`                       | Documented preference; clang-tidy's `cppcoreguidelines-pro-type-cstyle-cast` reports the C form. |
+| `(void)expr` (discard)               | `static_cast<void>(expr)`                       | Documented preference; local clang-tidy `cppcoreguidelines-pro-type-cstyle-cast` reports the C form. |
 | `NULL` / bare `0` for pointers       | `nullptr`                                       | Type-safe; participates in overload resolution. |
 | `typedef T U;`                       | `using U = T;`                                  | Template-friendly; reads left-to-right. |
 | bare `enum Foo { ... };`             | `enum class Foo { ... };` + `core::enum_name`   | See "Enums" above. |
@@ -362,4 +368,4 @@ always go through the builders.
 ## See Also
 
 - `docs/rules/critical-rules.md`
-- `.clang-format`, `.clang-tidy` (project root)
+- `.clang-format` (project root)

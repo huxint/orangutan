@@ -27,8 +27,8 @@ end
 
 oran_lib("core", {}, {})
 oran_lib("async", { "oran-core" }, {}, { "asio" })
-oran_lib("http", { "oran-core", "oran-async" }, { "libcurl" }, { "asio" })
-oran_lib("io", { "oran-core", "oran-async" }, {}, { "asio" })
+oran_lib("http", { "oran-core", "oran-async" }, { "libcurl" })
+oran_lib("io", { "oran-core", "oran-async" }, {})
 oran_lib("storage", { "oran-core", "oran-async" }, { "sqlite3" })
 oran_lib("config", { "oran-core" }, { "nlohmann_json", "re2" })
 oran_lib("permission", { "oran-core", "oran-storage", "oran-async" }, { "re2", "libsodium" })
@@ -37,8 +37,8 @@ oran_lib("memory", { "oran-core", "oran-async", "oran-storage" }, { "nlohmann_js
 oran_lib("tool", { "oran-core", "oran-async", "oran-io", "oran-permission", "oran-hook" }, { "nlohmann_json" })
 oran_lib("prompt", { "oran-core" }, {})
 oran_lib("provider", { "oran-core", "oran-async" }, { "nlohmann_json" })
-oran_lib("agent", { "oran-core", "oran-async", "oran-storage", "oran-prompt", "oran-tool", "oran-provider", "oran-hook" }, {})
+oran_lib("agent", { "oran-core", "oran-async", "oran-storage", "oran-permission", "oran-prompt", "oran-tool", "oran-provider", "oran-hook" }, {})
 
 oran_lib("channel", { "oran-core", "oran-async", "oran-permission", "oran-hook" }, { "nlohmann_json" })
 
-oran_lib("bootstrap", { "oran-core", "oran-async", "oran-http", "oran-io", "oran-storage", "oran-config", "oran-permission", "oran-hook", "oran-memory", "oran-tool", "oran-provider", "oran-agent", "oran-channel" }, { "nlohmann_json", "libsodium" })
+oran_lib("bootstrap", { "oran-core", "oran-async", "oran-http", "oran-storage", "oran-config", "oran-permission", "oran-hook", "oran-memory", "oran-tool", "oran-provider", "oran-agent", "oran-channel" }, { "nlohmann_json", "libsodium" })
