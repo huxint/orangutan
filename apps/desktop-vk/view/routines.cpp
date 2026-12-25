@@ -31,16 +31,21 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
       .count();
 }
 
-[[nodiscard]] std::string format_due_label(std::int64_t due_at_ms, bool completed) {
-  if (completed) return "Done";
-  if (due_at_ms <= 0) return "Scheduled";
-  const std::int64_t diff_ms = due_at_ms - current_epoch_ms();
-  if (diff_ms <= 0) return "Overdue";
+[[nodiscard]] std::string format_due_label(std::int64_t due_at_ms, bool completed, std::int64_t now_ms) {
+  if (completed)
+    return "Done";
+  if (due_at_ms <= 0)
+    return "Scheduled";
+  const std::int64_t diff_ms = due_at_ms - now_ms;
+  if (diff_ms <= 0)
+    return "Overdue";
   constexpr std::int64_t kMinMs = 60LL * 1000LL;
   constexpr std::int64_t kHourMs = 60LL * kMinMs;
   constexpr std::int64_t kDayMs = 24LL * kHourMs;
-  if (diff_ms < kHourMs) return std::format("In {}m", std::max<std::int64_t>(1LL, diff_ms / kMinMs));
-  if (diff_ms < kDayMs) return std::format("In {}h", std::max<std::int64_t>(1LL, diff_ms / kHourMs));
+  if (diff_ms < kHourMs)
+    return std::format("In {}m", std::max<std::int64_t>(1LL, diff_ms / kMinMs));
+  if (diff_ms < kDayMs)
+    return std::format("In {}h", std::max<std::int64_t>(1LL, diff_ms / kHourMs));
   return std::format("In {}d", std::max<std::int64_t>(1LL, (diff_ms + kDayMs / 2LL) / kDayMs));
 }
 
@@ -64,7 +69,8 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
   }
   const std::string last_run = format_relative_time_ms(r.last_run_at_ms, now_ms, r.last_run_label);
   if (!last_run.empty()) {
-    if (!out.empty()) out.append(kDotSep);
+    if (!out.empty())
+      out.append(kDotSep);
     out.append(last_run);
   }
   return out;
@@ -72,28 +78,41 @@ constexpr std::uint64_t kReminderTitleEditorId = widget_id("view.routines.remind
 
 [[nodiscard]] IconKind routine_icon(RoutineIconKind kind) noexcept {
   switch (kind) {
-    case RoutineIconKind::git_branch: return IconKind::git_branch;
-    case RoutineIconKind::clock: return IconKind::clock;
-    case RoutineIconKind::calendar: return IconKind::calendar;
-    case RoutineIconKind::sparkles: return IconKind::sparkles;
-    case RoutineIconKind::terminal: return IconKind::terminal;
+    case RoutineIconKind::git_branch:
+      return IconKind::git_branch;
+    case RoutineIconKind::clock:
+      return IconKind::clock;
+    case RoutineIconKind::calendar:
+      return IconKind::calendar;
+    case RoutineIconKind::sparkles:
+      return IconKind::sparkles;
+    case RoutineIconKind::terminal:
+      return IconKind::terminal;
   }
   return IconKind::git_branch;
 }
 
 void draw_pane_sub_header(UiCtx& ctx, Rect bar, std::string_view title, std::string_view count_text, float pad_x) {
   const Theme& th = ctx.theme;
-  const float title_w =
-      draw_text_centered_y(ctx.dl, ctx.atlas, bar.x + pad_x, bar.y, bar.h, title, type::ui, th.text, FontStyle::semibold);
+  const float title_w = draw_text_centered_y(ctx.dl,
+                                             ctx.atlas,
+                                             bar.x + pad_x,
+                                             bar.y,
+                                             bar.h,
+                                             title,
+                                             type::ui,
+                                             th.text,
+                                             FontStyle::semibold);
   if (!count_text.empty()) {
-    draw_text_centered_y(ctx.dl, ctx.atlas,
-                                   bar.x + pad_x + title_w + 8.0F,
-                                   bar.y,
-                                   bar.h,
-                                   count_text,
-                                   type::label,
-                                   th.muted,
-                                   FontStyle::regular);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         bar.x + pad_x + title_w + 8.0F,
+                         bar.y,
+                         bar.h,
+                         count_text,
+                         type::label,
+                         th.muted,
+                         FontStyle::regular);
   }
 }
 
@@ -119,16 +138,14 @@ void render_routines_view(UiCtx& ctx,
                           const AgentSnapshot& snap,
                           Rect area,
                           RoutinesViewState& state,
-                          std::function<void(std::uint64_t)> on_set_focus) {
+                          const std::function<void(std::uint64_t)>& on_set_focus) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
 
   const Theme& th = ctx.theme;
   const std::int64_t now_ms = current_epoch_ms();
-  // Drawn on top of the rounded `theme.surface` sheet provided by the shell.
 
-  // Unified draggable Triggers | Reminders split (default 56/44, double-click to reset).
   const float min_left = std::min(std::max(280.0F, area.w * 0.34F), area.w * 0.48F);
   const float max_left = std::max(min_left, std::min(area.w * 0.72F, area.w - 260.0F));
   float stored_left_w = std::clamp(area.w * std::clamp(state.split_ratio, 0.34F, 0.72F), min_left, max_left);
@@ -148,9 +165,6 @@ void render_routines_view(UiCtx& ctx,
   const Rect left_pane{area.x, area.y, std::max(0.0F, divider_x - area.x), area.h};
   const Rect right_pane{divider_x + 4.0F, area.y, std::max(0.0F, area.x + area.w - (divider_x + 4.0F)), area.h};
 
-  // -------------------------------------------------------------------------
-  // Left Pane (56%): Triggers (fluid margins on narrow windows, centered max 760px on ultrawide)
-  // -------------------------------------------------------------------------
   const ContentColumn left_col =
       smooth_content_column(ctx, widget_id("routines.left.col_x"), left_pane, 760.0F, 14.0F, 28.0F, 10.0F);
   const float left_x = std::round(left_col.x);
@@ -265,7 +279,9 @@ void render_routines_view(UiCtx& ctx,
 
       if (ly + kRowH >= trig_vp.y - 4.0F && ly <= trig_vp.y + trig_vp.h + 4.0F) {
         if (ctx.is_hovered(row)) {
-          ctx.dl.rect(Rect{left_x - 10.0F, row.y + 3.0F, left_w + 20.0F, row.h - 6.0F}, 8.0F, th.hover.with_alpha(0.55F));
+          ctx.dl.rect(Rect{left_x - 10.0F, row.y + 3.0F, left_w + 20.0F, row.h - 6.0F},
+                      8.0F,
+                      th.hover.with_alpha(0.55F));
         }
 
         const Rect icon_well{left_x, row.center_y() - kIconWell * 0.5F, kIconWell, kIconWell};
@@ -278,18 +294,27 @@ void render_routines_view(UiCtx& ctx,
 
         const float tx = icon_well.x + icon_well.w + 14.0F;
         const float text_w = std::max(60.0F, left_w - kIconWell - 14.0F - kRightCtrlW);
-        draw_text_ellipsis(ctx.dl, ctx.atlas,
-                                     tx,
-                                     row.y + 14.0F,
-                                     text_w,
-                                     r.title,
-                                     type::ui,
-                                     r.enabled ? th.text : th.subtext,
-                                     FontStyle::semibold);
+        draw_text_ellipsis(ctx.dl,
+                           ctx.atlas,
+                           tx,
+                           row.y + 14.0F,
+                           text_w,
+                           r.title,
+                           type::ui,
+                           r.enabled ? th.text : th.subtext,
+                           FontStyle::semibold);
 
         const std::string meta = format_routine_meta(r, now_ms);
         if (!meta.empty()) {
-          draw_text_ellipsis(ctx.dl, ctx.atlas, tx, row.y + 36.0F, text_w, meta, type::label, th.muted, FontStyle::regular);
+          draw_text_ellipsis(ctx.dl,
+                             ctx.atlas,
+                             tx,
+                             row.y + 36.0F,
+                             text_w,
+                             meta,
+                             type::label,
+                             th.muted,
+                             FontStyle::regular);
         }
 
         const float switch_cy = row.center_y();
@@ -298,34 +323,50 @@ void render_routines_view(UiCtx& ctx,
         const float switch_cx = trash_x - kCtrlGap - kSwitchHalfW;
         const float play_x = switch_cx - kSwitchHalfW - kCtrlGap - kBtnW;
 
+        const std::uint64_t routine_hash = widget_id(r.id);
         draw_icon_button(
             ctx,
             Rect{play_x, switch_cy - 12.0F, kBtnW, 24.0F},
             IconKind::play,
-            [&intents, id = r.id, title = r.title]() {
-              intents.push(RunRoutineNowIntent{.routine_id = id, .title = title});
+            [&intents, routines = snap.routines, idx = i]() {
+              if (idx < routines.size()) {
+                intents.push(RunRoutineNowIntent{.routine_id = routines[idx].id, .title = routines[idx].title});
+              }
             },
             "Run now in Chat",
             false,
             11.0F,
             7.0F,
-            widget_id("routines.run", i));
+            widget_id("routines.run", routine_hash));
 
-        draw_toggle_row_switch(ctx, switch_cx, switch_cy, r.enabled, [&intents, id = r.id, title = r.title](bool next) {
-          intents.push(ToggleRoutineIntent{.routine_id = id, .enabled = next});
-          intents.push(ShowToastIntent{
-              .text = std::format("{} {}", next ? "Enabled" : "Paused", title),
-          });
-        });
+        draw_toggle_row_switch(ctx,
+                               switch_cx,
+                               switch_cy,
+                               r.enabled,
+                               [&intents, routines = snap.routines, idx = i](bool next) {
+                                 if (idx >= routines.size()) {
+                                   return;
+                                 }
+                                 intents.push(ToggleRoutineIntent{.routine_id = routines[idx].id, .enabled = next});
+                                 intents.push(ShowToastIntent{
+                                     .text = std::format("{} {}", next ? "Enabled" : "Paused", routines[idx].title),
+                                 });
+                               });
 
         draw_icon_button(
             ctx,
             Rect{trash_x, switch_cy - 12.0F, kBtnW, 24.0F},
             IconKind::trash,
-            [&intents, id = r.id]() { intents.push(DeleteRoutineIntent{.routine_id = id}); },
+            [&intents, routines = snap.routines, idx = i]() {
+              if (idx < routines.size()) {
+                intents.push(DeleteRoutineIntent{.routine_id = routines[idx].id});
+              }
+            },
             "Delete",
             false,
-            13.0F);
+            13.0F,
+            7.0F,
+            widget_id("routines.del", routine_hash));
       }
 
       ly += kRowH;
@@ -340,9 +381,6 @@ void render_routines_view(UiCtx& ctx,
   ctx.register_scroll_region(trig_vp, &state.scroll);
   draw_scrollbar(ctx, trig_vp, state.scroll, kRoutinesScrollId);
 
-  // -------------------------------------------------------------------------
-  // Right Pane: Reminders
-  // -------------------------------------------------------------------------
   if (right_pane.w <= 40.0F) {
     draw_vertical_splitter(ctx, split_spec, split_res, true);
     return;
@@ -362,7 +400,6 @@ void render_routines_view(UiCtx& ctx,
                        std::format("{} open", open_reminders),
                        right_hdr_pad);
 
-  // Compact inline quick-add area
   float qy = right_pane.y + kPaneHeaderHeight + 12.0F;
 
   draw_text_box(
@@ -453,28 +490,31 @@ void render_routines_view(UiCtx& ctx,
 
         ctx.add_hit(
             Rect{row.x, row.y, std::max(40.0F, (qa_x + qa_w - 28.0F) - row.x), row.h},
-            [&intents, id = rem.id, next = !rem.completed]() {
-              intents.push(ToggleReminderIntent{.reminder_id = id, .completed = next});
+            [&intents, reminders = snap.reminders, idx = i, next = !rem.completed]() {
+              if (idx < reminders.size()) {
+                intents.push(ToggleReminderIntent{.reminder_id = reminders[idx].id, .completed = next});
+              }
             },
             CursorKind::pointer);
 
         const float text_x = cb_rect.x + cb_rect.w + 10.0F;
         const float text_max_w = std::max(40.0F, (qa_x + qa_w - 30.0F) - text_x);
-        const float drawn_tw = draw_text_ellipsis(ctx.dl, ctx.atlas,
-                                                            text_x,
-                                                            row.y + 9.0F,
-                                                            text_max_w,
-                                                            rem.title,
-                                                            type::ui,
-                                                            rem.completed ? th.muted : th.text,
-                                                            rem.completed ? FontStyle::regular : FontStyle::medium);
+        const float drawn_tw = draw_text_ellipsis(ctx.dl,
+                                                  ctx.atlas,
+                                                  text_x,
+                                                  row.y + 9.0F,
+                                                  text_max_w,
+                                                  rem.title,
+                                                  type::ui,
+                                                  rem.completed ? th.muted : th.text,
+                                                  rem.completed ? FontStyle::regular : FontStyle::medium);
         if (rem.completed) {
           const FontMetrics fm = ctx.atlas.metrics(type::ui, FontStyle::regular);
           const float strike_y = std::round(row.y + 9.0F + fm.ascent - fm.cap_height * 0.42F);
           ctx.dl.divider(text_x, strike_y, std::min(drawn_tw, text_max_w), th.muted, 1.0F);
         }
 
-        const std::string due = format_due_label(rem.due_at_ms, rem.completed);
+        const std::string due = format_due_label(rem.due_at_ms, rem.completed, now_ms);
         const Color due_col = (due == "Overdue") ? th.red : th.muted;
         draw_text(ctx.dl, ctx.atlas, text_x, row.y + 29.0F, due, type::meta, due_col, FontStyle::regular);
 
@@ -482,10 +522,16 @@ void render_routines_view(UiCtx& ctx,
             ctx,
             Rect{qa_x + qa_w - 24.0F, row.center_y() - 12.0F, 24.0F, 24.0F},
             IconKind::trash,
-            [&intents, id = rem.id]() { intents.push(DeleteReminderIntent{.reminder_id = id}); },
+            [&intents, reminders = snap.reminders, idx = i]() {
+              if (idx < reminders.size()) {
+                intents.push(DeleteReminderIntent{.reminder_id = reminders[idx].id});
+              }
+            },
             "Delete",
             false,
-            13.0F);
+            13.0F,
+            7.0F,
+            widget_id("reminders.del", widget_id(rem.id)));
       }
 
       ry += kRemRowH;

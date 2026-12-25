@@ -20,14 +20,13 @@ inline constexpr std::uint64_t kAgentsHandbookEditorId = widget_id("view.agents.
 struct AgentsViewState {
   ScrollState scroll{};
   ScrollState list_scroll{};
-  CompanionId selected_agent{CompanionId::oran};
   std::string selected_specialist_name{};  ///< Empty = Lead Personal Agent selected; non-empty = dynamic specialist.
   float left_width{248.0F};
   std::optional<CompanionId> editing_agent{};
   TextEditor name_editor{true};
   TextEditor handbook_editor{false};
   MascotAppearance editing_appearance{MascotAppearance::lead_default()};
-  int editing_model_idx{0};
+  std::string editing_model{};
   ReasoningEffort editing_effort{ReasoningEffort::high};
   std::array<float, kMascotShapeCount> pet_bounces{};
 };
@@ -38,11 +37,11 @@ void render_agents_view(UiCtx& ctx,
                         const AgentSnapshot& snap,
                         Rect area,
                         AgentsViewState& state,
-                        std::function<void(CompanionId)> on_open_agent_dm,
-                        std::function<void(std::uint64_t)> on_set_focus,
-                        std::function<void()> on_open_model_defaults = {},
-                        std::function<void(const std::string&)> on_open_thread = {},
-                        std::function<void(const std::string&)> on_open_conversation = {});
+                        const std::function<void(CompanionId)>& on_open_agent_dm,
+                        const std::function<void(std::uint64_t)>& on_set_focus,
+                        const std::function<void()>& on_open_model_defaults = {},
+                        const std::function<void(const std::string&)>& on_open_thread = {},
+                        const std::function<void(const std::string&)>& on_open_conversation = {});
 
 /// Return the active TextEditor matching focus_id in the Agents view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(AgentsViewState& state, std::uint64_t focus_id);

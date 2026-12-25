@@ -42,8 +42,8 @@ void render_memory_view(UiCtx& ctx,
                         Rect area,
                         MemoryViewState& state,
                         md::MarkdownCache& md_cache,
-                        std::function<void(std::uint64_t)> on_set_focus,
-                        std::function<void(std::string_view)> on_prefill_prompt = {});
+                        const std::function<void(std::uint64_t)>& on_set_focus,
+                        const std::function<void(std::string_view)>& on_prefill_prompt = {});
 
 /// Return the active TextEditor matching focus_id in the Memory view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(MemoryViewState& state, std::uint64_t focus_id);

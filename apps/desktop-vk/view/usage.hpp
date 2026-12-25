@@ -23,6 +23,6 @@ void render_usage_view(UiCtx& ctx,
                        const AgentSnapshot& snap,
                        Rect area,
                        UsageViewState& state,
-                       std::function<void(CompanionId)> on_open_agent);
+                       const std::function<void(CompanionId)>& on_open_agent);
 
 }  // namespace orangutan::vkui

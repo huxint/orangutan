@@ -22,9 +22,9 @@ struct TasksViewState {
   std::string selected_thread_id{};
   bool creating_task{false};
   TextEditor new_task_title{true};
-  CompanionId new_task_assignee{CompanionId::scout};
   float split_ratio{0.38F};
   std::unordered_map<std::string, bool> trace_expanded{};
+  std::uint64_t last_pruned_revision{0U};
   md::DocInteractionState detail_md_state{};
 
   /// Return the active Markdown table filter TextEditor matching focus_id, or nullptr.
@@ -40,9 +40,9 @@ void render_tasks_view(UiCtx& ctx,
                        Rect area,
                        TasksViewState& state,
                        md::MarkdownCache& md_cache,
-                       std::function<void(const std::string&)> on_open_conversation,
-                       std::function<void(std::uint64_t)> on_set_focus,
-                       std::function<void(std::string_view)> on_prefill_prompt = {});
+                       const std::function<void(const std::string&)>& on_open_conversation,
+                       const std::function<void(std::uint64_t)>& on_set_focus,
+                       const std::function<void(std::string_view)>& on_prefill_prompt = {});
 
 /// Return the active TextEditor matching focus_id in the Tasks view, or nullptr if none matches.
 [[nodiscard]] TextEditor* active_editor(TasksViewState& state, std::uint64_t focus_id);

@@ -1,5 +1,4 @@
 #include "view/usage.hpp"
-#include "view/draw.hpp"
 
 #include <algorithm>
 #include <array>
@@ -7,12 +6,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <numeric>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "view/draw.hpp"
 
 namespace orangutan::vkui {
 namespace {
@@ -91,7 +93,7 @@ constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
       (dot == std::string::npos) ? std::string_view{raw} : std::string_view{raw}.substr(0U, dot);
   std::string out = "$" + add_thousands_commas(int_part);
   if (dot != std::string::npos) {
-    out.append(raw.substr(dot));
+    out.append(std::string_view{raw}.substr(dot));
   }
   return out;
 }
@@ -178,14 +180,16 @@ constexpr std::uint64_t kUsageScrollId = widget_id("view.usage.scroll");
 }
 
 struct LegendEntry {
-  std::string label;
+  std::string_view label;
   Color color;
   bool hatched{false};
   float width{0.0F};
 };
 
-[[nodiscard]] std::vector<LegendEntry>
-build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsageSummary* const> agents) {
+[[nodiscard]] std::vector<LegendEntry> build_legend_entries(FontAtlas& atlas,
+                                                            const Theme& th,
+                                                            std::span<const AgentUsageSummary* const> agents,
+                                                            std::string& others_storage) {
   std::vector<LegendEntry> items;
   items.reserve(kMaxLegendAgents + 2U);
 
@@ -201,10 +205,10 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
     });
   }
   if (agents.size() > kMaxLegendAgents) {
-    std::string others = std::format("{} others", agents.size() - kMaxLegendAgents);
-    const float tw = atlas.measure_text(others, type::label, FontStyle::regular);
+    others_storage = std::format("{} others", agents.size() - kMaxLegendAgents);
+    const float tw = atlas.measure_text(others_storage, type::label, FontStyle::regular);
     items.push_back(LegendEntry{
-        .label = std::move(others),
+        .label = others_storage,
         .color = th.chart_colors[7],
         .hatched = false,
         .width = 8.0F + 6.0F + tw,
@@ -214,7 +218,7 @@ build_legend_entries(FontAtlas& atlas, const Theme& th, std::span<const AgentUsa
   constexpr std::string_view kHatchedLabel = "Coding threads";
   const float htw = atlas.measure_text(kHatchedLabel, type::label, FontStyle::regular);
   items.push_back(LegendEntry{
-      .label = std::string{kHatchedLabel},
+      .label = kHatchedLabel,
       .color = th.muted.with_alpha(0.75F),
       .hatched = true,
       .width = 8.0F + 6.0F + htw,
@@ -265,7 +269,7 @@ void draw_bucket_popover(UiCtx& ctx,
   const Theme& th = ctx.theme;
 
   struct ContribRow {
-    std::string name;
+    std::string_view name;
     Color color;
     double value{0.0};
     double hatched{0.0};
@@ -282,7 +286,7 @@ void draw_bucket_popover(UiCtx& ctx,
       continue;
     }
     rows.push_back(ContribRow{
-        .name = std::string{companion_profile(seg.companion_id).name},
+        .name = companion_profile(seg.companion_id).name,
         .color = th.chart_colors[seg.color_index % th.chart_colors.size()],
         .value = val,
         .hatched = hval,
@@ -323,28 +327,38 @@ void draw_bucket_popover(UiCtx& ctx,
   const float total_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
 
   float y = box.y + kPadY;
-  draw_text_centered_y(ctx.dl, ctx.atlas,
-                                 box.x + kPadX,
-                                 y,
-                                 kHeaderH,
-                                 bucket.label,
-                                 type::label,
-                                 th.text,
-                                 FontStyle::semibold,
-                                 std::max(10.0F, kPopW - kPadX * 2.0F - total_w - 8.0F),
-                                 true);
-  draw_text_centered_y(ctx.dl, ctx.atlas,
-                                 box.x + kPopW - kPadX - total_w,
-                                 y,
-                                 kHeaderH,
-                                 total_str,
-                                 type::ui,
-                                 th.accent,
-                                 FontStyle::semibold);
+  draw_text_centered_y(ctx.dl,
+                       ctx.atlas,
+                       box.x + kPadX,
+                       y,
+                       kHeaderH,
+                       bucket.label,
+                       type::label,
+                       th.text,
+                       FontStyle::semibold,
+                       std::max(10.0F, kPopW - kPadX * 2.0F - total_w - 8.0F),
+                       true);
+  draw_text_centered_y(ctx.dl,
+                       ctx.atlas,
+                       box.x + kPopW - kPadX - total_w,
+                       y,
+                       kHeaderH,
+                       total_str,
+                       type::ui,
+                       th.accent,
+                       FontStyle::semibold);
   y += kHeaderH + 8.0F;
 
   if (shown_rows == 0U) {
-    draw_text_centered_y(ctx.dl, ctx.atlas, box.x + kPadX, y, 20.0F, "No activity", type::label, th.muted, FontStyle::regular);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         box.x + kPadX,
+                         y,
+                         20.0F,
+                         "No activity",
+                         type::label,
+                         th.muted,
+                         FontStyle::regular);
   } else {
     for (std::size_t i = 0U; i < shown_rows; ++i) {
       const auto& row = rows[i];
@@ -353,24 +367,26 @@ void draw_bucket_popover(UiCtx& ctx,
       const float vw = ctx.atlas.measure_text(val_str, type::label, FontStyle::medium);
 
       ctx.dl.rect(Rect{box.x + kPadX, y + (kRowH - 8.0F) * 0.5F, 8.0F, 8.0F}, 2.5F, row.color);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     box.x + kPadX + 14.0F,
-                                     y,
-                                     kRowH,
-                                     row.name,
-                                     type::label,
-                                     th.subtext,
-                                     FontStyle::medium,
-                                     std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
-                                     true);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     box.x + kPopW - kPadX - vw,
-                                     y,
-                                     kRowH,
-                                     val_str,
-                                     type::label,
-                                     th.text,
-                                     FontStyle::medium);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           box.x + kPadX + 14.0F,
+                           y,
+                           kRowH,
+                           row.name,
+                           type::label,
+                           th.subtext,
+                           FontStyle::medium,
+                           std::max(10.0F, kPopW - kPadX * 2.0F - 18.0F - vw),
+                           true);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           box.x + kPopW - kPadX - vw,
+                           y,
+                           kRowH,
+                           val_str,
+                           type::label,
+                           th.text,
+                           FontStyle::medium);
       y += kRowH;
     }
 
@@ -384,22 +400,24 @@ void draw_bucket_popover(UiCtx& ctx,
                           th.muted.with_alpha(0.75F),
                           th.chart_hatch_stripe,
                           3.5F);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     box.x + kPadX + 14.0F,
-                                     y,
-                                     16.0F,
-                                     "Coding threads",
-                                     type::meta,
-                                     th.muted,
-                                     FontStyle::regular);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     box.x + kPopW - kPadX - hw,
-                                     y,
-                                     16.0F,
-                                     hatch_str,
-                                     type::meta,
-                                     th.subtext,
-                                     FontStyle::medium);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           box.x + kPadX + 14.0F,
+                           y,
+                           16.0F,
+                           "Coding threads",
+                           type::meta,
+                           th.muted,
+                           FontStyle::regular);
+      draw_text_centered_y(ctx.dl,
+                           ctx.atlas,
+                           box.x + kPopW - kPadX - hw,
+                           y,
+                           16.0F,
+                           hatch_str,
+                           type::meta,
+                           th.subtext,
+                           FontStyle::medium);
     }
   }
 
@@ -413,7 +431,7 @@ void render_usage_view(UiCtx& ctx,
                        const AgentSnapshot& snap,
                        Rect area,
                        UsageViewState& state,
-                       std::function<void(CompanionId)> on_open_agent) {
+                       const std::function<void(CompanionId)>& on_open_agent) {
   if (area.w <= 40.0F || area.h <= 40.0F) {
     return;
   }
@@ -422,7 +440,6 @@ void render_usage_view(UiCtx& ctx,
   const bool is_cost = (state.metric == UsageMetric::cost);
   const UsageRangeSeries& series = snap.usage.series(state.range);
 
-  // Drawn inside the Agents → Usage hub sheet. Compact 42px filter strip aligned with the analytics column.
   const float min_pad = area.w >= 680.0F ? 24.0F : 14.0F;
   const float pad_x = std::clamp((area.w - kMaxContentWidth) * 0.5F, min_pad, 160.0F);
   const float content_w = std::min(kMaxContentWidth, std::max(260.0F, std::round(area.w - pad_x * 2.0F)));
@@ -469,7 +486,6 @@ void render_usage_view(UiCtx& ctx,
         type::label);
   }
 
-  // Right-aligned compact tabular summary (521.0M · $2,649) + Refresh button
   const float controls_right = metric_x + metric_w;
   const float summary_avail = refresh_x - controls_right - 20.0F;
   if (summary_avail > 92.0F) {
@@ -477,16 +493,17 @@ void render_usage_view(UiCtx& ctx,
                                             format_tokens_row(series.grand_total_tokens),
                                             format_cost_summary(series.grand_total_cost_usd));
     const float sw = std::min(ctx.atlas.measure_text(summary, type::label, FontStyle::medium), summary_avail);
-    draw_text_centered_y(ctx.dl, ctx.atlas,
-                                   refresh_x - 12.0F - sw,
-                                   header_rect.y,
-                                   header_rect.h,
-                                   summary,
-                                   type::label,
-                                   th.subtext,
-                                   FontStyle::medium,
-                                   summary_avail,
-                                   true);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         refresh_x - 12.0F - sw,
+                         header_rect.y,
+                         header_rect.h,
+                         summary,
+                         type::label,
+                         th.subtext,
+                         FontStyle::medium,
+                         summary_avail,
+                         true);
   }
 
   if (compact_refresh) {
@@ -511,7 +528,6 @@ void render_usage_view(UiCtx& ctx,
         IconKind::refresh);
   }
 
-  // Scrollable Analytics Canvas
   const Rect viewport{area.x, area.y + kFilterBarH, area.w, std::max(0.0F, area.h - kFilterBarH)};
   if (viewport.h <= 8.0F) {
     return;
@@ -519,30 +535,27 @@ void render_usage_view(UiCtx& ctx,
 
   state.scroll.step(ctx.dt_sec);
 
-  // Sort agents strictly by active metric (descending by cost in Cost mode, tokens in Tokens mode).
   std::vector<const AgentUsageSummary*> sorted_agents;
   sorted_agents.reserve(series.agents.size());
   for (const auto& agent : series.agents) {
     sorted_agents.push_back(&agent);
   }
-  if (is_cost) {
-    std::ranges::sort(sorted_agents, [](const AgentUsageSummary* a, const AgentUsageSummary* b) {
+  std::ranges::sort(sorted_agents, [is_cost](const AgentUsageSummary* a, const AgentUsageSummary* b) {
+    if (is_cost) {
       if (a->total_cost_usd != b->total_cost_usd) {
         return a->total_cost_usd > b->total_cost_usd;
       }
       return a->total_tokens > b->total_tokens;
-    });
-  } else {
-    std::ranges::sort(sorted_agents, [](const AgentUsageSummary* a, const AgentUsageSummary* b) {
-      if (a->total_tokens != b->total_tokens) {
-        return a->total_tokens > b->total_tokens;
-      }
-      return a->total_cost_usd > b->total_cost_usd;
-    });
-  }
+    }
+    if (a->total_tokens != b->total_tokens) {
+      return a->total_tokens > b->total_tokens;
+    }
+    return a->total_cost_usd > b->total_cost_usd;
+  });
 
   // Global companion stacking order (largest aggregate agent at bottom of each bar).
-  std::array<std::size_t, 6> stack_rank{0U, 1U, 2U, 3U, 4U, 5U};
+  std::array<std::size_t, kMascotShapeCount> stack_rank{};
+  std::ranges::iota(stack_rank, std::size_t{0U});
   for (std::size_t i = 0U; i < sorted_agents.size(); ++i) {
     const auto idx = static_cast<std::size_t>(sorted_agents[i]->companion_id);
     if (idx < stack_rank.size()) {
@@ -550,7 +563,8 @@ void render_usage_view(UiCtx& ctx,
     }
   }
 
-  const std::vector<LegendEntry> legend_items = build_legend_entries(ctx.atlas, th, sorted_agents);
+  std::string legend_others;
+  const std::vector<LegendEntry> legend_items = build_legend_entries(ctx.atlas, th, sorted_agents, legend_others);
   const float inner_w = std::max(120.0F, content_w - kCardPadX * 2.0F);
   const float legend_h = measure_legend_height(legend_items, inner_w);
 
@@ -561,7 +575,6 @@ void render_usage_view(UiCtx& ctx,
   float cursor_y = viewport.y + 20.0F - state.scroll.scroll_y;
   const float start_y = cursor_y;
 
-  // Section 1: "All agents" Stacked Vertical Bar Chart
   constexpr float kCardTitleH = 22.0F;
   constexpr float kXAxisH = 22.0F;
   const float chart_card_h =
@@ -578,7 +591,6 @@ void render_usage_view(UiCtx& ctx,
   const double raw_max = is_cost ? series.max_bucket_cost_usd : static_cast<double>(series.max_bucket_tokens);
   const double axis_max = nice_axis_ceiling(raw_max, is_cost);
 
-  // Y-axis ticks & dashed horizontal gridlines (0%, 25%, 50%, 75%, 100%).
   for (int t = 0; t <= 4; ++t) {
     const float frac = static_cast<float>(t) * 0.25F;
     const float gy = std::round(plot_rect.y + plot_rect.h * (1.0F - frac));
@@ -591,27 +603,28 @@ void render_usage_view(UiCtx& ctx,
     const double tick_val = axis_max * static_cast<double>(frac);
     const std::string lbl = is_cost ? format_cost_axis(tick_val) : format_tokens_compact(tick_val, true);
     const float lw = ctx.atlas.measure_text(lbl, type::meta, FontStyle::regular);
-    draw_text_centered_y(ctx.dl, ctx.atlas,
-                                   plot_rect.x - 10.0F - lw,
-                                   gy - 8.0F,
-                                   16.0F,
-                                   lbl,
-                                   type::meta,
-                                   th.muted,
-                                   FontStyle::regular);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         plot_rect.x - 10.0F - lw,
+                         gy - 8.0F,
+                         16.0F,
+                         lbl,
+                         type::meta,
+                         th.muted,
+                         FontStyle::regular);
   }
 
-  // Stacked bars
   const std::size_t bucket_count = series.buckets.size();
   if (bucket_count == 0U || raw_max <= 0.0) {
-    draw_text_centered_y(ctx.dl, ctx.atlas,
-                                   plot_rect.x + 12.0F,
-                                   plot_rect.y,
-                                   plot_rect.h,
-                                   "No usage",
-                                   type::ui,
-                                   th.muted,
-                                   FontStyle::regular);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         plot_rect.x + 12.0F,
+                         plot_rect.y,
+                         plot_rect.h,
+                         "No usage",
+                         type::ui,
+                         th.muted,
+                         FontStyle::regular);
   } else {
     const float slot_w = plot_rect.w / static_cast<float>(bucket_count);
     const float bar_gap = slot_w >= 10.0F ? 2.5F : (slot_w >= 4.5F ? 1.2F : 0.6F);
@@ -620,7 +633,15 @@ void render_usage_view(UiCtx& ctx,
     const float baseline_y = plot_rect.y + plot_rect.h;
 
     std::vector<const AgentBucketUsage*> ordered;
-    ordered.reserve(6U);
+    ordered.reserve(kMascotShapeCount);
+
+    struct DrawSeg {
+      float h{0.0F};
+      Color col{};
+      bool hatched{false};
+    };
+    std::vector<DrawSeg> draw_segs;
+    draw_segs.reserve(kMascotShapeCount * 2U);
 
     for (std::size_t i = 0U; i < bucket_count; ++i) {
       const UsageBucket& bucket = series.buckets[i];
@@ -653,13 +674,7 @@ void render_usage_view(UiCtx& ctx,
         return ra < rb;
       });
 
-      struct DrawSeg {
-        float h{0.0F};
-        Color col{};
-        bool hatched{false};
-      };
-      std::vector<DrawSeg> draw_segs;
-      draw_segs.reserve(ordered.size() * 2U);
+      draw_segs.clear();
 
       for (const AgentBucketUsage* seg : ordered) {
         const double solid_v = is_cost ? seg->cost_usd : static_cast<double>(seg->tokens);
@@ -700,7 +715,6 @@ void render_usage_view(UiCtx& ctx,
       }
     }
 
-    // X-axis date ticks (collision-free spacing).
     float last_tick_right_x = plot_rect.x - 100.0F;
     const float tick_y = plot_rect.y + plot_rect.h + 5.0F;
     for (std::size_t i = 0U; i < bucket_count; ++i) {
@@ -720,7 +734,6 @@ void render_usage_view(UiCtx& ctx,
     }
   }
 
-  // Wrapping legend row
   float lx = cx;
   float ly = plot_rect.y + plot_rect.h + kXAxisH + 10.0F;
   constexpr float kLegendGapX = 16.0F;
@@ -736,13 +749,20 @@ void render_usage_view(UiCtx& ctx,
     } else {
       ctx.dl.rect(swatch, 2.2F, item.color);
     }
-    draw_text_centered_y(ctx.dl, ctx.atlas, lx + 14.0F, ly, kLegendRowH, item.label, type::label, th.subtext, FontStyle::regular);
+    draw_text_centered_y(ctx.dl,
+                         ctx.atlas,
+                         lx + 14.0F,
+                         ly,
+                         kLegendRowH,
+                         item.label,
+                         type::label,
+                         th.subtext,
+                         FontStyle::regular);
     lx += item.width + kLegendGapX;
   }
 
   cursor_y += chart_card_h + 16.0F;
 
-  // Section 2: "By agent" Shared-Scale Sparkline Rows
   const float rows_h = series.agents.empty() ? 48.0F : static_cast<float>(series.agents.size()) * kAgentRowHeight;
   const float agents_card_h = kCardPadY + kCardTitleH + 10.0F + rows_h + kCardPadY;
   const Rect agents_card{content_x, cursor_y, content_w, agents_card_h};
@@ -760,90 +780,99 @@ void render_usage_view(UiCtx& ctx,
     const float spark_x = cx + left_col_w + 12.0F;
     const float spark_w = std::max(40.0F, inner_w - left_col_w - right_col_w - 24.0F);
 
-    for (std::size_t r = 0U; r < sorted_agents.size(); ++r) {
-      const AgentUsageSummary& row = *sorted_agents[r];
-      const Rect row_rect{cx - 8.0F, ay + 2.0F, inner_w + 16.0F, kAgentRowHeight - 4.0F};
-      const bool row_hovered = ctx.is_hovered(row_rect);
-      const std::uint64_t row_id = widget_id("usage.agent.row", static_cast<std::uint64_t>(row.companion_id));
-      const float row_hov = ctx.smooth(row_id, row_hovered ? 1.0F : 0.0F, 18.0F);
-      if (row_hov > 0.005F) {
-        ctx.dl.rect(row_rect, 7.0F, th.hover.with_alpha(0.75F * row_hov));
-      }
-
-      // Left: 20px mini 2D mascot + medium agent name
-      draw_avatar_companion(ctx, cx + 12.0F, row_rect.center_y(), 20.0F, row.companion_id, CompanionMood::idle, false);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     cx + 30.0F,
-                                     row_rect.y,
-                                     row_rect.h,
-                                     row.agent_name,
-                                     type::ui,
-                                     lerp_color(th.text, th.accent, row_hov),
-                                     FontStyle::medium,
-                                     std::max(24.0F, left_col_w - 32.0F),
-                                     true);
-
-      // Middle: shared-scale vertical-bar sparkline with whisper floor baseline
-      const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
-      constexpr float kSparkH = 22.0F;
-      const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
-      ctx.dl.divider(spark_x, spark_bottom, spark_w, th.line_soft, 1.0F);
-
-      if (!spark.empty()) {
-        const Color bar_col = th.chart_colors[row.color_index % th.chart_colors.size()];
-        const float sw = spark_w / static_cast<float>(spark.size());
-        const float gap = sw >= 6.0F ? 1.5F : 0.8F;
-        const float bw = std::max(1.2F, sw - gap);
-        const float inset = (sw - bw) * 0.5F;
-        for (std::size_t b = 0U; b < spark.size(); ++b) {
-          // Sub-2px buckets are omitted so near-zero activity reads as whitespace instead of a dashed baseline.
-          const float bh = std::clamp(spark[b], 0.0F, 1.0F) * kSparkH;
-          if (bh < 2.0F) {
-            continue;
-          }
-          const float bx = spark_x + static_cast<float>(b) * sw + inset;
-          ctx.dl.rect(Rect{bx, spark_bottom - bh, bw, bh}, std::min(1.2F, bw * 0.4F), bar_col);
+    for (const AgentUsageSummary* row_ptr : sorted_agents) {
+      if (ay + kAgentRowHeight >= viewport.y - 4.0F && ay <= viewport.y + viewport.h + 4.0F) {
+        const AgentUsageSummary& row = *row_ptr;
+        const Rect row_rect{cx - 8.0F, ay + 2.0F, inner_w + 16.0F, kAgentRowHeight - 4.0F};
+        const bool row_hovered = ctx.is_hovered(row_rect);
+        const std::uint64_t row_id = widget_id("usage.agent.row", static_cast<std::uint64_t>(row.companion_id));
+        const float row_hov = ctx.smooth(row_id, row_hovered ? 1.0F : 0.0F, 18.0F);
+        if (row_hov > 0.005F) {
+          ctx.dl.rect(row_rect, 7.0F, th.hover.with_alpha(0.75F * row_hov));
         }
-      }
 
-      // Right: formatted volume/cost + share percentage
-      const std::string total_str = is_cost ? format_cost_row(row.total_cost_usd) : format_tokens_row(row.total_tokens);
-      const double pct =
-          is_cost
-              ? (series.grand_total_cost_usd > 0.0 ? (100.0 * row.total_cost_usd / series.grand_total_cost_usd) : 0.0)
-              : row.share_pct;
-      const std::string pct_str = format_share_pct(pct);
+        draw_avatar_companion(ctx,
+                              cx + 12.0F,
+                              row_rect.center_y(),
+                              20.0F,
+                              row.companion_id,
+                              CompanionMood::idle,
+                              false);
+        draw_text_centered_y(ctx.dl,
+                             ctx.atlas,
+                             cx + 30.0F,
+                             row_rect.y,
+                             row_rect.h,
+                             row.agent_name,
+                             type::ui,
+                             lerp_color(th.text, th.accent, row_hov),
+                             FontStyle::medium,
+                             std::max(24.0F, left_col_w - 32.0F),
+                             true);
 
-      const float pct_w = ctx.atlas.measure_text(pct_str, type::label, FontStyle::regular);
-      const float tot_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
-      const float right_edge = cx + inner_w;
-      constexpr float kPctColW = 44.0F;
+        const auto& spark = is_cost ? row.cost_sparkline : row.sparkline;
+        constexpr float kSparkH = 22.0F;
+        const float spark_bottom = row_rect.center_y() + kSparkH * 0.5F - 3.0F;
+        ctx.dl.divider(spark_x, spark_bottom, spark_w, th.line_soft, 1.0F);
 
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     right_edge - pct_w,
-                                     row_rect.y,
-                                     row_rect.h,
-                                     pct_str,
-                                     type::label,
-                                     th.muted,
-                                     FontStyle::regular);
-      draw_text_centered_y(ctx.dl, ctx.atlas,
-                                     right_edge - kPctColW - tot_w,
-                                     row_rect.y,
-                                     row_rect.h,
-                                     total_str,
-                                     type::ui,
-                                     th.text,
-                                     FontStyle::semibold);
-
-      ctx.add_hit(
-          row_rect,
-          [cb = on_open_agent, cid = row.companion_id]() {
-            if (cb) {
-              cb(cid);
+        if (!spark.empty()) {
+          const Color bar_col = th.chart_colors[row.color_index % th.chart_colors.size()];
+          const float sw = spark_w / static_cast<float>(spark.size());
+          const float gap = sw >= 6.0F ? 1.5F : 0.8F;
+          const float bw = std::max(1.2F, sw - gap);
+          const float inset = (sw - bw) * 0.5F;
+          for (std::size_t b = 0U; b < spark.size(); ++b) {
+            // Sub-2px buckets are omitted so near-zero activity reads as whitespace instead of a dashed baseline.
+            const float bh = std::clamp(spark[b], 0.0F, 1.0F) * kSparkH;
+            if (bh < 2.0F) {
+              continue;
             }
-          },
-          CursorKind::pointer);
+            const float bx = spark_x + static_cast<float>(b) * sw + inset;
+            ctx.dl.rect(Rect{bx, spark_bottom - bh, bw, bh}, std::min(1.2F, bw * 0.4F), bar_col);
+          }
+        }
+
+        const std::string total_str =
+            is_cost ? format_cost_row(row.total_cost_usd) : format_tokens_row(row.total_tokens);
+        const double pct =
+            is_cost
+                ? (series.grand_total_cost_usd > 0.0 ? (100.0 * row.total_cost_usd / series.grand_total_cost_usd) : 0.0)
+                : row.share_pct;
+        const std::string pct_str = format_share_pct(pct);
+
+        const float pct_w = ctx.atlas.measure_text(pct_str, type::label, FontStyle::regular);
+        const float tot_w = ctx.atlas.measure_text(total_str, type::ui, FontStyle::semibold);
+        const float right_edge = cx + inner_w;
+        constexpr float kPctColW = 44.0F;
+
+        draw_text_centered_y(ctx.dl,
+                             ctx.atlas,
+                             right_edge - pct_w,
+                             row_rect.y,
+                             row_rect.h,
+                             pct_str,
+                             type::label,
+                             th.muted,
+                             FontStyle::regular);
+        draw_text_centered_y(ctx.dl,
+                             ctx.atlas,
+                             right_edge - kPctColW - tot_w,
+                             row_rect.y,
+                             row_rect.h,
+                             total_str,
+                             type::ui,
+                             th.text,
+                             FontStyle::semibold);
+
+        ctx.add_hit(
+            row_rect,
+            [cb = on_open_agent, cid = row.companion_id]() {
+              if (cb) {
+                cb(cid);
+              }
+            },
+            CursorKind::pointer);
+      }
 
       ay += kAgentRowHeight;
     }
