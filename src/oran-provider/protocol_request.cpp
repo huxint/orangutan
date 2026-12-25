@@ -16,10 +16,12 @@
 #include <oran/core/message.hpp>
 #include <oran/core/tool_def.hpp>
 
+#include "_impl/protocol_json.hpp"
+
 namespace orangutan::provider {
 namespace {
 
-using json = ::nlohmann::ordered_json;
+using json = detail::Json;
 using orangutan::core::Error;
 
 [[nodiscard]] bool use_prompt_cache(const Request& request, const ModelTarget& target) noexcept {
@@ -29,21 +31,17 @@ using orangutan::core::Error;
          ((request.system_prompt.has_value() && !request.system_prompt->empty()) || !request.tools.empty());
 }
 
-[[nodiscard]] std::string protocol_name(ProtocolKind protocol) {
-  return std::string{core::enum_name(protocol)};
-}
-
 [[nodiscard]] Error protocol_error(std::string message, const ModelTarget& target) {
   return Error::config(std::move(message))
       .with("profile", target.profile)
       .with("model", target.model)
-      .with("protocol", protocol_name(target.protocol));
+      .with("protocol", detail::protocol_name(target));
 }
 
 [[nodiscard]] Error parse_error(std::string message, std::string field, const ModelTarget& target) {
   return Error::parsing(std::move(message))
       .with("field", std::move(field))
-      .with("protocol", protocol_name(target.protocol));
+      .with("protocol", detail::protocol_name(target));
 }
 
 [[nodiscard]] core::Result<json>
@@ -85,6 +83,31 @@ parse_object_document(std::string_view text, std::string field, const ModelTarge
     return std::unexpected(std::move(input).error().with("tool", tool.name).with("tool_use_id", tool.id));
   }
   return input;
+}
+
+[[nodiscard]] core::Result<std::string_view>
+validate_tool_input_object_string(const core::ToolUseContent& tool, const ModelTarget& target) {
+  const auto text = std::string_view{tool.input_json};
+  if (!json::accept(text.begin(), text.end())) {
+    auto parsed = tool_input_json(tool, target);
+    if (!parsed) {
+      return std::unexpected(std::move(parsed).error());
+    }
+    return std::unexpected(parse_error("provider protocol field is not valid JSON", "tool.input_json", target)
+                               .with("tool", tool.name)
+                               .with("tool_use_id", tool.id));
+  }
+  auto trimmed = text;
+  while (!trimmed.empty() &&
+         (trimmed.front() == ' ' || trimmed.front() == '\t' || trimmed.front() == '\r' || trimmed.front() == '\n')) {
+    trimmed.remove_prefix(1);
+  }
+  if (trimmed.empty() || trimmed.front() != '{') {
+    return std::unexpected(parse_error("provider protocol field must be a JSON object", "tool.input_json", target)
+                               .with("tool", tool.name)
+                               .with("tool_use_id", tool.id));
+  }
+  return text;
 }
 
 [[nodiscard]] const std::string& tool_result_text(const core::ToolResultContent& result) {
@@ -335,11 +358,11 @@ openai_input_item(const core::Content& content, core::Role role, const ModelTarg
                 {"summary", json::array({json{{"type", "summary_text"}, {"text", thinking->thinking}}})}};
   }
   if (const auto* tool = std::get_if<core::ToolUseContent>(&content); tool != nullptr) {
-    auto input = tool_input_json(*tool, target);
-    if (!input) {
-      return std::unexpected(std::move(input).error());
+    auto valid = validate_tool_input_object_string(*tool, target);
+    if (!valid) {
+      return std::unexpected(std::move(valid).error());
     }
-    return json{{"type", "function_call"}, {"call_id", tool->id}, {"name", tool->name}, {"arguments", input->dump()}};
+    return json{{"type", "function_call"}, {"call_id", tool->id}, {"name", tool->name}, {"arguments", tool->input_json}};
   }
 
   const auto& result = std::get<core::ToolResultContent>(content);

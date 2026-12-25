@@ -1,13 +1,16 @@
 #include <oran/http/client.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -93,6 +96,59 @@ private:
 
 using CurlEasy = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 using CurlMulti = std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)>;
+using CurlShareHandle = std::unique_ptr<CURLSH, decltype(&curl_share_cleanup)>;
+
+/// Thread-safe libcurl share handle for reusing TCP connections, DNS entries,
+/// and TLS sessions across requests issued by one `Client`.
+class CurlShare {
+public:
+  CurlShare() {
+    if (!curl_global().ok()) {
+      return;
+    }
+    auto handle = CurlShareHandle{curl_share_init(), curl_share_cleanup};
+    if (handle == nullptr) {
+      return;
+    }
+    if (curl_share_setopt(handle.get(), CURLSHOPT_USERDATA, this) != CURLSHE_OK ||
+        curl_share_setopt(handle.get(), CURLSHOPT_LOCKFUNC, &CurlShare::lock) != CURLSHE_OK ||
+        curl_share_setopt(handle.get(), CURLSHOPT_UNLOCKFUNC, &CurlShare::unlock) != CURLSHE_OK ||
+        curl_share_setopt(handle.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT) != CURLSHE_OK ||
+        curl_share_setopt(handle.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS) != CURLSHE_OK ||
+        curl_share_setopt(handle.get(), CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION) != CURLSHE_OK) {
+      return;
+    }
+    share_ = std::move(handle);
+  }
+
+  CurlShare(const CurlShare&) = delete;
+  CurlShare& operator=(const CurlShare&) = delete;
+
+  [[nodiscard]] CURLSH* get() const noexcept {
+    return share_.get();
+  }
+
+private:
+  static void lock(CURL* /*handle*/, curl_lock_data data, curl_lock_access /*access*/, void* userptr) {
+    auto* self = static_cast<CurlShare*>(userptr);
+    const auto idx = static_cast<std::size_t>(data);
+    if (idx < self->mutexes_.size()) {
+      self->mutexes_[idx].lock();
+    }
+  }
+
+  static void unlock(CURL* /*handle*/, curl_lock_data data, void* userptr) {
+    auto* self = static_cast<CurlShare*>(userptr);
+    const auto idx = static_cast<std::size_t>(data);
+    if (idx < self->mutexes_.size()) {
+      self->mutexes_[idx].unlock();
+    }
+  }
+
+  // Declared before `share_` so `curl_share_cleanup` runs while mutexes live.
+  std::array<std::mutex, CURL_LOCK_DATA_LAST> mutexes_{};
+  CurlShareHandle share_{nullptr, curl_share_cleanup};
+};
 
 class CurlHeaders {
 public:
@@ -108,8 +164,14 @@ public:
   CurlHeaders& operator=(const CurlHeaders&) = delete;
 
   [[nodiscard]] core::Result<void> append(std::string_view name, std::string_view value) {
-    if (name.empty()) {
-      return std::unexpected(core::Error::invalid_argument("http header name must be non-empty"));
+    constexpr auto has_ctl = [](std::string_view text) noexcept {
+      return std::ranges::any_of(text, [](char c) noexcept { return c == '\r' || c == '\n' || c == '\0'; });
+    };
+    if (name.empty() || has_ctl(name) || name.contains(':')) {
+      return std::unexpected(core::Error::invalid_argument("http header name is invalid"));
+    }
+    if (has_ctl(value)) {
+      return std::unexpected(core::Error::invalid_argument("http header value contains control characters"));
     }
     const auto line = std::string{name} + ": " + std::string{value};
     auto* next = curl_slist_append(headers_, line.c_str());
@@ -147,22 +209,62 @@ private:
   CURL* easy_{nullptr};
 };
 
-constexpr long kPollTimeoutMs = 50;
+constexpr long kPollTimeoutMs = 1000;
+constexpr std::size_t kMaxResponseHeaders = 256;
+constexpr std::size_t kMaxResponseHeaderBytes = 256 * 1024;
 
+/// Bridges Asio's cancellation slot to libcurl's `curl_multi_wakeup` so
+/// in-flight cancellation wakes `curl_multi_poll` immediately without polling.
 class CancellationFlag {
 public:
   explicit CancellationFlag(bool requested = false) noexcept : requested_{requested} {}
 
   void request() noexcept {
-    requested_.store(true, std::memory_order_relaxed);
+    const std::scoped_lock lock{mutex_};
+    requested_.store(true, std::memory_order_release);
+    if (multi_ != nullptr) {
+      curl_multi_wakeup(multi_);
+    }
   }
 
   [[nodiscard]] bool requested() const noexcept {
-    return requested_.load(std::memory_order_relaxed);
+    return requested_.load(std::memory_order_acquire);
+  }
+
+  void attach(CURLM* multi) noexcept {
+    const std::scoped_lock lock{mutex_};
+    multi_ = multi;
+    if (requested_.load(std::memory_order_relaxed) && multi_ != nullptr) {
+      curl_multi_wakeup(multi_);
+    }
+  }
+
+  void detach() noexcept {
+    const std::scoped_lock lock{mutex_};
+    multi_ = nullptr;
   }
 
 private:
   std::atomic_bool requested_;
+  mutable std::mutex mutex_;
+  CURLM* multi_{nullptr};
+};
+
+class MultiWakeupGuard {
+public:
+  MultiWakeupGuard(CancellationFlag& flag, CURLM* multi) noexcept : flag_{&flag} {
+    flag_->attach(multi);
+  }
+
+  ~MultiWakeupGuard() {
+    flag_->detach();
+  }
+
+  MultiWakeupGuard(const MultiWakeupGuard&) = delete;
+  MultiWakeupGuard& operator=(const MultiWakeupGuard&) = delete;
+
+private:
+  CancellationFlag* flag_;
 };
 
 struct CancellationBridge {
@@ -225,9 +327,21 @@ std::size_t write_body(char* data, std::size_t size, std::size_t count, void* us
   return bytes;
 }
 
+struct HeaderState {
+  std::vector<Header>* headers{nullptr};
+  std::size_t total_bytes{0};
+  bool exceeded{false};
+};
+
 std::size_t write_header(char* data, std::size_t size, std::size_t count, void* userdata) {
-  auto* headers = static_cast<std::vector<Header>*>(userdata);
+  auto* state = static_cast<HeaderState*>(userdata);
   const auto bytes = size * count;
+  if (state->total_bytes + bytes > kMaxResponseHeaderBytes) {
+    state->exceeded = true;
+    return 0;
+  }
+  state->total_bytes += bytes;
+
   auto line = std::string_view{data, bytes};
   if (line.ends_with("\r\n")) {
     line.remove_suffix(2);
@@ -242,18 +356,50 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
   auto name = line.substr(0, colon);
   auto value = trim_header_value(line.substr(colon + 1));
   if (!name.empty()) {
-    headers->push_back(Header{.name = std::string{name}, .value = std::string{value}});
+    if (state->headers->size() >= kMaxResponseHeaders) {
+      state->exceeded = true;
+      return 0;
+    }
+    state->headers->push_back(Header{.name = std::string{name}, .value = std::string{value}});
   }
   return bytes;
 }
 
+[[nodiscard]] char ascii_lower(char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 [[nodiscard]] bool ascii_iequals(std::string_view lhs, std::string_view rhs) noexcept {
-  return std::ranges::equal(lhs, rhs, [](char a, char b) noexcept {
-    const auto lower = [](char c) noexcept {
-      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    };
-    return lower(a) == lower(b);
-  });
+  return std::ranges::equal(lhs, rhs, [](char a, char b) noexcept { return ascii_lower(a) == ascii_lower(b); });
+}
+
+[[nodiscard]] bool ascii_icontains(std::string_view haystack, std::string_view needle) noexcept {
+  return !std::ranges::search(haystack, needle, [](char a, char b) noexcept {
+            return ascii_lower(a) == ascii_lower(b);
+          }).empty();
+}
+
+[[nodiscard]] std::string redact_url_for_diagnostic(std::string_view url) {
+  const auto cut = url.find_first_of("?#");
+  if (cut != std::string_view::npos) {
+    url = url.substr(0, cut);
+  }
+  const auto scheme_end = url.find("://");
+  if (scheme_end == std::string_view::npos) {
+    return std::string{url};
+  }
+  const auto authority_start = scheme_end + 3;
+  const auto path_start = url.find('/', authority_start);
+  const auto authority_end = path_start == std::string_view::npos ? url.size() : path_start;
+  const auto authority = url.substr(authority_start, authority_end - authority_start);
+  const auto at = authority.rfind('@');
+  if (at == std::string_view::npos) {
+    return std::string{url};
+  }
+  auto redacted = std::string{url.substr(0, authority_start)};
+  redacted.append("<redacted>@");
+  redacted.append(url.substr(authority_start + at + 1));
+  return redacted;
 }
 
 [[nodiscard]] bool response_is_event_stream(CURL* easy, const std::vector<Header>& headers) {
@@ -265,7 +411,7 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
     return false;
   }
   return std::ranges::any_of(headers, [](const Header& header) {
-    return ascii_iequals(header.name, "content-type") && header.value.contains("text/event-stream");
+    return ascii_iequals(header.name, "content-type") && ascii_icontains(header.value, "text/event-stream");
   });
 }
 
@@ -274,7 +420,7 @@ std::size_t write_header(char* data, std::size_t size, std::size_t count, void* 
 // decoded event is posted to the caller's executor before the sink sees it.
 struct StreamState {
   detail::SseParser parser;
-  SseEventCallback on_event;
+  std::shared_ptr<const SseEventCallback> on_event;
   asio::any_io_executor completion_executor;
   CURL* easy{nullptr};
   const std::vector<Header>* headers{nullptr};
@@ -300,11 +446,12 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
     state->is_stream = response_is_event_stream(state->easy, *state->headers);
   }
   if (*state->is_stream) {
-    state->parser.feed(std::string_view{data, bytes}, [state](const SseEvent& event) {
-      asio::post(state->completion_executor, [callback = state->on_event, payload = event]() mutable {
-        if (callback) {
-          callback(payload);
-        }
+    state->parser.feed(std::string_view{data, bytes}, [state](SseEvent event) {
+      if (!state->on_event || !*state->on_event) {
+        return;
+      }
+      asio::post(state->completion_executor, [callback = state->on_event, payload = std::move(event)]() mutable {
+        (*callback)(payload);
       });
     });
   } else if (state->error_body != nullptr) {
@@ -318,7 +465,8 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
     return std::unexpected(Error::invalid_argument("http request url must be non-empty"));
   }
   if (!is_http_url(request.url)) {
-    return std::unexpected(Error::invalid_argument("http request url must use http or https").with("url", request.url));
+    return std::unexpected(Error::invalid_argument("http request url must use http or https")
+                               .with("url", redact_url_for_diagnostic(request.url)));
   }
   if (!is_known_method(request.method)) {
     return std::unexpected(
@@ -337,9 +485,10 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
 }
 
 [[nodiscard]] core::Result<void> configure_easy(CURL* easy,
+                                                CURLSH* share,
                                                 const BodyRequest& request,
                                                 CurlHeaders& headers,
-                                                std::vector<Header>* header_sink,
+                                                HeaderState* header_state,
                                                 curl_write_callback body_callback,
                                                 void* body_data) {
   for (const auto& header : request.headers) {
@@ -349,13 +498,17 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
     }
   }
 
+  if (share != nullptr && curl_easy_setopt(easy, CURLOPT_SHARE, share) != CURLE_OK) {
+    return std::unexpected(Error::internal("failed to attach curl share handle"));
+  }
+
   if (curl_easy_setopt(easy, CURLOPT_URL, request.url.c_str()) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, body_callback) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_WRITEDATA, body_data) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, write_header) != CURLE_OK ||
-      curl_easy_setopt(easy, CURLOPT_HEADERDATA, header_sink) != CURLE_OK ||
+      curl_easy_setopt(easy, CURLOPT_HEADERDATA, header_state) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers.get()) != CURLE_OK ||
       curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, static_cast<long>(request.timeout.count())) != CURLE_OK) {
     return std::unexpected(Error::internal("failed to configure curl easy handle"));
@@ -380,7 +533,8 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
   return {};
 }
 
-[[nodiscard]] core::Result<void> run_multi(CURLM* multi, CURL* easy, const CancellationFlag& cancellation) {
+[[nodiscard]] core::Result<void> run_multi(CURLM* multi, CURL* easy, CancellationFlag& cancellation) {
+  auto wakeup_guard = MultiWakeupGuard{cancellation, multi};
   auto add = curl_multi_add_handle(multi, easy);
   if (add != CURLM_OK) {
     return std::unexpected(curl_multi_error(add, "add_handle"));
@@ -402,6 +556,9 @@ std::size_t write_stream(char* data, std::size_t size, std::size_t count, void* 
     static_cast<void>(active_fds);
     if (code != CURLM_OK) {
       return std::unexpected(curl_multi_error(code, "poll"));
+    }
+    if (cancellation.requested()) {
+      return std::unexpected(Error::cancelled());
     }
     code = curl_multi_perform(multi, &running);
     if (code != CURLM_OK) {
@@ -441,9 +598,10 @@ struct Client::Impl {
   explicit Impl(asio::any_io_executor executor) : blocking_executor{std::move(executor)} {}
 
   asio::any_io_executor blocking_executor;
+  CurlShare share;
 
   [[nodiscard]] core::Result<BodyResponse> send_blocking(const BodyRequest& request,
-                                                         const CancellationFlag& cancellation) const {
+                                                         CancellationFlag& cancellation) const {
     if (!curl_global().ok()) {
       return std::unexpected(Error::internal("curl global initialization failed"));
     }
@@ -465,12 +623,17 @@ struct Client::Impl {
 
     auto response = BodyResponse{};
     auto headers = CurlHeaders{};
+    auto header_state = HeaderState{.headers = &response.headers};
     auto body_state = BodyState{.body = {}, .max_bytes = request.max_bytes};
-    if (auto configured = configure_easy(easy.get(), request, headers, &response.headers, write_body, &body_state);
+    if (auto configured =
+            configure_easy(easy.get(), share.get(), request, headers, &header_state, write_body, &body_state);
         !configured) {
       return std::unexpected(std::move(configured).error());
     }
     if (auto performed = run_multi(multi.get(), easy.get(), cancellation); !performed) {
+      if (header_state.exceeded) {
+        return std::unexpected(Error::network("http response headers exceeded limit"));
+      }
       if (body_state.exceeded) {
         return std::unexpected(Error::network("http response body exceeded max_bytes")
                                    .with("max_bytes", std::to_string(request.max_bytes)));
@@ -490,7 +653,7 @@ struct Client::Impl {
   [[nodiscard]] core::Result<BodyResponse> send_streaming_blocking(const BodyRequest& request,
                                                                    SseEventCallback on_event,
                                                                    asio::any_io_executor completion_executor,
-                                                                   const CancellationFlag& cancellation) const {
+                                                                   CancellationFlag& cancellation) const {
     if (!curl_global().ok()) {
       return std::unexpected(Error::internal("curl global initialization failed"));
     }
@@ -512,9 +675,10 @@ struct Client::Impl {
 
     auto response = BodyResponse{};
     auto headers = CurlHeaders{};
+    auto header_state = HeaderState{.headers = &response.headers};
     auto state = StreamState{
         .parser = detail::SseParser{},
-        .on_event = std::move(on_event),
+        .on_event = std::make_shared<const SseEventCallback>(std::move(on_event)),
         .completion_executor = std::move(completion_executor),
         .easy = easy.get(),
         .headers = &response.headers,
@@ -524,11 +688,15 @@ struct Client::Impl {
         .max_bytes = request.max_bytes,
         .exceeded = false,
     };
-    if (auto configured = configure_easy(easy.get(), request, headers, &response.headers, write_stream, &state);
+    if (auto configured =
+            configure_easy(easy.get(), share.get(), request, headers, &header_state, write_stream, &state);
         !configured) {
       return std::unexpected(std::move(configured).error());
     }
     if (auto performed = run_multi(multi.get(), easy.get(), cancellation); !performed) {
+      if (header_state.exceeded) {
+        return std::unexpected(Error::network("http response headers exceeded limit"));
+      }
       if (state.exceeded) {
         return std::unexpected(
             Error::network("http response exceeded max_bytes").with("max_bytes", std::to_string(request.max_bytes)));

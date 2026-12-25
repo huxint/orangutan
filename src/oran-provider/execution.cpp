@@ -99,6 +99,7 @@ async::Awaitable<Outcome> run(const System& backend, Request request, Route rout
       .response = Response{},
   };
   const auto max_attempts = request.retry.max_attempts;
+  const auto initial_backoff = request.retry.initial_backoff;
   std::uint32_t attempt = 0;
   try {
     if (max_attempts == 0) {
@@ -108,12 +109,14 @@ async::Awaitable<Outcome> run(const System& backend, Request request, Route rout
       co_return outcome;
     }
 
-    for (std::size_t target_index = 0; target_index <= route.fallbacks.size(); ++target_index) {
+    const auto last_target_index = route.fallbacks.size();
+    for (std::size_t target_index = 0; target_index <= last_target_index; ++target_index) {
       const auto& target = target_index == 0 ? route.primary : route.fallbacks[target_index - 1];
       outcome.target = {target.profile, target.model, target.protocol, target_index != 0};
       for (std::uint32_t index = 0; index < max_attempts; ++index) {
         attempt = index + 1;
-        auto attempt_request = request;
+        const bool is_final_attempt = (target_index == last_target_index) && (attempt == max_attempts);
+        auto attempt_request = is_final_attempt ? std::move(request) : request;
         if (outcome.target.fallback) {
           apply_fallback_thinking_policy(attempt_request, target);
         }
@@ -144,8 +147,7 @@ async::Awaitable<Outcome> run(const System& backend, Request request, Route rout
         }
 
         const auto delay =
-            std::ranges::max(outcome.response.error().retry_after().value_or(request.retry.initial_backoff),
-                             request.retry.initial_backoff);
+            std::ranges::max(outcome.response.error().retry_after().value_or(initial_backoff), initial_backoff);
         if (delay.count() > 0) {
           auto executor = co_await asio::this_coro::executor;
           auto slept = co_await async::sleep_for(executor, delay);

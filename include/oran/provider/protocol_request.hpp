@@ -1,9 +1,8 @@
-// include/oran/provider/protocol_request.hpp - provider protocol request bytes.
+// include/oran/provider/protocol_request.hpp - provider protocol request serialization.
 //
-// This is the offline serialization step before HTTP transport. It turns the
-// provider-domain request and one selected model target into a vendor protocol
-// path plus JSON body bytes. Authentication headers, retries, streaming I/O,
-// and response decoding belong to later adapter/transport slices.
+// Turns a provider-domain Request and selected ModelTarget into a vendor
+// protocol path and UTF-8 JSON body. Authentication headers, retries,
+// streaming I/O, and response decoding live in the transport layer.
 
 #pragma once
 
@@ -15,7 +14,7 @@
 
 namespace orangutan::provider {
 
-/// Serialized request ready for a future HTTP client.
+/// Serialized vendor HTTP request path and JSON body.
 ///
 /// `body_json` is a UTF-8 JSON object. Public headers intentionally expose
 /// bytes, not a JSON parser type, to keep heavy dependencies in `.cpp` files.

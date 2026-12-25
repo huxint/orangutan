@@ -623,6 +623,67 @@ TEST_CASE("longterm::Fts5Backend matches Chinese substring queries within scope"
   });
 }
 
+TEST_CASE("longterm::Fts5Backend CJK fallback ranks title/tags/body and deduplicates FTS5 hits",
+          "[unit][memory][longterm][cjk]") {
+  TempDb db{"oran-memory-longterm-cjk-rank"};
+  test::run_async([&db](asio::io_context& io) -> async::Awaitable<void> {
+    auto pool = open_pool(io, db);
+    memory::longterm::Fts5Backend backend{pool};
+    REQUIRE((co_await backend.migrate()).has_value());
+
+    auto title_hit = make_record("zh-title",
+                                 "personal:owner",
+                                 memory::longterm::RecordKind::project,
+                                 "部署策略说明",
+                                 "详细内容。");
+    title_hit.tags = {"ops"};
+    title_hit.linked_record_ids = {"ref-1"};
+
+    auto tag_hit = make_record("zh-tag",
+                               "personal:owner",
+                               memory::longterm::RecordKind::project,
+                               "普通笔记",
+                               "正文不涉及关键词。");
+    tag_hit.tags = {"服务部署\"策略"};
+
+    auto body_hit = make_record("zh-body",
+                                "personal:owner",
+                                memory::longterm::RecordKind::project,
+                                "日常记录",
+                                "关于部署策略的讨论记录。");
+
+    auto unrelated = make_record("zh-miss",
+                                 "personal:owner",
+                                 memory::longterm::RecordKind::project,
+                                 "无关条目",
+                                 "完全不匹配的内容。");
+    unrelated.tags = {"misc"};
+
+    auto exact_fts = make_record("zh-exact",
+                                 "personal:owner",
+                                 memory::longterm::RecordKind::project,
+                                 "部署",
+                                 "独立词条匹配 FTS5。");
+
+    for (const auto& rec : {title_hit, tag_hit, body_hit, unrelated, exact_fts}) {
+      REQUIRE((co_await backend.upsert(rec)).has_value());
+    }
+
+    auto hits = co_await backend.search(
+        memory::longterm::Query{.scope_key = "personal:owner", .text = "部署", .kinds = {}}, 10);
+    REQUIRE(hits.has_value());
+    REQUIRE(hits->size() == 4);
+    // Exact FTS5 match appears once (never duplicated by fallback scan).
+    CHECK((*hits)[0].record.key.id == "zh-exact");
+    // Fallback hits are ordered by field weight: title (4) > tags (2) > body (1).
+    CHECK((*hits)[1].record.key.id == "zh-title");
+    CHECK((*hits)[1].record.linked_record_ids == std::vector<std::string>{"ref-1"});
+    CHECK((*hits)[2].record.key.id == "zh-tag");
+    CHECK((*hits)[2].record.tags == std::vector<std::string>{"服务部署\"策略"});
+    CHECK((*hits)[3].record.key.id == "zh-body");
+  });
+}
+
 TEST_CASE("longterm recall returns indexed records and prompt framing", "[unit][memory][longterm][recall][fts5]") {
   TempDb db{"oran-memory-recall-fts5"};
   test::run_async([&db](asio::io_context& io) -> async::Awaitable<void> {

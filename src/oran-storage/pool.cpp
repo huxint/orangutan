@@ -69,6 +69,11 @@ struct Pool::State : std::enable_shared_from_this<Pool::State> {
   std::vector<Connection> readers;
   StatementCache writer_cache;
   std::vector<StatementCache> reader_caches;
+  // Pre-allocated per-slot lease states avoid per-acquire heap allocation.
+  // Their `pool` pointer is populated only while leased, so no reference cycle
+  // exists when idle.
+  std::shared_ptr<WriterLease::State> writer_lease_state;
+  std::vector<std::shared_ptr<ReaderLease::State>> reader_lease_states;
 
   bool writer_busy{false};
   std::deque<std::size_t> free_readers;
@@ -311,16 +316,17 @@ struct ReaderLease::State {
 };
 
 WriterLease Pool::State::make_writer_lease() {
-  auto lease_state = std::make_shared<WriterLease::State>();
-  lease_state->pool = shared_from_this();
-  return WriterLease{std::move(lease_state)};
+  writer_lease_state->pool = shared_from_this();
+  writer_lease_state->released = false;
+  return WriterLease{writer_lease_state};
 }
 
 ReaderLease Pool::State::make_reader_lease(std::size_t slot) {
-  auto lease_state = std::make_shared<ReaderLease::State>();
+  auto& lease_state = reader_lease_states[slot];
   lease_state->pool = shared_from_this();
   lease_state->slot = slot;
-  return ReaderLease{std::move(lease_state), slot};
+  lease_state->released = false;
+  return ReaderLease{lease_state, slot};
 }
 
 WriterLease::WriterLease(std::shared_ptr<State> state) noexcept : state_{std::move(state)} {}
@@ -466,9 +472,11 @@ core::Result<Pool> Pool::open(asio::any_io_executor executor, PoolOptions option
     return std::unexpected(std::move(writer_cache.error()).with("pool_role", "writer_cache"));
   }
   state->writer_cache = std::move(*writer_cache);
+  state->writer_lease_state = std::make_shared<WriterLease::State>();
 
   state->readers.reserve(options.reader_count);
   state->reader_caches.reserve(options.reader_count);
+  state->reader_lease_states.reserve(options.reader_count);
   for (std::size_t i = 0; i < options.reader_count; ++i) {
     auto reader = Connection::open(
         ConnectionOptions{
@@ -490,6 +498,9 @@ core::Result<Pool> Pool::open(asio::any_io_executor executor, PoolOptions option
           std::move(reader_cache.error()).with("pool_role", "reader_cache").with("pool_slot", std::to_string(i)));
     }
     state->reader_caches.push_back(std::move(*reader_cache));
+    auto reader_lease_state = std::make_shared<ReaderLease::State>();
+    reader_lease_state->slot = i;
+    state->reader_lease_states.push_back(std::move(reader_lease_state));
     state->free_readers.push_back(i);
   }
 
@@ -532,6 +543,13 @@ async::Awaitable<core::Result<WriterLease>> Pool::acquire_writer() {
   }
 
   auto state = state_;
+  {
+    const std::scoped_lock lock{state->mutex};
+    if (!state->writer_busy) {
+      state->writer_busy = true;
+      co_return state->make_writer_lease();
+    }
+  }
   co_return co_await asio::async_initiate<decltype(asio::use_awaitable), void(core::Result<WriterLease>)>(
       [state, cancellation]<typename Handler>(Handler&& handler) mutable {
         state->async_acquire_writer(cancellation, std::forward<Handler>(handler));
@@ -549,6 +567,14 @@ async::Awaitable<core::Result<ReaderLease>> Pool::acquire_reader() {
   }
 
   auto state = state_;
+  {
+    const std::scoped_lock lock{state->mutex};
+    if (!state->free_readers.empty()) {
+      const auto slot = state->free_readers.front();
+      state->free_readers.pop_front();
+      co_return state->make_reader_lease(slot);
+    }
+  }
   co_return co_await asio::async_initiate<decltype(asio::use_awaitable), void(core::Result<ReaderLease>)>(
       [state, cancellation]<typename Handler>(Handler&& handler) mutable {
         state->async_acquire_reader(cancellation, std::forward<Handler>(handler));

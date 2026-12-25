@@ -52,6 +52,37 @@ WHERE session_id = ? AND agent_key = ?
 ORDER BY sequence DESC LIMIT ?
 )sql";
 
+constexpr std::string_view kCheckCheckpointSql = R"sql(
+SELECT COALESCE(MAX(sequence),0),
+       COALESCE((SELECT json_extract(metadata_json,'$.oran_working_context.revision')
+                 FROM sessions WHERE session_id=? AND agent_key=?),0)
+FROM session_messages WHERE session_id=? AND agent_key=?
+)sql";
+
+constexpr std::string_view kUpdateCheckpointSql = R"sql(
+UPDATE sessions SET metadata_json=json_set(metadata_json,'$.oran_working_context',json(?1))
+WHERE session_id=?2 AND agent_key=?3 AND json_type(metadata_json)='object'
+AND json_type(?1,'$.covered_sequence')='integer'
+AND json_type(?1,'$.revision')='integer'
+AND json_type(?1,'$.summary')='text'
+AND length(CAST(json_extract(?1,'$.summary') AS BLOB)) <= 65536
+AND (json_extract(?1,'$.covered_sequence')=0 OR length(json_extract(?1,'$.summary'))>0)
+AND json_extract(?1,'$.covered_sequence') BETWEEN
+  COALESCE(json_extract(metadata_json,'$.oran_working_context.covered_sequence'),0) AND
+  (SELECT COALESCE(MAX(sequence),0) FROM session_messages WHERE session_id=?2 AND agent_key=?3)
+AND (json_extract(?1,'$.revision') > ?4 OR
+  (json_extract(?1,'$.revision') = ?4 AND
+   json_extract(?1,'$.covered_sequence')=COALESCE(json_extract(metadata_json,'$.oran_working_context.covered_sequence'),0) AND
+   json_extract(?1,'$.summary')=COALESCE(json_extract(metadata_json,'$.oran_working_context.summary'),'')))
+RETURNING session_id
+)sql";
+
+constexpr std::string_view kLoadAfterSql = R"sql(
+SELECT session_id,agent_key,sequence,role,content_json,metadata_json,created_at,
+length(CAST(content_json AS BLOB))+length(CAST(metadata_json AS BLOB)) FROM session_messages
+WHERE session_id=? AND agent_key=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT ?
+)sql";
+
 constexpr std::string_view kGetSessionSql = R"sql(
 SELECT s.session_id,
        s.agent_key,
@@ -288,25 +319,21 @@ SessionRepository::append_messages(SessionKey key,
     co_return std::unexpected(std::move(transaction).error());
   }
   if (commit) {
-    auto check = connection.prepare(R"sql(
-SELECT COALESCE(MAX(sequence),0),
-       COALESCE((SELECT json_extract(metadata_json,'$.oran_working_context.revision')
-                 FROM sessions WHERE session_id=? AND agent_key=?),0)
-FROM session_messages WHERE session_id=? AND agent_key=?
-)sql");
-    if (!check)
-      co_return std::unexpected(check.error());
-    if (auto bound = check->bind_all(key.session_id, key.agent_key, key.session_id, key.agent_key); !bound)
-      co_return std::unexpected(bound.error());
-    auto step = check->step();
+    auto cached_check = writer->statement_cache().acquire(connection, kCheckCheckpointSql);
+    if (!cached_check)
+      co_return std::unexpected(std::move(cached_check).error());
+    auto& check = cached_check->statement();
+    if (auto bound = check.bind_all(key.session_id, key.agent_key, key.session_id, key.agent_key); !bound)
+      co_return std::unexpected(std::move(bound).error());
+    auto step = check.step();
     if (!step)
-      co_return std::unexpected(step.error());
-    auto count = check->column_int64(0);
-    auto revision = check->column_int64(1);
+      co_return std::unexpected(std::move(step).error());
+    auto count = check.column_int64(0);
+    auto revision = check.column_int64(1);
     if (!count)
-      co_return std::unexpected(count.error());
+      co_return std::unexpected(std::move(count).error());
     if (!revision)
-      co_return std::unexpected(revision.error());
+      co_return std::unexpected(std::move(revision).error());
     if (*count != commit->expected_messages || *revision != commit->expected_revision)
       co_return std::unexpected(core::Error{core::ErrorKind::conflict, "session changed during turn"});
   }
@@ -328,36 +355,21 @@ FROM session_messages WHERE session_id=? AND agent_key=?
     }
   }
   if (commit) {
-    auto update = connection.prepare(R"sql(
-UPDATE sessions SET metadata_json=json_set(metadata_json,'$.oran_working_context',json(?1))
-WHERE session_id=?2 AND agent_key=?3 AND json_type(metadata_json)='object'
-AND json_type(?1,'$.covered_sequence')='integer'
-AND json_type(?1,'$.revision')='integer'
-AND json_type(?1,'$.summary')='text'
-AND length(CAST(json_extract(?1,'$.summary') AS BLOB)) <= 65536
-AND (json_extract(?1,'$.covered_sequence')=0 OR length(json_extract(?1,'$.summary'))>0)
-AND json_extract(?1,'$.covered_sequence') BETWEEN
-  COALESCE(json_extract(metadata_json,'$.oran_working_context.covered_sequence'),0) AND
-  (SELECT COALESCE(MAX(sequence),0) FROM session_messages WHERE session_id=?2 AND agent_key=?3)
-AND (json_extract(?1,'$.revision') > ?4 OR
-  (json_extract(?1,'$.revision') = ?4 AND
-   json_extract(?1,'$.covered_sequence')=COALESCE(json_extract(metadata_json,'$.oran_working_context.covered_sequence'),0) AND
-   json_extract(?1,'$.summary')=COALESCE(json_extract(metadata_json,'$.oran_working_context.summary'),'')))
-RETURNING session_id
-)sql");
-    if (!update)
-      co_return std::unexpected(update.error());
+    auto cached_update = writer->statement_cache().acquire(connection, kUpdateCheckpointSql);
+    if (!cached_update)
+      co_return std::unexpected(std::move(cached_update).error());
+    auto& update = cached_update->statement();
     if (auto bound =
-            update->bind_all(commit->checkpoint_json, key.session_id, key.agent_key, commit->expected_revision);
+            update.bind_all(commit->checkpoint_json, key.session_id, key.agent_key, commit->expected_revision);
         !bound)
-      co_return std::unexpected(bound.error());
-    auto step = update->step();
+      co_return std::unexpected(std::move(bound).error());
+    auto step = update.step();
     if (!step)
-      co_return std::unexpected(step.error());
+      co_return std::unexpected(std::move(step).error());
     if (*step != StepResult::row)
       co_return std::unexpected(core::Error::storage("invalid session checkpoint"));
-    if (auto done = update->expect_done("checkpoint"); !done)
-      co_return std::unexpected(done.error());
+    if (auto done = update.expect_done("checkpoint"); !done)
+      co_return std::unexpected(std::move(done).error());
   }
   if (auto committed = transaction->commit(); !committed) {
     co_return std::unexpected(std::move(committed).error());
@@ -457,11 +469,7 @@ SessionRepository::load_after(SessionKey key,
   auto reader = co_await pool_->acquire_reader();
   if (!reader)
     co_return std::unexpected(std::move(reader).error());
-  auto cached = reader->statement_cache().acquire(
-      reader->connection(),
-      R"sql(SELECT session_id,agent_key,sequence,role,content_json,metadata_json,created_at,
-length(CAST(content_json AS BLOB))+length(CAST(metadata_json AS BLOB)) FROM session_messages
-WHERE session_id=? AND agent_key=? AND sequence>? AND sequence<=? ORDER BY sequence LIMIT ?)sql");
+  auto cached = reader->statement_cache().acquire(reader->connection(), kLoadAfterSql);
   if (!cached)
     co_return std::unexpected(std::move(cached).error());
   auto& statement = cached->statement();

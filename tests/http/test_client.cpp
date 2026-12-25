@@ -328,3 +328,179 @@ TEST_CASE("Client bridges in-flight cancellation to the blocking transport threa
   REQUIRE(std::chrono::steady_clock::now() - started_at < 1s);
   blocking.join();
 }
+
+TEST_CASE("Client rejects control characters in request headers without echoing secrets", "[unit][http][client]") {
+  asio::thread_pool blocking{1};
+  auto client = http::Client{blocking.get_executor()};
+
+  SECTION("CRLF in header value") {
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto request = http::BodyRequest{
+          .method = "GET",
+          .url = "http://127.0.0.1/",
+          .headers = {http::Header{.name = "Authorization", .value = "Bearer SUPER_SECRET\r\nX-Injected: yes"}},
+          .body = {},
+          .timeout = 2s,
+      };
+      auto response = co_await client.send(std::move(request));
+      REQUIRE_FALSE(response.has_value());
+      REQUIRE(response.error().kind() == core::ErrorKind::invalid_argument);
+      CHECK_FALSE(response.error().message().contains("SUPER_SECRET"));
+    });
+  }
+
+  SECTION("NUL byte in header value") {
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto request = http::BodyRequest{
+          .method = "GET",
+          .url = "http://127.0.0.1/",
+          .headers = {http::Header{.name = "X-Test", .value = std::string{"abc\0def", 7}}},
+          .body = {},
+          .timeout = 2s,
+      };
+      auto response = co_await client.send(std::move(request));
+      REQUIRE_FALSE(response.has_value());
+      REQUIRE(response.error().kind() == core::ErrorKind::invalid_argument);
+    });
+  }
+
+  SECTION("LF or colon in header name") {
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto lf = co_await client.send(http::BodyRequest{
+          .method = "GET",
+          .url = "http://127.0.0.1/",
+          .headers = {http::Header{.name = "X-Bad\nName", .value = "ok"}},
+          .body = {},
+          .timeout = 2s,
+      });
+      REQUIRE_FALSE(lf.has_value());
+      REQUIRE(lf.error().kind() == core::ErrorKind::invalid_argument);
+
+      auto colon = co_await client.send(http::BodyRequest{
+          .method = "GET",
+          .url = "http://127.0.0.1/",
+          .headers = {http::Header{.name = "X-Bad:Name", .value = "ok"}},
+          .body = {},
+          .timeout = 2s,
+      });
+      REQUIRE_FALSE(colon.has_value());
+      REQUIRE(colon.error().kind() == core::ErrorKind::invalid_argument);
+    });
+  }
+
+  blocking.join();
+}
+
+TEST_CASE("Client redacts userinfo and query from invalid URL diagnostics", "[unit][http][client]") {
+  asio::thread_pool blocking{1};
+  auto client = http::Client{blocking.get_executor()};
+
+  test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+    auto response = co_await client.send(http::BodyRequest{
+        .method = "GET",
+        .url = "ftp://alice:SECRET_PASS@example.com/path?api_key=SECRET_TOKEN#frag",
+        .headers = {},
+        .body = {},
+        .timeout = 2s,
+    });
+    REQUIRE_FALSE(response.has_value());
+    REQUIRE(response.error().kind() == core::ErrorKind::invalid_argument);
+    for (const auto& [key, value] : response.error().context()) {
+      CHECK_FALSE(value.contains("SECRET_PASS"));
+      CHECK_FALSE(value.contains("SECRET_TOKEN"));
+      if (key == "url") {
+        CHECK(value == "ftp://<redacted>@example.com/path");
+      }
+    }
+  });
+
+  blocking.join();
+}
+
+TEST_CASE("Client reuses keep-alive TCP connections across requests via CURLSH", "[unit][http][client]") {
+  ScopedEnv no_proxy{"NO_PROXY", "127.0.0.1,localhost"};
+  ScopedEnv lowercase_no_proxy{"no_proxy", "127.0.0.1,localhost"};
+
+  asio::io_context server_io;
+  tcp::acceptor acceptor{server_io};
+  tcp::endpoint ep{asio::ip::make_address("127.0.0.1"), 0};
+  acceptor.open(ep.protocol());
+  acceptor.set_option(tcp::acceptor::reuse_address(true));
+  acceptor.bind(ep);
+  acceptor.listen(4);
+  const auto port = acceptor.local_endpoint().port();
+
+  std::atomic_int accepted_connections{0};
+  std::atomic_int served_requests{0};
+  std::jthread server_thread{[&] {
+    std::error_code ec;
+    auto socket = acceptor.accept(ec);
+    if (ec) {
+      return;
+    }
+    accepted_connections.fetch_add(1);
+    std::array<char, 4096> buf{};
+    for (int i = 0; i < 2; ++i) {
+      std::string req;
+      while (!req.contains("\r\n\r\n")) {
+        const auto n = socket.read_some(asio::buffer(buf), ec);
+        if (ec) {
+          return;
+        }
+        req.append(buf.data(), n);
+      }
+      const std::string reply = i == 0
+          ? "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\none"
+          : "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+      asio::write(socket, asio::buffer(reply), ec);
+      if (ec) {
+        return;
+      }
+      served_requests.fetch_add(1);
+    }
+  }};
+
+  asio::thread_pool blocking{1};
+  auto client = http::Client{blocking.get_executor()};
+  const auto url = "http://127.0.0.1:" + std::to_string(port) + "/reuse";
+
+  test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+    auto first = co_await client.send(
+        http::BodyRequest{.method = "GET", .url = url, .headers = {}, .body = {}, .timeout = 2s});
+    REQUIRE(first.has_value());
+    CHECK(first->body == "one");
+
+    auto second = co_await client.send(
+        http::BodyRequest{.method = "GET", .url = url, .headers = {}, .body = {}, .timeout = 2s});
+    REQUIRE(second.has_value());
+    CHECK(second->body == "two");
+  });
+
+  server_thread.join();
+  CHECK(accepted_connections.load() == 1);
+  CHECK(served_requests.load() == 2);
+  blocking.join();
+}
+
+TEST_CASE("Client aborts responses exceeding response header count cap", "[unit][http][client]") {
+  ScopedEnv no_proxy{"NO_PROXY", "127.0.0.1,localhost"};
+  ScopedEnv lowercase_no_proxy{"no_proxy", "127.0.0.1,localhost"};
+  std::string raw = "HTTP/1.1 200 OK\r\n";
+  for (int i = 0; i < 300; ++i) {
+    raw += "X-Flood-" + std::to_string(i) + ": v\r\n";
+  }
+  raw += "Content-Length: 2\r\nConnection: close\r\n\r\nok";
+  OneShotHttpServer server{std::move(raw)};
+  asio::thread_pool blocking{1};
+  auto client = http::Client{blocking.get_executor()};
+
+  test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+    auto response = co_await client.send(
+        http::BodyRequest{.method = "GET", .url = server.url("/"), .headers = {}, .body = {}, .timeout = 2s});
+    REQUIRE_FALSE(response.has_value());
+    REQUIRE(response.error().kind() == core::ErrorKind::network);
+    CHECK(response.error().message().contains("headers"));
+  });
+
+  blocking.join();
+}

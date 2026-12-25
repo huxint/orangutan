@@ -1,11 +1,10 @@
 // src/oran-storage/sqlite.cpp — expected-only SQLite core implementation.
 
-#include <filesystem>
-
 #include <oran/storage/sqlite.hpp>
 
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <span>
@@ -445,11 +444,13 @@ core::Result<Statement> Connection::prepare(std::string_view sql) {
   if (sql.empty()) {
     return std::unexpected(core::Error::invalid_argument("sql must not be empty"));
   }
+  if (sql.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    return std::unexpected(
+        core::Error::invalid_argument("sql exceeds INT_MAX bytes").with("size", std::to_string(sql.size())));
+  }
 
   sqlite3_stmt* stmt = nullptr;
-  std::string owned_sql{sql};
-  const auto rc =
-      sqlite3_prepare_v2(impl_->handle->db, owned_sql.c_str(), static_cast<int>(owned_sql.size()), &stmt, nullptr);
+  const auto rc = sqlite3_prepare_v2(impl_->handle->db, sql.data(), static_cast<int>(sql.size()), &stmt, nullptr);
   if (rc != SQLITE_OK) {
     return std::unexpected(sqlite_error(impl_->handle->db, "sqlite prepare failed", sql));
   }
@@ -542,6 +543,9 @@ Transaction::~Transaction() {
 }
 
 core::Result<void> Transaction::commit() {
+  if (connection_ == nullptr) {
+    return std::unexpected(core::Error{core::ErrorKind::conflict, "sqlite transaction is not active"});
+  }
   if (auto committed = connection_->execute("COMMIT"); !committed) {
     return committed;
   }

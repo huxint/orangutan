@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <expected>
 #include <memory>
@@ -10,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -108,10 +111,10 @@ struct Endpoint {
   return ProtocolHttpHeader{.name = std::move(name), .value = std::move(value)};
 }
 
-[[nodiscard]] std::vector<ProtocolHttpHeader> protocol_headers(const Endpoint& endpoint) {
+[[nodiscard]] std::vector<ProtocolHttpHeader> protocol_headers(const Endpoint& endpoint, bool streaming = false) {
   auto headers = std::vector<ProtocolHttpHeader>{
       header("content-type", "application/json"),
-      header("accept", "application/json"),
+      header("accept", streaming ? "text/event-stream" : "application/json"),
   };
 
   switch (endpoint.target.protocol) {
@@ -131,8 +134,53 @@ struct Endpoint {
   return headers;
 }
 
+constexpr std::uint64_t kMaxRetryAfterSeconds = 86400;
+
+[[nodiscard]] bool ascii_iequals(std::string_view lhs, std::string_view rhs) noexcept {
+  return std::ranges::equal(lhs, rhs, [](char a, char b) noexcept {
+    const auto lower = [](char c) noexcept {
+      return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return lower(a) == lower(b);
+  });
+}
+
+[[nodiscard]] std::optional<std::chrono::milliseconds>
+parse_retry_after(std::span<const ProtocolHttpHeader> headers) noexcept {
+  for (const auto& entry : headers) {
+    if (!ascii_iequals(entry.name, "retry-after")) {
+      continue;
+    }
+    auto value = std::string_view{entry.value};
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+      value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+      value.remove_suffix(1);
+    }
+    if (value.empty()) {
+      continue;
+    }
+    std::uint64_t seconds = 0;
+    const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), seconds);
+    if (ec == std::errc{} && end == value.data() + value.size()) {
+      return std::chrono::milliseconds{std::min(seconds, kMaxRetryAfterSeconds) * 1000};
+    }
+    if (ec == std::errc::result_out_of_range &&
+        std::ranges::all_of(value, [](char c) noexcept { return c >= '0' && c <= '9'; })) {
+      return std::chrono::milliseconds{kMaxRetryAfterSeconds * 1000};
+    }
+  }
+  return std::nullopt;
+}
+
 [[nodiscard]] Error http_status_error(const ProtocolHttpResponse& response, const ModelTarget& target) {
-  auto with_status = [&](Error error) {
+  auto with_status = [&target, &response](Error error) {
+    if (error.retryable()) {
+      if (const auto retry_after = parse_retry_after(response.headers); retry_after.has_value()) {
+        error.with_retry_after(*retry_after);
+      }
+    }
     return std::move(error)
         .with("provider_profile", target.profile)
         .with("provider_model", target.model)
@@ -244,7 +292,7 @@ private:
         ProtocolHttpRequest{
             .method = protocol->method,
             .url = join_url(endpoint.base_url, protocol->path),
-            .headers = protocol_headers(endpoint),
+            .headers = protocol_headers(endpoint, /*streaming=*/true),
             .body_json = std::move(protocol->body_json),
         },
         [&anthropic_decoder, &openai_decoder](std::string_view event, std::string_view data) {
@@ -266,7 +314,7 @@ private:
       co_return std::unexpected(http_status_error(*http_response, target));
     }
 
-    auto assembled = openai ? openai_decoder->result() : anthropic_decoder->result();
+    auto assembled = openai ? openai_decoder->take_result() : anthropic_decoder->take_result();
     if (!assembled) {
       co_return std::unexpected(
           std::move(assembled).error().with("provider_profile", target.profile).with("provider_model", target.model));

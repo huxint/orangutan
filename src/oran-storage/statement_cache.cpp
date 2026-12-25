@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <expected>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -19,15 +20,17 @@ namespace orangutan::storage {
 
 namespace {
 
-struct CacheEntry {
-  std::string sql;
-  Statement stmt;
-  bool leased{false};
-  bool orphaned{false};
-};
+struct StringHash {
+  using is_transparent = void;
 
-using EntryPtr = std::shared_ptr<CacheEntry>;
-using EntryList = std::list<EntryPtr>;
+  [[nodiscard]] std::size_t operator()(std::string_view text) const noexcept {
+    return std::hash<std::string_view>{}(text);
+  }
+
+  [[nodiscard]] std::size_t operator()(const std::string& text) const noexcept {
+    return std::hash<std::string_view>{}(text);
+  }
+};
 
 [[nodiscard]] core::Error cache_not_open_error() {
   return core::Error{core::ErrorKind::conflict, "statement cache is not open"};
@@ -45,24 +48,22 @@ using EntryList = std::list<EntryPtr>;
 
 struct CachedStatement::Lease {
   std::weak_ptr<StatementCache::State> cache;
-  EntryPtr entry;
-  bool released{false};
+  std::string sql;
+  Statement stmt;
+  bool leased{false};
+  bool orphaned{false};
 };
 
 struct StatementCache::State : std::enable_shared_from_this<State> {
+  using EntryPtr = std::shared_ptr<CachedStatement::Lease>;
+  using EntryList = std::list<EntryPtr>;
+
   std::size_t capacity{0};
   EntryList lru;
-  std::unordered_map<std::string, EntryList::iterator> by_sql;
+  std::unordered_map<std::string, EntryList::iterator, StringHash, std::equal_to<>> by_sql;
   std::size_t hits{0};
   std::size_t misses{0};
   std::size_t evictions{0};
-
-  [[nodiscard]] CachedStatement build_lease(EntryPtr entry) {
-    auto lease = std::make_shared<CachedStatement::Lease>();
-    lease->cache = weak_from_this();
-    lease->entry = std::move(entry);
-    return CachedStatement{std::move(lease)};
-  }
 };
 
 StatementCache::StatementCache() noexcept = default;
@@ -118,9 +119,8 @@ core::Result<CachedStatement> StatementCache::acquire(Connection& connection, st
   }
 
   auto& state = *state_;
-  std::string key{sql};
 
-  if (auto it = state.by_sql.find(key); it != state.by_sql.end()) {
+  if (auto it = state.by_sql.find(sql); it != state.by_sql.end()) {
     auto entry = *it->second;
     if (entry->leased) {
       return std::unexpected(already_leased_error(sql));
@@ -129,20 +129,10 @@ core::Result<CachedStatement> StatementCache::acquire(Connection& connection, st
     state.lru.splice(state.lru.begin(), state.lru, it->second);
     it->second = state.lru.begin();
 
-    if (auto reset = entry->stmt.reset(); !reset) {
-      state.lru.erase(it->second);
-      state.by_sql.erase(it);
-      return std::unexpected(std::move(reset).error().with("sql", std::move(key)));
-    }
-    if (auto cleared = entry->stmt.clear_bindings(); !cleared) {
-      state.lru.erase(it->second);
-      state.by_sql.erase(it);
-      return std::unexpected(std::move(cleared).error().with("sql", std::move(key)));
-    }
-
+    // Released entries are already reset and cleared in `CachedStatement::release()`.
     entry->leased = true;
     state.hits += 1;
-    return state.build_lease(entry);
+    return CachedStatement{std::move(entry)};
   }
 
   auto prepared = connection.prepare(sql);
@@ -152,21 +142,23 @@ core::Result<CachedStatement> StatementCache::acquire(Connection& connection, st
   }
   state.misses += 1;
 
-  auto entry = std::make_shared<CacheEntry>();
-  entry->sql = key;
+  auto entry = std::make_shared<CachedStatement::Lease>();
+  entry->cache = state.weak_from_this();
+  entry->sql.assign(sql);
   entry->stmt = std::move(*prepared);
   entry->leased = true;
 
   if (state.lru.size() < state.capacity) {
     state.lru.push_front(entry);
     state.by_sql.emplace(entry->sql, state.lru.begin());
-    return state.build_lease(std::move(entry));
+    return CachedStatement{std::move(entry)};
   }
 
-  auto victim = std::ranges::find_last_if(state.lru, [](const EntryPtr& e) noexcept { return !e->leased; });
+  auto victim =
+      std::ranges::find_last_if(state.lru, [](const State::EntryPtr& e) noexcept { return !e->leased; });
   if (victim.empty()) {
     entry->orphaned = true;
-    return state.build_lease(std::move(entry));
+    return CachedStatement{std::move(entry)};
   }
   auto victim_it = victim.begin();
 
@@ -176,7 +168,7 @@ core::Result<CachedStatement> StatementCache::acquire(Connection& connection, st
 
   state.lru.push_front(entry);
   state.by_sql.emplace(entry->sql, state.lru.begin());
-  return state.build_lease(std::move(entry));
+  return CachedStatement{std::move(entry)};
 }
 
 void StatementCache::clear() noexcept {
@@ -213,38 +205,43 @@ CachedStatement& CachedStatement::operator=(CachedStatement&& other) noexcept {
 }
 
 bool CachedStatement::valid() const noexcept {
-  return lease_ && !lease_->released && lease_->entry != nullptr;
+  return lease_ != nullptr;
 }
 
 Statement& CachedStatement::statement() noexcept {
-  return lease_->entry->stmt;
+  return lease_->stmt;
 }
 
 const Statement& CachedStatement::statement() const noexcept {
-  return lease_->entry->stmt;
+  return lease_->stmt;
 }
 
 void CachedStatement::release() noexcept {
-  if (!lease_ || lease_->released) {
-    lease_.reset();
+  if (!lease_) {
     return;
   }
-  lease_->released = true;
-  auto entry = std::move(lease_->entry);
-  auto cache = lease_->cache.lock();
-  lease_.reset();
+  auto entry = std::move(lease_);
+  auto cache = entry->cache.lock();
 
-  if (!entry || entry->orphaned || !cache) {
+  if (entry->orphaned || !cache) {
+    entry->leased = false;
     return;
   }
 
+  // `sqlite3_reset()` replays the prior `sqlite3_step()` error code (e.g.
+  // SQLITE_CONSTRAINT / SQLITE_BUSY) even though the reset itself succeeded; a
+  // second reset on an already-reset healthy statement returns SQLITE_OK.
   auto reset = entry->stmt.reset();
+  if (!reset && entry->stmt.valid()) {
+    reset = entry->stmt.reset();
+  }
   auto cleared = entry->stmt.clear_bindings();
   if (!reset || !cleared) {
     if (auto it = cache->by_sql.find(entry->sql); it != cache->by_sql.end() && *it->second == entry) {
       cache->lru.erase(it->second);
       cache->by_sql.erase(it);
     }
+    entry->leased = false;
     return;
   }
 

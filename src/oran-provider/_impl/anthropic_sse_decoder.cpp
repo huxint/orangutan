@@ -13,46 +13,16 @@
 #include <oran/core/enum_names.hpp>
 #include <oran/core/error.hpp>
 
+#include "protocol_json.hpp"
+
 namespace orangutan::provider::detail {
 namespace {
 
-using json = ::nlohmann::ordered_json;
+using json = Json;
 using orangutan::core::Error;
-
-[[nodiscard]] std::string protocol_name(const ModelTarget& target) {
-  return std::string{core::enum_name(target.protocol)};
-}
 
 [[nodiscard]] core::StopReason anthropic_stop_reason(std::string_view reason) noexcept {
   return core::parse_enum<core::StopReason>(reason).value_or(core::StopReason::error);
-}
-
-[[nodiscard]] const json* member(const json& object, std::string_view key) noexcept {
-  if (!object.is_object()) {
-    return nullptr;
-  }
-  const auto it = object.find(key);
-  return it == object.end() ? nullptr : &*it;
-}
-
-[[nodiscard]] std::string_view string_or_empty(const json& object, std::string_view key) noexcept {
-  const auto* value = member(object, key);
-  return value != nullptr && value->is_string() ? value->get<std::string_view>() : std::string_view{};
-}
-
-[[nodiscard]] std::uint64_t u64_or_zero(const json& object, std::string_view key) noexcept {
-  const auto* value = member(object, key);
-  if (value == nullptr) {
-    return 0;
-  }
-  if (value->is_number_unsigned()) {
-    return value->get<std::uint64_t>();
-  }
-  if (value->is_number_integer()) {
-    const auto signed_value = value->get<std::int64_t>();
-    return signed_value >= 0 ? static_cast<std::uint64_t>(signed_value) : 0;
-  }
-  return 0;
 }
 
 }  // namespace
@@ -147,6 +117,9 @@ void AnthropicSseDecoder::consume(std::string_view event, std::string_view data)
     }
     const auto type = string_or_empty(*delta, "type");
     if (type == "text_delta") {
+      if (open_.kind == OpenBlock::Kind::tool_use) {
+        return;
+      }
       const auto text = string_or_empty(*delta, "text");
       open_.text.append(text);
       if (sink_ != nullptr) {
@@ -157,14 +130,25 @@ void AnthropicSseDecoder::consume(std::string_view event, std::string_view data)
         }
       }
     } else if (type == "thinking_delta") {
+      if (open_.kind == OpenBlock::Kind::tool_use) {
+        return;
+      }
       const auto thinking = string_or_empty(*delta, "thinking");
       open_.text.append(thinking);
       if (sink_ != nullptr) {
         sink_->on_thinking_delta(thinking);
       }
     } else if (type == "signature_delta") {
-      open_.signature = open_.signature.value_or(std::string{}) + std::string{string_or_empty(*delta, "signature")};
+      const auto sig = string_or_empty(*delta, "signature");
+      if (!open_.signature.has_value()) {
+        open_.signature.emplace(sig);
+      } else {
+        open_.signature->append(sig);
+      }
     } else if (type == "input_json_delta") {
+      if (open_.kind != OpenBlock::Kind::tool_use) {
+        return;
+      }
       const auto partial = string_or_empty(*delta, "partial_json");
       open_.tool_input.append(partial);
       if (sink_ != nullptr) {
@@ -287,6 +271,22 @@ core::Result<Response> AnthropicSseDecoder::result() const {
       .stop_reason = stop_reason_,
       .usage = usage_,
       .model_used = model_,
+  };
+}
+
+core::Result<Response> AnthropicSseDecoder::take_result() {
+  if (error_.has_value()) {
+    return std::unexpected(std::move(*error_));
+  }
+  if (!saw_message_stop_) {
+    return std::unexpected(
+        Error::parsing("anthropic stream ended before message_stop").with("protocol", protocol_name(target_)));
+  }
+  return Response{
+      .blocks = std::move(blocks_),
+      .stop_reason = stop_reason_,
+      .usage = usage_,
+      .model_used = std::move(model_),
   };
 }
 

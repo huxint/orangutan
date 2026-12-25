@@ -41,6 +41,9 @@ public:
   /// streams that end before a terminal response event.
   [[nodiscard]] core::Result<Response> result() const;
 
+  /// Move-based extraction of the assembled `Response` or recorded error.
+  [[nodiscard]] core::Result<Response> take_result();
+
 private:
   struct FunctionCallState {
     std::string item_id;
@@ -56,7 +59,7 @@ private:
   ModelTarget target_;
   EventSink* sink_;
   std::optional<core::Error> error_;
-  std::optional<std::string> final_response_json_;
+  std::optional<Response> final_response_;
   std::unordered_map<std::string, FunctionCallState> function_calls_;
 };
 

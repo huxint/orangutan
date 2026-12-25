@@ -78,18 +78,9 @@ ON CONFLICT(scope_key, id) DO UPDATE SET
   tags_json = excluded.tags_json,
   linked_record_ids_json = excluded.linked_record_ids_json,
   shadow = excluded.shadow
-RETURNING scope_key,
-          id,
-          kind,
-          title,
-          body,
-          created_at,
+RETURNING created_at,
           updated_at,
-          last_read_at,
-          importance,
-          tags_json,
-          linked_record_ids_json,
-          shadow
+          last_read_at
 )sql";
 
 constexpr std::string_view kDeleteFtsSql = R"sql(
@@ -212,14 +203,16 @@ template <std::size_t N>
   return *kind;
 }
 
-[[nodiscard]] core::Result<Record> read_record_row(storage::Statement& statement, int offset = 0) {
+[[nodiscard]] core::Result<Record> read_record_row_with_prefetched(storage::Statement& statement,
+                                                                   std::string id,
+                                                                   std::string title,
+                                                                   std::string body,
+                                                                   std::string_view tags_json,
+                                                                   std::optional<std::vector<std::string>> parsed_tags,
+                                                                   int offset = 0) {
   auto scope_key = statement.required_text(offset + 0, "scope_key");
   if (!scope_key) {
     return std::unexpected(std::move(scope_key).error());
-  }
-  auto id = statement.required_text(offset + 1, "id");
-  if (!id) {
-    return std::unexpected(std::move(id).error());
   }
   auto kind_text = statement.required_text(offset + 2, "kind");
   if (!kind_text) {
@@ -228,14 +221,6 @@ template <std::size_t N>
   auto kind = record_kind_from_text(std::move(*kind_text));
   if (!kind) {
     return std::unexpected(std::move(kind).error());
-  }
-  auto title = statement.required_text(offset + 3, "title");
-  if (!title) {
-    return std::unexpected(std::move(title).error());
-  }
-  auto body = statement.required_text(offset + 4, "body");
-  if (!body) {
-    return std::unexpected(std::move(body).error());
   }
   auto created_at_text = statement.required_text(offset + 5, "created_at");
   if (!created_at_text) {
@@ -265,13 +250,12 @@ template <std::size_t N>
   if (!importance) {
     return std::unexpected(std::move(importance).error().with("field", "importance"));
   }
-  auto tags_json = statement.required_text(offset + 9, "tags_json");
-  if (!tags_json) {
-    return std::unexpected(std::move(tags_json).error());
-  }
-  auto tags = string_list_from_json(*tags_json, "tags_json");
-  if (!tags) {
-    return std::unexpected(std::move(tags).error());
+  if (!parsed_tags.has_value()) {
+    auto tags = string_list_from_json(tags_json, "tags_json");
+    if (!tags) {
+      return std::unexpected(std::move(tags).error());
+    }
+    parsed_tags = std::move(*tags);
   }
   auto linked_json = statement.required_text(offset + 10, "linked_record_ids_json");
   if (!linked_json) {
@@ -291,18 +275,39 @@ template <std::size_t N>
   }
 
   return Record{
-      .key = RecordKey{.id = std::move(*id), .scope_key = std::move(*scope_key)},
+      .key = RecordKey{.id = std::move(id), .scope_key = std::move(*scope_key)},
       .kind = *kind,
-      .title = std::move(*title),
-      .body = std::move(*body),
+      .title = std::move(title),
+      .body = std::move(body),
       .created_at = *created_at,
       .updated_at = *updated_at,
       .last_read_at = *last_read_at,
       .importance = *importance,
-      .tags = std::move(*tags),
+      .tags = std::move(*parsed_tags),
       .linked_record_ids = std::move(*linked_ids),
       .shadow = *shadow == 1,
   };
+}
+
+[[nodiscard]] core::Result<Record> read_record_row(storage::Statement& statement, int offset = 0) {
+  auto id = statement.required_text(offset + 1, "id");
+  if (!id) {
+    return std::unexpected(std::move(id).error());
+  }
+  auto title = statement.required_text(offset + 3, "title");
+  if (!title) {
+    return std::unexpected(std::move(title).error());
+  }
+  auto body = statement.required_text(offset + 4, "body");
+  if (!body) {
+    return std::unexpected(std::move(body).error());
+  }
+  auto tags_json = statement.required_text(offset + 9, "tags_json");
+  if (!tags_json) {
+    return std::unexpected(std::move(tags_json).error());
+  }
+  return read_record_row_with_prefetched(
+      statement, std::move(*id), std::move(*title), std::move(*body), *tags_json, std::nullopt, offset);
 }
 
 [[nodiscard]] core::Result<void>
@@ -333,15 +338,32 @@ delete_fts_row(storage::Connection& connection, storage::StatementCache& cache, 
   return out;
 }
 
+[[nodiscard]] std::string ascii_lower_copy(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (const unsigned char ch : text) {
+    out.push_back(ch < 0x80U ? static_cast<char>(std::tolower(ch)) : static_cast<char>(ch));
+  }
+  return out;
+}
+
+[[nodiscard]] bool contains_ascii_ci(std::string_view haystack, std::string_view lower_needle) noexcept {
+  return !std::ranges::search(haystack, lower_needle, [](char h, char n) noexcept {
+            const auto uh = static_cast<unsigned char>(h);
+            const char lh = (uh >= 'A' && uh <= 'Z') ? static_cast<char>(uh - 'A' + 'a') : h;
+            return lh == n;
+          }).empty();
+}
+
 [[nodiscard]] std::string make_fts_query(std::string_view text) {
   const auto word_byte = [](char ch) {
     const auto byte = static_cast<unsigned char>(ch);
     return byte >= 0x80 || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
   };
   std::string out;
+  std::vector<std::string> seen;
   std::size_t position = 0;
-  std::size_t terms = 0;
-  while (position < text.size() && terms < 32) {
+  while (position < text.size() && seen.size() < 32) {
     while (position < text.size() && !word_byte(text[position])) {
       ++position;
     }
@@ -350,11 +372,16 @@ delete_fts_row(storage::Connection& connection, storage::StatementCache& cache, 
       ++position;
     }
     if (position > start) {
+      const auto token = text.substr(start, position - start);
+      auto lowered = ascii_lower_copy(token);
+      if (std::ranges::contains(seen, lowered)) {
+        continue;
+      }
+      seen.push_back(std::move(lowered));
       if (!out.empty()) {
         out += " OR ";
       }
-      out += quote_fts_token(text.substr(start, position - start));
-      ++terms;
+      out += quote_fts_token(token);
     }
   }
   return out;
@@ -378,15 +405,6 @@ delete_fts_row(storage::Connection& connection, storage::StatementCache& cache, 
 
 [[nodiscard]] bool has_non_ascii(std::string_view text) noexcept {
   return std::ranges::any_of(text, [](char ch) { return static_cast<unsigned char>(ch) >= 0x80U; });
-}
-
-[[nodiscard]] std::string ascii_lower_copy(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const unsigned char ch : text) {
-    out.push_back(ch < 0x80U ? static_cast<char>(std::tolower(ch)) : static_cast<char>(ch));
-  }
-  return out;
 }
 
 [[nodiscard]] std::vector<std::string> extract_cjk_terms(std::string_view text) {
@@ -414,19 +432,19 @@ delete_fts_row(storage::Connection& connection, storage::StatementCache& cache, 
   return terms;
 }
 
-[[nodiscard]] double score_cjk_record(const Record& record, std::span<const std::string> terms) {
-  const auto title = ascii_lower_copy(record.title);
-  const auto body = ascii_lower_copy(record.body);
-  const auto tags = ascii_lower_copy(joined_tags(record.tags));
+[[nodiscard]] double score_cjk_fields(std::string_view title,
+                                      std::string_view body,
+                                      std::string_view tags_text,
+                                      std::span<const std::string> terms) noexcept {
   double score = 0.0;
   for (const auto& term : terms) {
-    if (title.contains(term)) {
+    if (contains_ascii_ci(title, term)) {
       score += 4.0;
     }
-    if (tags.contains(term)) {
+    if (contains_ascii_ci(tags_text, term)) {
       score += 2.0;
     }
-    if (body.contains(term)) {
+    if (contains_ascii_ci(body, term)) {
       score += 1.0;
     }
   }
@@ -567,6 +585,7 @@ async::Awaitable<core::Result<std::vector<SearchHit>>> Fts5Backend::search(Query
   }
 
   std::vector<SearchHit> hits;
+  hits.reserve(limit);
   while (true) {
     auto step = statement.step();
     if (!step) {
@@ -625,17 +644,51 @@ async::Awaitable<core::Result<std::vector<SearchHit>>> Fts5Backend::search(Query
         if (*step == storage::StepResult::done) {
           break;
         }
-        auto record = read_record_row(scan_stmt, 0);
+        auto id = scan_stmt.required_text(1, "id");
+        if (!id) {
+          co_return std::unexpected(std::move(id).error());
+        }
+        if (seen_ids.contains(*id)) {
+          continue;
+        }
+        auto title = scan_stmt.required_text(3, "title");
+        if (!title) {
+          co_return std::unexpected(std::move(title).error());
+        }
+        auto body = scan_stmt.required_text(4, "body");
+        if (!body) {
+          co_return std::unexpected(std::move(body).error());
+        }
+        auto tags_json = scan_stmt.required_text(9, "tags_json");
+        if (!tags_json) {
+          co_return std::unexpected(std::move(tags_json).error());
+        }
+
+        // Terms contain only word bytes (no JSON punctuation), so raw tags_json
+        // matches identically unless JSON escape sequences are present.
+        std::optional<std::vector<std::string>> parsed_tags;
+        std::string tags_joined_storage;
+        std::string_view tags_text = *tags_json;
+        if (tags_json->contains('\\')) {
+          auto tags = string_list_from_json(*tags_json, "tags_json");
+          if (!tags) {
+            co_return std::unexpected(std::move(tags).error());
+          }
+          tags_joined_storage = joined_tags(*tags);
+          tags_text = tags_joined_storage;
+          parsed_tags = std::move(*tags);
+        }
+
+        const double score = score_cjk_fields(*title, *body, tags_text, terms);
+        if (score <= 0.0) {
+          continue;
+        }
+        auto record = read_record_row_with_prefetched(
+            scan_stmt, std::move(*id), std::move(*title), std::move(*body), *tags_json, std::move(parsed_tags), 0);
         if (!record) {
           co_return std::unexpected(std::move(record).error());
         }
-        if (seen_ids.contains(record->key.id)) {
-          continue;
-        }
-        const double score = score_cjk_record(*record, terms);
-        if (score > 0.0) {
-          fallback_hits.push_back(SearchHit{.record = std::move(*record), .score = score});
-        }
+        fallback_hits.push_back(SearchHit{.record = std::move(*record), .score = score});
       }
       std::ranges::sort(fallback_hits, [](const SearchHit& a, const SearchHit& b) {
         if (a.score != b.score) {
@@ -676,7 +729,6 @@ async::Awaitable<core::Result<Record>> Fts5Backend::upsert(Record record) {
 
   const auto tags_json = string_list_to_json(record.tags);
   const auto linked_json = string_list_to_json(record.linked_record_ids);
-  auto stored = Record{};
   {
     auto cached = cache.acquire(connection, kUpsertRecordSql);
     if (!cached) {
@@ -684,17 +736,18 @@ async::Awaitable<core::Result<Record>> Fts5Backend::upsert(Record record) {
     }
     auto& statement = cached->statement();
     if (auto bound = statement.bind_all(record.key.scope_key,
-                                            record.key.id,
-                                            core::enum_name(record.kind),
-                                            record.title,
-                                            record.body,
-                                            core::time::format_iso8601_utc(record.created_at),
-                                            core::time::format_iso8601_utc(record.updated_at),
-                                            core::time::format_iso8601_utc(record.last_read_at),
-                                            record.importance,
-                                            tags_json,
-                                            linked_json,
-                                            record.shadow); !bound) {
+                                        record.key.id,
+                                        core::enum_name(record.kind),
+                                        record.title,
+                                        record.body,
+                                        core::time::format_iso8601_utc(record.created_at),
+                                        core::time::format_iso8601_utc(record.updated_at),
+                                        core::time::format_iso8601_utc(record.last_read_at),
+                                        record.importance,
+                                        tags_json,
+                                        linked_json,
+                                        record.shadow);
+        !bound) {
       co_return std::unexpected(std::move(bound).error());
     }
     auto step = statement.step();
@@ -702,20 +755,41 @@ async::Awaitable<core::Result<Record>> Fts5Backend::upsert(Record record) {
       co_return std::unexpected(std::move(step).error());
     }
     if (*step != storage::StepResult::row) {
-      co_return std::unexpected(
-          core::Error::storage("long-term memory upsert returned no row"));
+      co_return std::unexpected(core::Error::storage("long-term memory upsert returned no row"));
     }
-    auto row = read_record_row(statement);
-    if (!row) {
-      co_return std::unexpected(std::move(row).error());
+    auto created_at_text = statement.required_text(0, "created_at");
+    if (!created_at_text) {
+      co_return std::unexpected(std::move(created_at_text).error());
     }
-    stored = std::move(*row);
+    auto created_at = core::time::parse_iso8601_utc(*created_at_text);
+    if (!created_at) {
+      co_return std::unexpected(std::move(created_at).error().with("field", "created_at"));
+    }
+    auto updated_at_text = statement.required_text(1, "updated_at");
+    if (!updated_at_text) {
+      co_return std::unexpected(std::move(updated_at_text).error());
+    }
+    auto updated_at = core::time::parse_iso8601_utc(*updated_at_text);
+    if (!updated_at) {
+      co_return std::unexpected(std::move(updated_at).error().with("field", "updated_at"));
+    }
+    auto last_read_at_text = statement.required_text(2, "last_read_at");
+    if (!last_read_at_text) {
+      co_return std::unexpected(std::move(last_read_at_text).error());
+    }
+    auto last_read_at = core::time::parse_iso8601_utc(*last_read_at_text);
+    if (!last_read_at) {
+      co_return std::unexpected(std::move(last_read_at).error().with("field", "last_read_at"));
+    }
     if (auto done = statement.expect_done("upsert_record"); !done) {
       co_return std::unexpected(std::move(done).error());
     }
+    record.created_at = *created_at;
+    record.updated_at = *updated_at;
+    record.last_read_at = *last_read_at;
   }
 
-  if (auto deleted = delete_fts_row(connection, cache, stored.key); !deleted) {
+  if (auto deleted = delete_fts_row(connection, cache, record.key); !deleted) {
     co_return std::unexpected(std::move(deleted).error());
   }
   {
@@ -724,13 +798,13 @@ async::Awaitable<core::Result<Record>> Fts5Backend::upsert(Record record) {
       co_return std::unexpected(std::move(cached).error());
     }
     auto& statement = cached->statement();
-    if (auto bound = statement.bind_all(stored.key.scope_key,
-                                        stored.key.id,
-                                        core::enum_name(stored.kind),
-                                        stored.shadow,
-                                        stored.title,
-                                        stored.body,
-                                        joined_tags(stored.tags));
+    if (auto bound = statement.bind_all(record.key.scope_key,
+                                        record.key.id,
+                                        core::enum_name(record.kind),
+                                        record.shadow,
+                                        record.title,
+                                        record.body,
+                                        joined_tags(record.tags));
         !bound) {
       co_return std::unexpected(std::move(bound).error());
     }
@@ -742,7 +816,7 @@ async::Awaitable<core::Result<Record>> Fts5Backend::upsert(Record record) {
   if (auto committed = transaction->commit(); !committed) {
     co_return std::unexpected(std::move(committed).error());
   }
-  co_return stored;
+  co_return record;
 }
 
 async::Awaitable<core::Result<void>> Fts5Backend::touch(std::vector<RecordKey> keys, core::Time read_at) {

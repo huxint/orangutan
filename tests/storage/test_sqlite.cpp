@@ -296,3 +296,21 @@ TEST_CASE("Transaction rolls back unless committed", "[unit][storage][sqlite]") 
   REQUIRE(result->rows.size() == 1);
   CHECK(result->rows[0].values[0] == "2");
 }
+
+TEST_CASE("Transaction::commit rejects moved-from and already-committed transactions", "[unit][storage][sqlite]") {
+  auto connection = open_memory();
+  REQUIRE(connection.execute("CREATE TABLE items(id INTEGER)").has_value());
+
+  auto transaction = storage::Transaction::begin(connection);
+  REQUIRE(transaction.has_value());
+  auto moved_to = std::move(*transaction);
+
+  auto from_moved = transaction->commit();
+  REQUIRE_FALSE(from_moved.has_value());
+  CHECK(from_moved.error().kind() == core::ErrorKind::conflict);
+
+  REQUIRE(moved_to.commit().has_value());
+  auto double_commit = moved_to.commit();
+  REQUIRE_FALSE(double_commit.has_value());
+  CHECK(double_commit.error().kind() == core::ErrorKind::conflict);
+}

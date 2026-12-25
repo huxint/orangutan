@@ -1,9 +1,8 @@
-// include/oran/provider/protocol_response.hpp - provider protocol response bytes.
+// include/oran/provider/protocol_response.hpp - provider protocol response decoding.
 //
-// This is the offline decoding step before HTTP transport. It turns a vendor
-// protocol JSON response body plus one selected model target into the
-// provider-domain Response shape. Transport status handling, streaming event
-// assembly, retries, and authentication belong to later adapter slices.
+// Turns a vendor protocol JSON response body and selected ModelTarget into a
+// provider-domain Response. Transport status handling, streaming event
+// assembly, retries, and authentication live in the transport layer.
 
 #pragma once
 

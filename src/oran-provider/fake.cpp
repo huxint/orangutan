@@ -1,4 +1,4 @@
-// src/oran-provider/fake.cpp — scripted provider for spec 0017.
+// src/oran-provider/fake.cpp — scripted in-memory provider implementation.
 
 #include <oran/provider/fake.hpp>
 

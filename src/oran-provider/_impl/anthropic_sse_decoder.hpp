@@ -49,6 +49,9 @@ public:
   /// `error` event, or a stream that ended before `message_stop`.
   [[nodiscard]] core::Result<Response> result() const;
 
+  /// Move-based extraction of the assembled `Response` or recorded error.
+  [[nodiscard]] core::Result<Response> take_result();
+
 private:
   struct OpenBlock {
     enum class Kind : std::uint8_t {

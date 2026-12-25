@@ -721,3 +721,90 @@ TEST_CASE("protocol system joins cancelled transport while another profile compl
     system->reset();
   });
 }
+
+TEST_CASE("protocol transport parses Retry-After headers on retryable statuses", "[unit][provider][protocol]") {
+  SECTION("429 delta-seconds") {
+    RecordingTransport transport{{provider::ProtocolHttpResponse{
+        .status_code = 429,
+        .headers = {provider::ProtocolHttpHeader{.name = "Retry-After", .value = " 7 "}},
+        .body_json = "{}",
+    }}};
+    auto profiles = route_profiles(provider::ProtocolKind::anthropic_messages);
+    auto route = profiles.route();
+    auto system = provider::make_protocol_system(transport, std::move(profiles), test_secret);
+    REQUIRE(system.has_value());
+
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto response = co_await (*system)->send(request(), route.primary, nullptr);
+      REQUIRE_FALSE(response.has_value());
+      CHECK(response.error().kind() == core::ErrorKind::rate_limit);
+      CHECK(response.error().retry_after() == std::optional<std::chrono::milliseconds>{std::chrono::seconds{7}});
+    });
+  }
+
+  SECTION("503 caps absurdly large Retry-After values") {
+    RecordingTransport transport{{provider::ProtocolHttpResponse{
+        .status_code = 503,
+        .headers = {provider::ProtocolHttpHeader{.name = "RETRY-AFTER", .value = "999999999999999999999999"}},
+        .body_json = "{}",
+    }}};
+    auto profiles = route_profiles(provider::ProtocolKind::openai_responses);
+    auto route = profiles.route();
+    auto system = provider::make_protocol_system(transport, std::move(profiles), test_secret);
+    REQUIRE(system.has_value());
+
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto response = co_await (*system)->send(request(), route.primary, nullptr);
+      REQUIRE_FALSE(response.has_value());
+      CHECK(response.error().kind() == core::ErrorKind::upstream);
+      CHECK(response.error().retry_after() == std::optional<std::chrono::milliseconds>{std::chrono::seconds{86400}});
+    });
+  }
+
+  SECTION("malformed Retry-After is ignored and auth errors do not carry retry_after") {
+    RecordingTransport transport{
+        {provider::ProtocolHttpResponse{
+             .status_code = 429,
+             .headers = {provider::ProtocolHttpHeader{.name = "Retry-After", .value = "not-a-number"}},
+             .body_json = "{}",
+         },
+         provider::ProtocolHttpResponse{
+             .status_code = 401,
+             .headers = {provider::ProtocolHttpHeader{.name = "Retry-After", .value = "5"}},
+             .body_json = "{}",
+         }}};
+    auto profiles = route_profiles(provider::ProtocolKind::openai_responses);
+    auto route = profiles.route();
+    auto system = provider::make_protocol_system(transport, std::move(profiles), test_secret);
+    REQUIRE(system.has_value());
+
+    test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+      auto malformed = co_await (*system)->send(request(), route.primary, nullptr);
+      REQUIRE_FALSE(malformed.has_value());
+      CHECK_FALSE(malformed.error().retry_after().has_value());
+
+      auto auth = co_await (*system)->send(request(), route.primary, nullptr);
+      REQUIRE_FALSE(auth.has_value());
+      CHECK(auth.error().kind() == core::ErrorKind::auth);
+      CHECK_FALSE(auth.error().retry_after().has_value());
+    });
+  }
+}
+
+TEST_CASE("protocol transport sends accept text/event-stream for streaming requests", "[unit][provider][protocol][sse]") {
+  StreamingTransport transport;
+  transport.events = text_turn_events();
+  auto profiles = route_profiles(provider::ProtocolKind::anthropic_messages);
+  auto route = profiles.route();
+  auto system = provider::make_protocol_system(transport, std::move(profiles), test_secret);
+  REQUIRE(system.has_value());
+
+  test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+    auto response = co_await (*system)->send(request(), route.primary, nullptr);
+    REQUIRE(response.has_value());
+  });
+
+  REQUIRE(transport.streaming_requests.size() == 1);
+  CHECK(header_value(transport.streaming_requests.front(), "accept") ==
+        std::optional<std::string_view>{"text/event-stream"});
+}

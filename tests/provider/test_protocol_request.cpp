@@ -261,6 +261,22 @@ TEST_CASE("protocol request rejects malformed opaque JSON fields", "[unit][provi
     REQUIRE(context_value(encoded.error(), "tool_use_id") == std::optional<std::string_view>{"call-1"});
   }
 
+  SECTION("openai tool input rejects invalid and non-object JSON") {
+    auto request = tool_request();
+    std::get<core::ToolUseContent>(request.messages[1].blocks[0]).input_json = "not json";
+    auto invalid = provider::make_protocol_request(request, target(provider::ProtocolKind::openai_responses));
+    REQUIRE_FALSE(invalid.has_value());
+    REQUIRE(invalid.error().kind() == core::ErrorKind::parsing);
+    REQUIRE(context_value(invalid.error(), "field") == std::optional<std::string_view>{"tool.input_json"});
+    REQUIRE(context_value(invalid.error(), "tool_use_id") == std::optional<std::string_view>{"call-1"});
+
+    std::get<core::ToolUseContent>(request.messages[1].blocks[0]).input_json = R"(["not","an","object"])";
+    auto non_object = provider::make_protocol_request(request, target(provider::ProtocolKind::openai_responses));
+    REQUIRE_FALSE(non_object.has_value());
+    REQUIRE(non_object.error().kind() == core::ErrorKind::parsing);
+    REQUIRE(context_value(non_object.error(), "field") == std::optional<std::string_view>{"tool.input_json"});
+  }
+
   SECTION("anthropic structured tool result fallback") {
     auto request = tool_request();
     std::get<core::ToolResultContent>(request.messages[2].blocks[0]).data_json = "{";

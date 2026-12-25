@@ -263,3 +263,43 @@ TEST_CASE("lease release is idempotent", "[unit][storage][statement_cache]") {
 
   REQUIRE(cache.size() == 1);
 }
+
+TEST_CASE("cached statements remain reusable after SQLITE_CONSTRAINT step errors", "[unit][storage][statement_cache]") {
+  auto cache = storage::StatementCache::open(storage::StatementCacheOptions{.capacity = 4}).value();
+  auto connection = open_memory();
+  seed_schema(connection);
+
+  constexpr std::string_view kInsertSql = "INSERT INTO items(id, label) VALUES (?, ?)";
+
+  {
+    auto first = cache.acquire(connection, kInsertSql);
+    REQUIRE(first.has_value());
+    REQUIRE(first->statement().bind_all(1, "alpha").has_value());
+    REQUIRE(first->statement().step() == storage::StepResult::done);
+  }
+  REQUIRE(cache.size() == 1);
+  REQUIRE(cache.misses() == 1);
+  REQUIRE(cache.hits() == 0);
+
+  {
+    auto dup = cache.acquire(connection, kInsertSql);
+    REQUIRE(dup.has_value());
+    REQUIRE(dup->statement().bind_all(1, "duplicate").has_value());
+    auto failed = dup->statement().step();
+    REQUIRE_FALSE(failed.has_value());
+    REQUIRE(failed.error().kind() == core::ErrorKind::storage);
+  }
+  // A step constraint error must not evict a healthy prepared statement.
+  REQUIRE(cache.size() == 1);
+  REQUIRE(cache.hits() == 1);
+
+  {
+    auto third = cache.acquire(connection, kInsertSql);
+    REQUIRE(third.has_value());
+    REQUIRE(third->statement().bind_all(2, "beta").has_value());
+    REQUIRE(third->statement().step() == storage::StepResult::done);
+  }
+  REQUIRE(cache.size() == 1);
+  REQUIRE(cache.misses() == 1);
+  REQUIRE(cache.hits() == 2);
+}

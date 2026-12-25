@@ -259,3 +259,32 @@ TEST_CASE("openai responses sse decoder rejects a stream that never completes", 
   REQUIRE(streamed.error().kind() == core::ErrorKind::parsing);
   REQUIRE(sink.done == std::nullopt);
 }
+
+TEST_CASE("openai responses sse decoder preserves function name when done omits it", "[unit][provider][sse]") {
+  RecordingSink sink;
+  Decoder decoder{target(), &sink};
+  feed(
+      decoder,
+      {
+          {"response.output_item.added",
+           R"({"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","status":"in_progress","call_id":"call_1","name":"FileRead","arguments":""},"sequence_number":1})"},
+          {"response.function_call_arguments.delta",
+           R"({"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"path\":\"README.md\"}","sequence_number":2})"},
+          {"response.function_call_arguments.done",
+           R"({"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"{\"path\":\"README.md\"}","sequence_number":3})"},
+          {"response.completed",
+           std::string{R"({"type":"response.completed","response":)"} + std::string{kToolResponse} +
+               R"(,"sequence_number":4})"},
+      });
+
+  const auto streamed = decoder.take_result();
+  REQUIRE(streamed.has_value());
+  REQUIRE(streamed->blocks.size() == 1);
+  const auto& tool = std::get<core::ToolUseContent>(streamed->blocks.front());
+  CHECK(tool.name == "FileRead");
+  CHECK(sink.log == std::vector<std::string>{
+                        "tool_start:call_1:FileRead",
+                        R"(tool_delta:call_1:{"path":"README.md"})",
+                        "done",
+                    });
+}

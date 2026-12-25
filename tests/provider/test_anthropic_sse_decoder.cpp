@@ -329,3 +329,46 @@ TEST_CASE("anthropic sse decoder rejects message_stop with an unfinished content
   REQUIRE(streamed.error().kind() == core::ErrorKind::parsing);
   REQUIRE(sink.done == std::nullopt);
 }
+
+TEST_CASE("anthropic sse decoder does not leak text deltas during tool_use and appends signatures",
+          "[unit][provider][sse]") {
+  RecordingSink sink;
+  Decoder decoder{target(), &sink};
+  feed(decoder,
+       {
+           message_start(R"({"input_tokens":1,"output_tokens":1})"),
+           {"content_block_start",
+            R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})"},
+           {"content_block_delta",
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}})"},
+           {"content_block_delta",
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"part1-"}})"},
+           {"content_block_delta",
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"part2"}})"},
+           {"content_block_stop", R"({"type":"content_block_stop","index":0})"},
+           {"content_block_start",
+            R"({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_9","name":"Read","input":{}}})"},
+           {"content_block_delta",
+            R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"should-not-leak"}})"},
+           {"content_block_delta",
+            R"({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":1}"}})"},
+           {"content_block_stop", R"({"type":"content_block_stop","index":1})"},
+           message_delta("tool_use", R"({"output_tokens":4})"),
+           kMessageStop,
+       });
+
+  const auto streamed = decoder.take_result();
+  REQUIRE(streamed.has_value());
+  REQUIRE(streamed->blocks.size() == 2);
+  const auto& thinking = std::get<core::ThinkingContent>(streamed->blocks[0]);
+  CHECK(thinking.signature == std::optional<std::string>{"part1-part2"});
+  const auto& tool = std::get<core::ToolUseContent>(streamed->blocks[1]);
+  CHECK(tool.id == "toolu_9");
+  CHECK(tool.input_json == R"({"a":1})");
+  CHECK(sink.log == std::vector<std::string>{
+                        "thinking:plan",
+                        "tool_start:toolu_9:Read",
+                        R"(tool_delta:toolu_9:{"a":1})",
+                        "done",
+                    });
+}

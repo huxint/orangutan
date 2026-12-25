@@ -18,27 +18,26 @@
 #include <oran/core/error.hpp>
 #include <oran/core/stop_reason.hpp>
 
+#include "_impl/protocol_json.hpp"
+
 namespace orangutan::provider {
 namespace {
 
-using json = ::nlohmann::ordered_json;
+using json = detail::Json;
 using orangutan::core::Error;
-
-[[nodiscard]] std::string protocol_name(ProtocolKind protocol) {
-  return std::string{core::enum_name(protocol)};
-}
+using detail::member;
 
 [[nodiscard]] Error protocol_error(std::string message, const ModelTarget& target) {
   return Error::config(std::move(message))
       .with("profile", target.profile)
       .with("model", target.model)
-      .with("protocol", protocol_name(target.protocol));
+      .with("protocol", detail::protocol_name(target));
 }
 
 [[nodiscard]] Error parse_error(std::string message, std::string field, const ModelTarget& target) {
   return Error::parsing(std::move(message))
       .with("field", std::move(field))
-      .with("protocol", protocol_name(target.protocol));
+      .with("protocol", detail::protocol_name(target));
 }
 
 [[nodiscard]] core::Result<json>
@@ -65,14 +64,6 @@ parse_json_object(std::string_view text, std::string field, const ModelTarget& t
     return std::unexpected(std::move(body).error().with("scope", "response"));
   }
   return body;
-}
-
-[[nodiscard]] const json* member(const json& object, std::string_view key) noexcept {
-  if (!object.is_object()) {
-    return nullptr;
-  }
-  const auto it = object.find(key);
-  return it == object.end() ? nullptr : &*it;
 }
 
 [[nodiscard]] core::Result<std::string>
@@ -120,13 +111,13 @@ optional_u64(const json& object, std::string_view key, std::string field, const 
   return unsigned_integer_value(*value, std::move(field), target);
 }
 
-[[nodiscard]] core::Result<json>
+[[nodiscard]] core::Result<const json*>
 required_array(const json& object, std::string_view key, std::string field, const ModelTarget& target) {
   const auto* value = member(object, key);
   if (value == nullptr || !value->is_array()) {
     return std::unexpected(parse_error("provider protocol response field must be an array", std::move(field), target));
   }
-  return *value;
+  return value;
 }
 
 [[nodiscard]] core::StopReason anthropic_stop_reason(std::string_view reason) noexcept {
@@ -242,10 +233,11 @@ anthropic_content_block(const json& block, std::size_t index, const ModelTarget&
     return std::unexpected(std::move(content).error());
   }
 
+  const auto& items = **content;
   std::vector<core::Content> blocks;
-  blocks.reserve(content->size());
-  for (std::size_t index = 0; index < content->size(); ++index) {
-    auto decoded = anthropic_content_block((*content)[index], index, target);
+  blocks.reserve(items.size());
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    auto decoded = anthropic_content_block(items[index], index, target);
     if (!decoded) {
       return std::unexpected(std::move(decoded).error());
     }
@@ -292,8 +284,9 @@ anthropic_content_block(const json& block, std::size_t index, const ModelTarget&
   if (!content) {
     return std::unexpected(std::move(content).error());
   }
-  for (std::size_t content_index = 0; content_index < content->size(); ++content_index) {
-    const auto& block = (*content)[content_index];
+  const auto& items = **content;
+  for (std::size_t content_index = 0; content_index < items.size(); ++content_index) {
+    const auto& block = items[content_index];
     if (!block.is_object()) {
       return std::unexpected(
           parse_error("openai message content block must be an object",
@@ -462,21 +455,18 @@ anthropic_content_block(const json& block, std::size_t index, const ModelTarget&
   return core::StopReason::error;
 }
 
-[[nodiscard]] core::Result<Response> decode_openai_response(std::string_view body_json, const ModelTarget& target) {
-  auto body = parse_body_json(body_json, target);
-  if (!body) {
-    return std::unexpected(std::move(body).error());
-  }
-
-  auto output = required_array(*body, "output", "output", target);
+[[nodiscard]] core::Result<Response> decode_openai_response_object(const json& body, const ModelTarget& target) {
+  auto output = required_array(body, "output", "output", target);
   if (!output) {
     return std::unexpected(std::move(output).error());
   }
 
+  const auto& items = **output;
   std::vector<core::Content> blocks;
+  blocks.reserve(items.size());
   bool has_tool_use = false;
-  for (std::size_t index = 0; index < output->size(); ++index) {
-    const auto& item = (*output)[index];
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    const auto& item = items[index];
     if (!item.is_object()) {
       return std::unexpected(
           parse_error("openai output item must be an object", "output[" + std::to_string(index) + "]", target));
@@ -512,28 +502,44 @@ anthropic_content_block(const json& block, std::size_t index, const ModelTarget&
             .with("type", std::move(*type)));
   }
 
-  auto status = required_string(*body, "status", "status", target);
+  auto status = required_string(body, "status", "status", target);
   if (!status) {
     return std::unexpected(std::move(status).error());
   }
-  auto usage = openai_usage(*body, target);
+  auto usage = openai_usage(body, target);
   if (!usage) {
     return std::unexpected(std::move(usage).error());
   }
-  auto model = optional_string(*body, "model", "model", target);
+  auto model = optional_string(body, "model", "model", target);
   if (!model) {
     return std::unexpected(std::move(model).error());
   }
 
   return Response{
       .blocks = std::move(blocks),
-      .stop_reason = openai_status_stop_reason(*status, has_tool_use, *body),
+      .stop_reason = openai_status_stop_reason(*status, has_tool_use, body),
       .usage = *usage,
       .model_used = model->empty() ? std::nullopt : std::optional<std::string>{std::move(*model)},
   };
 }
 
+[[nodiscard]] core::Result<Response> decode_openai_response(std::string_view body_json, const ModelTarget& target) {
+  auto body = parse_body_json(body_json, target);
+  if (!body) {
+    return std::unexpected(std::move(body).error());
+  }
+  return decode_openai_response_object(*body, target);
+}
+
 }  // namespace
+
+namespace detail {
+
+core::Result<Response> decode_openai_response_json(const Json& body, const ModelTarget& target) {
+  return decode_openai_response_object(body, target);
+}
+
+}  // namespace detail
 
 core::Result<Response> decode_protocol_response(std::string_view body_json, const ModelTarget& target) {
   switch (target.protocol) {

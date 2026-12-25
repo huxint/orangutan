@@ -351,6 +351,7 @@ async::Awaitable<core::Result<std::vector<core::Message>>> Store::load_after(Ses
   if (!rows)
     co_return std::unexpected(rows.error());
   std::vector<core::Message> messages;
+  messages.reserve(rows->size());
   for (const auto& row : *rows) {
     auto message = message_from_json(row);
     if (!message)

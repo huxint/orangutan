@@ -9,37 +9,15 @@
 
 #include <nlohmann/json.hpp>
 
-#include <oran/core/enum_names.hpp>
 #include <oran/core/error.hpp>
-#include <oran/provider/protocol_response.hpp>
+
+#include "protocol_json.hpp"
 
 namespace orangutan::provider::detail {
 namespace {
 
-using json = ::nlohmann::ordered_json;
+using json = Json;
 using orangutan::core::Error;
-
-[[nodiscard]] std::string protocol_name(const ModelTarget& target) {
-  return std::string{core::enum_name(target.protocol)};
-}
-
-[[nodiscard]] const json* member(const json& object, std::string_view key) noexcept {
-  if (!object.is_object()) {
-    return nullptr;
-  }
-  const auto it = object.find(key);
-  return it == object.end() ? nullptr : &*it;
-}
-
-[[nodiscard]] std::string_view string_or_empty(const json& object, std::string_view key) noexcept {
-  const auto* value = member(object, key);
-  return value != nullptr && value->is_string() ? value->get<std::string_view>() : std::string_view{};
-}
-
-[[nodiscard]] const json* object_member(const json& object, std::string_view key) noexcept {
-  const auto* value = member(object, key);
-  return value != nullptr && value->is_object() ? value : nullptr;
-}
 
 [[nodiscard]] core::Error failed_response_error(const json& response, const ModelTarget& target) {
   const auto* error = object_member(response, "error");
@@ -137,7 +115,9 @@ void OpenAiResponsesSseDecoder::consume(std::string_view event, std::string_view
     if (!item_id.empty()) {
       auto& state = function_calls_[std::string{item_id}];
       state.item_id = std::string{item_id};
-      state.name = std::string{string_or_empty(payload, "name")};
+      if (const auto name = string_or_empty(payload, "name"); !name.empty()) {
+        state.name = std::string{name};
+      }
       state.arguments = std::string{string_or_empty(payload, "arguments")};
       maybe_start_tool(state);
     }
@@ -156,7 +136,12 @@ void OpenAiResponsesSseDecoder::consume(std::string_view event, std::string_view
       fail(failed_response_error(*response, target_));
       return;
     }
-    final_response_json_ = response->dump();
+    auto decoded = decode_openai_response_json(*response, target_);
+    if (!decoded) {
+      fail(std::move(decoded).error());
+      return;
+    }
+    final_response_ = std::move(*decoded);
     return;
   }
 
@@ -195,18 +180,30 @@ core::Result<Response> OpenAiResponsesSseDecoder::result() const {
   if (error_.has_value()) {
     return std::unexpected(*error_);
   }
-  if (!final_response_json_.has_value()) {
+  if (!final_response_.has_value()) {
     return std::unexpected(Error::parsing("openai responses stream ended before terminal response event")
                                .with("protocol", protocol_name(target_)));
   }
-  auto decoded = decode_protocol_response(*final_response_json_, target_);
-  if (!decoded) {
-    return std::unexpected(std::move(decoded).error());
-  }
   if (sink_ != nullptr) {
-    sink_->on_done(decoded->stop_reason);
+    sink_->on_done(final_response_->stop_reason);
   }
-  return decoded;
+  return *final_response_;
+}
+
+core::Result<Response> OpenAiResponsesSseDecoder::take_result() {
+  if (error_.has_value()) {
+    return std::unexpected(std::move(*error_));
+  }
+  if (!final_response_.has_value()) {
+    return std::unexpected(Error::parsing("openai responses stream ended before terminal response event")
+                               .with("protocol", protocol_name(target_)));
+  }
+  auto response = std::move(*final_response_);
+  final_response_.reset();
+  if (sink_ != nullptr) {
+    sink_->on_done(response.stop_reason);
+  }
+  return response;
 }
 
 }  // namespace orangutan::provider::detail

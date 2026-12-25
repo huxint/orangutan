@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <oran/http/client.hpp>
 
@@ -34,17 +35,33 @@ public:
     if (exceeded_) {
       return;
     }
-    for (const char byte : chunk) {
-      if (byte != '\n') {
-        if (pending_line_.size() < options_.max_line_bytes) {
-          pending_line_.push_back(byte);
-        } else {
+    while (!chunk.empty()) {
+      const auto newline = chunk.find('\n');
+      if (newline == std::string_view::npos) {
+        if (pending_line_.size() + chunk.size() > options_.max_line_bytes) {
           exceeded_ = true;
           return;
         }
-        continue;
+        pending_line_.append(chunk);
+        return;
       }
-      auto line = std::string_view{pending_line_};
+
+      std::string_view line;
+      if (pending_line_.empty()) {
+        if (newline > options_.max_line_bytes) {
+          exceeded_ = true;
+          return;
+        }
+        line = chunk.substr(0, newline);
+      } else {
+        if (pending_line_.size() + newline > options_.max_line_bytes) {
+          exceeded_ = true;
+          return;
+        }
+        pending_line_.append(chunk.substr(0, newline));
+        line = pending_line_;
+      }
+
       if (line.ends_with('\r')) {
         line.remove_suffix(1);
       }
@@ -53,7 +70,13 @@ public:
       } else {
         consume_field(line);
       }
-      pending_line_.clear();
+      if (!pending_line_.empty()) {
+        pending_line_.clear();
+      }
+      chunk.remove_prefix(newline + 1);
+      if (exceeded_) {
+        return;
+      }
     }
   }
 
@@ -103,9 +126,13 @@ private:
     if (data_.back() == '\n') {
       data_.pop_back();
     }
-    on_event(SseEvent{.event = event_type_.empty() ? std::string{"message"} : event_type_, .data = data_});
+    SseEvent event{
+        .event = event_type_.empty() ? std::string{"message"} : std::move(event_type_),
+        .data = std::move(data_),
+    };
     event_type_.clear();
     data_.clear();
+    on_event(std::move(event));
   }
 
   SseParserOptions options_;

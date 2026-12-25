@@ -418,3 +418,33 @@ TEST_CASE("Client streaming observes mid-stream cancellation", "[unit][http][str
   REQUIRE(result->error().kind() == core::ErrorKind::cancelled);
   blocking.join();
 }
+
+TEST_CASE("Client streaming matches event-stream content-type case-insensitively", "[unit][http][streaming]") {
+  ScopedEnv no_proxy{"NO_PROXY", "127.0.0.1,localhost"};
+  ScopedEnv lowercase_no_proxy{"no_proxy", "127.0.0.1,localhost"};
+  SseTestServer server{"HTTP/1.1 200 OK\r\n"
+                       "Content-Type: Text/Event-Stream; charset=utf-8\r\n"
+                       "Connection: close\r\n"
+                       "\r\n"
+                       "data: mixed-case\r\n\r\n"};
+  asio::thread_pool blocking{1};
+  auto client = http::Client{blocking.get_executor()};
+  std::vector<http::SseEvent> events;
+
+  test::run_async([&](asio::io_context&) -> async::Awaitable<void> {
+    auto request = http::BodyRequest{};
+    request.method = "POST";
+    request.url = server.url("/stream");
+    request.body = "{}";
+    request.timeout = 2s;
+    auto response = co_await client.send_streaming(std::move(request),
+                                                   [&](const http::SseEvent& event) { events.push_back(event); });
+    REQUIRE(response.has_value());
+    CHECK(response->status_code == 200);
+    CHECK(response->body.empty());
+  });
+
+  REQUIRE(events.size() == 1);
+  CHECK(events[0] == http::SseEvent{.event = "message", .data = "mixed-case"});
+  blocking.join();
+}
